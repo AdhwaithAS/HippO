@@ -1,0 +1,234 @@
+enum ApprovalMode { readOnly, askBeforeWrite, autoSafe }
+
+extension ApprovalModeWire on ApprovalMode {
+  String get wireValue => switch (this) {
+        ApprovalMode.readOnly => 'read_only',
+        ApprovalMode.askBeforeWrite => 'ask_before_write',
+        ApprovalMode.autoSafe => 'auto_safe',
+      };
+
+  String get label => switch (this) {
+        ApprovalMode.readOnly => 'Read-Only',
+        ApprovalMode.askBeforeWrite => 'Ask Before Write',
+        ApprovalMode.autoSafe => 'Auto-Safe',
+      };
+}
+
+class WorkspaceInfo {
+  final String id;
+  final String name;
+  final String rootPath;
+  final bool ideConnected;
+
+  WorkspaceInfo({
+    required this.id,
+    required this.name,
+    required this.rootPath,
+    required this.ideConnected,
+  });
+
+  factory WorkspaceInfo.fromJson(Map<String, dynamic> map) => WorkspaceInfo(
+        id: map['id'] as String,
+        name: map['name'] as String,
+        rootPath: map['root_path'] as String,
+        ideConnected: map['ide_connected'] as bool? ?? false,
+      );
+}
+
+class ModelOption {
+  final String id;
+  final String label;
+
+  ModelOption({required this.id, required this.label});
+
+  factory ModelOption.fromJson(dynamic raw) {
+    if (raw is String) {
+      return ModelOption(id: raw, label: raw);
+    }
+    final map = raw as Map<String, dynamic>;
+    final id = map['id'] as String;
+    return ModelOption(
+      id: id,
+      label: map['label'] as String? ?? id,
+    );
+  }
+}
+
+class AdapterInfo {
+  final String id;
+  final String displayName;
+  final bool available;
+  final List<ModelOption> models;
+
+  AdapterInfo({
+    required this.id,
+    required this.displayName,
+    required this.available,
+    this.models = const [],
+  });
+
+  factory AdapterInfo.fromJson(Map<String, dynamic> map) => AdapterInfo(
+        id: map['id'] as String,
+        displayName: map['display_name'] as String,
+        available: map['available'] as bool? ?? false,
+        models: (map['models'] as List?)
+                ?.map((e) => ModelOption.fromJson(e))
+                .toList() ??
+            const [],
+      );
+}
+
+class TreeEntry {
+  final String name;
+  final String path;
+  final bool isDir;
+  final int sizeBytes;
+
+  TreeEntry({
+    required this.name,
+    required this.path,
+    required this.isDir,
+    required this.sizeBytes,
+  });
+
+  factory TreeEntry.fromJson(Map<String, dynamic> map) => TreeEntry(
+        name: map['name'] as String,
+        path: map['path'] as String,
+        isDir: map['is_dir'] as bool? ?? false,
+        sizeBytes: map['size_bytes'] as int? ?? 0,
+      );
+}
+
+class QuotaStatus {
+  final String provider;
+  final String displayName;
+  final double? remainingPercent;
+  final int usedRequestsWindow;
+  final int estimatedTokensWindow;
+  final DateTime? resetAt;
+  final String confidence;
+  final String sourceNote;
+
+  QuotaStatus({
+    required this.provider,
+    required this.displayName,
+    required this.remainingPercent,
+    required this.usedRequestsWindow,
+    required this.estimatedTokensWindow,
+    required this.resetAt,
+    required this.confidence,
+    required this.sourceNote,
+  });
+
+  factory QuotaStatus.fromJson(Map<String, dynamic> map) => QuotaStatus(
+        provider: map['provider'] as String,
+        displayName: map['display_name'] as String,
+        remainingPercent: (map['remaining_percent'] as num?)?.toDouble(),
+        usedRequestsWindow: map['used_requests_window'] as int? ?? 0,
+        estimatedTokensWindow: map['estimated_tokens_window'] as int? ?? 0,
+        resetAt: map['reset_at'] != null
+            ? DateTime.parse(map['reset_at'] as String).toLocal()
+            : null,
+        confidence: map['confidence'] as String? ?? 'estimated',
+        sourceNote: map['source_note'] as String? ?? '',
+      );
+}
+
+class PendingApproval {
+  final String approvalId;
+  final String jobId;
+  final String title;
+  final String commandOrDiff;
+
+  PendingApproval({
+    required this.approvalId,
+    required this.jobId,
+    required this.title,
+    required this.commandOrDiff,
+  });
+}
+
+class FileSnapshot {
+  final String workspaceId;
+  final String path;
+  final String content;
+  final String sha256;
+  final bool dirtyInIde;
+  final bool truncated;
+
+  FileSnapshot({
+    required this.workspaceId,
+    required this.path,
+    required this.content,
+    required this.sha256,
+    required this.dirtyInIde,
+    required this.truncated,
+  });
+}
+
+class ConversationSummary {
+  final String id;
+  final String workspaceId;
+  final String adapter;
+  final String title;
+  final int updatedAt;
+  final int messageCount;
+
+  ConversationSummary({
+    required this.id,
+    required this.workspaceId,
+    required this.adapter,
+    required this.title,
+    required this.updatedAt,
+    required this.messageCount,
+  });
+
+  factory ConversationSummary.fromJson(Map<String, dynamic> j) =>
+      ConversationSummary(
+        id: j['id'] as String,
+        workspaceId: j['workspace_id'] as String,
+        adapter: j['adapter'] as String,
+        title: j['title'] as String? ?? 'New chat',
+        updatedAt: _timestampMillis(j['updated_at']),
+        messageCount: (j['message_count'] as num?)?.toInt() ?? 0,
+      );
+}
+
+/// The daemon serializes timestamps as RFC-3339 strings (`DateTime<Utc>`),
+/// while older builds used epoch milliseconds. Accept both so a protocol
+/// timestamp never aborts message dispatch.
+int _timestampMillis(dynamic raw) {
+  if (raw is num) return raw.toInt();
+  if (raw is String && raw.isNotEmpty) {
+    return DateTime.tryParse(raw)?.millisecondsSinceEpoch ?? 0;
+  }
+  return 0;
+}
+
+class ConversationTurn {
+  final String jobId;
+  final String adapter;
+  final String prompt;
+  final String output;
+  final List<String> tools;
+  final String status;
+
+  ConversationTurn({
+    required this.jobId,
+    required this.adapter,
+    required this.prompt,
+    required this.output,
+    required this.tools,
+    required this.status,
+  });
+
+  factory ConversationTurn.fromJson(Map<String, dynamic> j) =>
+      ConversationTurn(
+        jobId: j['job_id'] as String,
+        adapter: j['adapter'] as String,
+        prompt: j['prompt'] as String,
+        output: j['output'] as String? ?? '',
+        tools: (j['tools'] as List? ?? []).cast<String>(),
+        status: j['status'] as String? ?? 'completed',
+      );
+}

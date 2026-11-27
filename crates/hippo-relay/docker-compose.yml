@@ -1,0 +1,10 @@
+services:
+  hippo-relay:
+    build:
+      context: ../..
+      dockerfile: crates/hippo-relay/Dockerfile
+    ports:
+      - "8443:8443"
+    environment:
+      - HIPPO_RELAY_BIND=0.0.0.0:8443
+    restart: unless-stopped

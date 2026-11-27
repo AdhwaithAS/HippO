@@ -1,0 +1,350 @@
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+/// Envelope forwarded by `hippo-relay` without inspecting encrypted inner bytes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum RelayEnvelope {
+    RegisterHost {
+        host_id: Uuid,
+    },
+    Route {
+        host_id: Uuid,
+        client_id: Uuid,
+        kind: RelayKind,
+        payload_json: String,
+    },
+    PeerOffline {
+        host_id: Uuid,
+        client_id: Option<Uuid>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RelayKind {
+    HandshakeInit,
+    HandshakeAck,
+    EncryptedFrame,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalMode {
+    ReadOnly,
+    AskBeforeWrite,
+    AutoSafe,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorkspaceInfo {
+    pub id: String,
+    pub name: String,
+    pub root_path: String,
+    pub ide_connected: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ModelOption {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AdapterInfo {
+    pub id: String,
+    pub display_name: String,
+    pub available: bool,
+    #[serde(default)]
+    pub models: Vec<ModelOption>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TreeEntry {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum JobStatus {
+    Running,
+    WaitingApproval,
+    Completed,
+    Cancelled,
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum QuotaConfidence {
+    Exact,
+    Observed,
+    Configured,
+    LocalUsage,
+    IdeBridge,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct QuotaStatus {
+    pub provider: String,
+    pub display_name: String,
+    pub remaining_percent: Option<f32>,
+    pub used_requests_window: u64,
+    pub estimated_tokens_window: u64,
+    pub reset_at: Option<DateTime<Utc>>,
+    pub confidence: QuotaConfidence,
+    pub source_note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct IdeAiTool {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub models: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct IdeContext {
+    pub editor: String,
+    pub workspace_root: String,
+    pub active_file: Option<String>,
+    pub dirty_files: Vec<String>,
+    pub diagnostics_summary: Vec<String>,
+    #[serde(default)]
+    pub ai_tools: Vec<IdeAiTool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ConversationSummary {
+    pub id: String,
+    pub workspace_id: String,
+    pub adapter: String,
+    pub title: String,
+    pub updated_at: DateTime<Utc>,
+    pub message_count: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ConversationTurn {
+    pub job_id: Uuid,
+    pub adapter: String,
+    pub prompt: String,
+    pub output: String,
+    pub tools: Vec<String>,
+    pub status: JobStatus,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum JobEvent {
+    OutputChunk {
+        text: String,
+        is_stderr: bool,
+    },
+    ToolUse {
+        tool_name: String,
+        summary: String,
+    },
+    ApprovalRequired {
+        approval_id: Uuid,
+        title: String,
+        command_or_diff: String,
+    },
+    StatusChanged {
+        status: JobStatus,
+    },
+    Completed {
+        exit_code: i32,
+        input_tokens: Option<u64>,
+        output_tokens: Option<u64>,
+    },
+    Error {
+        message: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JobEventEnvelope {
+    pub job_id: Uuid,
+    pub seq: u64,
+    pub timestamp: DateTime<Utc>,
+    pub event: JobEvent,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorCode {
+    Unauthorized,
+    NotFound,
+    PathForbidden,
+    DirtyBufferConflict,
+    HashMismatch,
+    AdapterUnavailable,
+    InvalidRequest,
+    Internal,
+}
+
+/// Decrypted RPC request sent from `hippo-app` to `hippo-daemon`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ClientMessage {
+    Ping,
+    ListWorkspaces,
+    ListAdapters,
+    GetTree {
+        workspace_id: String,
+        path: String,
+    },
+    ReadFile {
+        workspace_id: String,
+        path: String,
+    },
+    WriteFile {
+        workspace_id: String,
+        path: String,
+        content: String,
+        base_sha256: String,
+        force_dirty: bool,
+    },
+    GetDiff {
+        workspace_id: String,
+    },
+    RunPrompt {
+        request_id: Uuid,
+        workspace_id: String,
+        adapter: String,
+        #[serde(default)]
+        model: Option<String>,
+        #[serde(default)]
+        conversation_id: Option<String>,
+        prompt: String,
+        mode: ApprovalMode,
+        include_ide_context: bool,
+    },
+    ListConversations {
+        workspace_id: String,
+    },
+    LoadConversation {
+        conversation_id: String,
+    },
+    RenameConversation {
+        conversation_id: String,
+        title: String,
+    },
+    DeleteConversation {
+        conversation_id: String,
+    },
+    ResumeJob {
+        job_id: Uuid,
+        last_seen_seq: u64,
+    },
+    CancelJob {
+        job_id: Uuid,
+    },
+    ApprovalDecision {
+        approval_id: Uuid,
+        approved: bool,
+        reason: Option<String>,
+    },
+    ResetSession {
+        workspace_id: String,
+        adapter: String,
+    },
+    GetQuotas,
+    SetQuotaBudget {
+        provider: String,
+        max_requests: Option<u64>,
+        window_hours: Option<i64>,
+    },
+}
+
+/// Decrypted RPC response or server push sent from `hippo-daemon` to `hippo-app`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum HostMessage {
+    Pong {
+        server_time: DateTime<Utc>,
+    },
+    WorkspacesList {
+        workspaces: Vec<WorkspaceInfo>,
+    },
+    AdaptersList {
+        adapters: Vec<AdapterInfo>,
+    },
+    TreeListing {
+        workspace_id: String,
+        path: String,
+        entries: Vec<TreeEntry>,
+    },
+    FileContent {
+        workspace_id: String,
+        path: String,
+        content: String,
+        sha256: String,
+        dirty_in_ide: bool,
+        truncated: bool,
+    },
+    FileWriteResult {
+        workspace_id: String,
+        path: String,
+        new_sha256: String,
+    },
+    DiffResult {
+        workspace_id: String,
+        diff: String,
+    },
+    JobAccepted {
+        request_id: Uuid,
+        job_id: Uuid,
+        #[serde(default)]
+        conversation_id: Option<String>,
+    },
+    ConversationsList {
+        workspace_id: String,
+        conversations: Vec<ConversationSummary>,
+    },
+    ConversationLoaded {
+        conversation_id: String,
+        workspace_id: String,
+        adapter: String,
+        turns: Vec<ConversationTurn>,
+    },
+    JobEventEnvelope(JobEventEnvelope),
+    QuotasSnapshot {
+        quotas: Vec<QuotaStatus>,
+    },
+    IdeContextSnapshot {
+        workspace_id: String,
+        context: IdeContext,
+    },
+    SessionReset {
+        workspace_id: String,
+        adapter: String,
+    },
+    Error {
+        request_id: Option<Uuid>,
+        code: ErrorCode,
+        message: String,
+    },
+}
+
+/// Localhost IPC message between `hippo-ext` and `hippo-daemon`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum IdeBridgeMessage {
+    Auth {
+        local_token: String,
+    },
+    ContextUpdate {
+        context: IdeContext,
+    },
+    FileUpdatedByMobile {
+        workspace_root: String,
+        path: String,
+    },
+}

@@ -1,0 +1,640 @@
+mod config;
+mod ide_bridge;
+mod quota;
+mod runner;
+mod service;
+mod store;
+mod transport;
+mod workspace;
+
+use anyhow::{bail, Result};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use chrono::Utc;
+use clap::{Parser, Subcommand};
+use config::{
+    load_devices, load_or_init_host_config, load_workspaces, resolve_agy_bin, save_devices,
+    save_host_config, save_workspaces, write_lockfile, DaemonLockfile, HippoPaths, PendingPairing,
+    QuotaBudgetConfig, RegisteredWorkspace,
+};
+use hippo_proto::PairingBundle;
+use ide_bridge::{serve_ide_bridge, IdeBridgeState};
+use qrcode::{render::unicode, QrCode};
+use quota::QuotaManager;
+use rand::RngCore;
+use runner::JobRunner;
+use std::{fs, net::SocketAddr, path::PathBuf, process::Command, sync::Arc};
+use store::Store;
+use tokio::sync::Mutex;
+use transport::{run_relay_loop, serve_direct_ws, DaemonState};
+use uuid::Uuid;
+
+#[derive(Parser)]
+#[command(name = "hippo", about = "Hippo desktop host daemon and CLI")]
+struct Cli {
+    #[arg(long, global = true, help = "Override ~/.hippo state directory")]
+    state_dir: Option<PathBuf>,
+
+    #[command(subcommand)]
+    cmd: Commands,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// Initialize host identity keys and config
+    Init {
+        #[arg(long)]
+        relay_url: Option<String>,
+        #[arg(long)]
+        bind: Option<String>,
+        #[arg(long)]
+        tunnel: Option<bool>,
+    },
+    /// Check installed CLI tools, git, and config health
+    Doctor,
+    /// Generate a short-lived pairing QR code and URI for the mobile app
+    Pair {
+        #[arg(long, default_value_t = 300)]
+        ttl_secs: i64,
+        #[arg(long, value_delimiter = ',')]
+        direct_url: Vec<String>,
+        #[arg(long)]
+        relay_url: Option<String>,
+    },
+    /// Manage paired mobile devices
+    Devices {
+        #[command(subcommand)]
+        action: DeviceAction,
+    },
+    /// Manage allowlisted local repositories
+    Workspace {
+        #[command(subcommand)]
+        action: WorkspaceAction,
+    },
+    /// Install or remove background user service definition
+    Service {
+        #[command(subcommand)]
+        action: ServiceAction,
+    },
+    /// Configure optional request limits for CLI tools
+    Quota {
+        #[command(subcommand)]
+        action: QuotaAction,
+    },
+    /// Run the background daemon (direct WSS, optional relay, and IDE bridge)
+    Daemon {
+        #[command(subcommand)]
+        action: DaemonAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum QuotaAction {
+    Set {
+        provider: String,
+        #[arg(long)]
+        requests: u64,
+        #[arg(long, default_value_t = 1)]
+        window_hours: i64,
+    },
+    Clear {
+        provider: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum ServiceAction {
+    Install,
+    Uninstall,
+}
+
+#[derive(Subcommand)]
+enum DeviceAction {
+    List,
+    Revoke { client_id: Uuid },
+}
+
+#[derive(Subcommand)]
+enum WorkspaceAction {
+    Add {
+        path: PathBuf,
+        #[arg(long)]
+        name: Option<String>,
+    },
+    Remove {
+        id: String,
+    },
+    List,
+}
+
+#[derive(Subcommand)]
+enum DaemonAction {
+    Run,
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "hippo_daemon=info".into()),
+        )
+        .init();
+
+    let cli = Cli::parse();
+    let paths = HippoPaths::resolve(cli.state_dir)?;
+
+    match cli.cmd {
+        Commands::Init {
+            relay_url,
+            bind,
+            tunnel,
+        } => {
+            let (mut cfg, created) = load_or_init_host_config(&paths)?;
+            if relay_url.is_some() {
+                cfg.relay_url = relay_url;
+            }
+            if let Some(b) = bind {
+                cfg.bind_addr = b;
+            }
+            if let Some(t) = tunnel {
+                cfg.cloudflare_tunnel = t;
+            }
+            let raw = toml::to_string_pretty(&cfg)?;
+            fs::write(paths.config_file(), raw)?;
+            println!(
+                "{} host {} ({})",
+                if created { "Initialized" } else { "Updated" },
+                cfg.host_name,
+                cfg.host_id
+            );
+            println!("Config: {}", paths.config_file().display());
+        }
+        Commands::Doctor => {
+            let (cfg, _) = load_or_init_host_config(&paths)?;
+            println!("Host ID:     {}", cfg.host_id);
+            println!("Bind addr:   {}", cfg.bind_addr);
+            println!(
+                "Relay URL:   {}",
+                cfg.relay_url.as_deref().unwrap_or("(none — direct mode only)")
+            );
+            let agy_cmd = resolve_agy_bin(cfg.agy_bin.as_deref());
+            for (label, bin, flag) in [
+                ("agy CLI", agy_cmd.as_str(), "--help"),
+                ("claude CLI", cfg.claude_bin.as_deref().unwrap_or("claude"), "--version"),
+                ("codex CLI", cfg.codex_bin.as_deref().unwrap_or("codex"), "--version"),
+                ("cloudflared", resolve_cloudflared_bin().as_str(), "--version"),
+                ("tailscale", "tailscale", "version"),
+                ("git CLI", "git", "--version"),
+            ] {
+                let ok = Command::new(bin).arg(flag).output().is_ok();
+                println!("{label:<12} {}", if ok { "OK" } else { "NOT FOUND on PATH" });
+            }
+            if let Some(url) = read_public_ws_url(&paths) {
+                println!("Tunnel URL:  {url}");
+            }
+        }
+        Commands::Pair {
+            ttl_secs,
+            direct_url,
+            relay_url,
+        } => {
+            let (mut cfg, _) = load_or_init_host_config(&paths)?;
+            if let Some(ref r) = relay_url {
+                cfg.relay_url = Some(r.clone());
+                save_host_config(&paths, &cfg)?;
+            }
+            let mut reg = load_devices(&paths)?;
+            let mut secret_bytes = [0u8; 18];
+            rand::rngs::OsRng.fill_bytes(&mut secret_bytes);
+            let secret = URL_SAFE_NO_PAD.encode(secret_bytes);
+            let expires_at_unix = Utc::now().timestamp() + ttl_secs;
+            reg.pending_pairing_secret = Some(PendingPairing {
+                secret: secret.clone(),
+                expires_at_unix,
+            });
+            save_devices(&paths, &reg)?;
+
+            let bind_sock: SocketAddr = cfg
+                .bind_addr
+                .parse()
+                .unwrap_or_else(|_| "0.0.0.0:7749".parse().unwrap());
+            let port = bind_sock.port();
+
+            let mut direct_urls = Vec::new();
+            for u in direct_url {
+                let trimmed = u.trim();
+                if !trimmed.is_empty() && !direct_urls.contains(&trimmed.to_string()) {
+                    direct_urls.push(trimmed.to_string());
+                }
+            }
+            if direct_urls.is_empty() {
+                if let Some(tunnel_ws) = read_public_ws_url(&paths) {
+                    direct_urls.push(tunnel_ws);
+                }
+                if bind_sock.ip().is_loopback() {
+                    eprintln!(
+                        "WARNING: bind_addr is {} (localhost only). Run `hippo init --bind 0.0.0.0:{port}` and restart the service so your phone can connect over Wi-Fi, Cloudflare Tunnel, or Relay.",
+                        cfg.bind_addr
+                    );
+                } else {
+                    for ip in detect_reachable_ipv4s() {
+                        let url = format!("ws://{ip}:{port}/ws");
+                        if !direct_urls.contains(&url) {
+                            direct_urls.push(url);
+                        }
+                    }
+                }
+            }
+            if direct_urls.is_empty() && cfg.relay_url.is_none() {
+                bail!(
+                    "No non-localhost LAN/Tailscale IP or relay URL found. Connect to Wi-Fi/Tailscale, pass `--direct-url ws://<HOST_OR_IP>:{port}/ws`, or configure `--relay-url wss://...`."
+                );
+            }
+
+            let bundle = PairingBundle {
+                version: 1,
+                host_id: cfg.host_id,
+                host_name: cfg.host_name,
+                host_ed25519_pk: cfg.ed25519_public_b64,
+                direct_urls: direct_urls.clone(),
+                relay_url: cfg.relay_url.clone(),
+                pairing_secret: secret,
+                expires_at_unix,
+            };
+            let uri = bundle.to_uri()?;
+            let code = QrCode::new(uri.as_bytes())?;
+            let rendered = code
+                .render::<unicode::Dense1x2>()
+                .dark_color(unicode::Dense1x2::Light)
+                .light_color(unicode::Dense1x2::Dark)
+                .build();
+            println!("{rendered}\n");
+            println!("Direct URLs: {:?}", direct_urls);
+            if let Some(ref r) = bundle.relay_url {
+                println!("Relay URL:   {r}");
+            }
+            if !direct_urls.iter().any(|u| u.starts_with("wss://"))
+                && !has_tailscale_ipv4()
+                && bundle.relay_url.is_none()
+            {
+                println!(
+                    "Tip:         No Cloudflare tunnel or relay URL active yet. Ensure 'cloudflared' is installed and restart 'hippo.service' for 4G/5G access without a VPN."
+                );
+            }
+            println!("\nPairing URI (valid {ttl_secs}s):\n{uri}");
+        }
+        Commands::Devices { action } => {
+            let mut reg = load_devices(&paths)?;
+            match action {
+                DeviceAction::List => {
+                    if reg.devices.is_empty() {
+                        println!("No paired devices.");
+                    } else {
+                        for d in reg.devices.values() {
+                            println!(
+                                "{}  {}  paired={}  revoked={}",
+                                d.client_id, d.name, d.paired_at, d.revoked
+                            );
+                        }
+                    }
+                }
+                DeviceAction::Revoke { client_id } => {
+                    let Some(dev) = reg.devices.get_mut(&client_id) else {
+                        bail!("device {client_id} not found");
+                    };
+                    dev.revoked = true;
+                    let dev_name = dev.name.clone();
+                    save_devices(&paths, &reg)?;
+                    println!("Revoked device {client_id} ({dev_name})");
+                }
+            }
+        }
+        Commands::Workspace { action } => {
+            let mut ws_cfg = load_workspaces(&paths)?;
+            match action {
+                WorkspaceAction::Add { path, name } => {
+                    let canon = fs::canonicalize(&path)?;
+                    if !canon.is_dir() {
+                        bail!("{} is not a directory", canon.display());
+                    }
+                    let id = Uuid::new_v4().to_string()[..8].to_string();
+                    let label = name.unwrap_or_else(|| {
+                        canon
+                            .file_name()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| id.clone())
+                    });
+                    ws_cfg.workspaces.push(RegisteredWorkspace {
+                        id: id.clone(),
+                        name: label.clone(),
+                        root_path: canon.clone(),
+                    });
+                    save_workspaces(&paths, &ws_cfg)?;
+                    println!("Added workspace [{id}] {label} -> {}", canon.display());
+                }
+                WorkspaceAction::Remove { id } => {
+                    let before = ws_cfg.workspaces.len();
+                    ws_cfg.workspaces.retain(|w| w.id != id);
+                    if ws_cfg.workspaces.len() == before {
+                        bail!("workspace {id} not found");
+                    }
+                    save_workspaces(&paths, &ws_cfg)?;
+                    println!("Removed workspace {id}");
+                }
+                WorkspaceAction::List => {
+                    if ws_cfg.workspaces.is_empty() {
+                        println!("No workspaces registered. Use `hippo workspace add <path>`.");
+                    } else {
+                        for w in &ws_cfg.workspaces {
+                            println!("[{}] {} -> {}", w.id, w.name, w.root_path.display());
+                        }
+                    }
+                }
+            }
+        }
+        Commands::Service { action } => match action {
+            ServiceAction::Install => {
+                let path = service::install_user_service(&paths.root.to_string_lossy())?;
+                println!("Installed service definition at {}", path.display());
+            }
+            ServiceAction::Uninstall => {
+                if service::uninstall_user_service()? {
+                    println!("Removed service definition.");
+                } else {
+                    println!("No installed service definition found.");
+                }
+            }
+        },
+        Commands::Quota { action } => {
+            let (mut cfg, _) = load_or_init_host_config(&paths)?;
+            match action {
+                QuotaAction::Set {
+                    provider,
+                    requests,
+                    window_hours,
+                } => {
+                    cfg.quota_budgets.insert(
+                        provider.clone(),
+                        QuotaBudgetConfig {
+                            max_requests: requests,
+                            window_hours: window_hours.max(1),
+                        },
+                    );
+                    save_host_config(&paths, &cfg)?;
+                    println!("Set quota limit for {provider}: {requests} requests / {window_hours}h");
+                }
+                QuotaAction::Clear { provider } => {
+                    cfg.quota_budgets.remove(&provider);
+                    save_host_config(&paths, &cfg)?;
+                    println!("Cleared quota limit for {provider}");
+                }
+            }
+        }
+        Commands::Daemon {
+            action: DaemonAction::Run,
+        } => {
+            let (cfg, _) = load_or_init_host_config(&paths)?;
+            let store = Store::open(&paths.db_file())?;
+            let quota = QuotaManager::new(store.clone());
+            quota.trigger_agy_refresh_if_stale(cfg.clone());
+            let runner = JobRunner::new(store.clone(), quota.clone(), &cfg);
+
+            let mut tok_bytes = [0u8; 24];
+            rand::rngs::OsRng.fill_bytes(&mut tok_bytes);
+            let local_token = URL_SAFE_NO_PAD.encode(tok_bytes);
+            let ide_bridge = IdeBridgeState::new(local_token.clone());
+
+            let ws_port = cfg
+                .bind_addr
+                .parse::<SocketAddr>()
+                .map(|a| a.port())
+                .unwrap_or(7749);
+            write_lockfile(
+                &paths,
+                &DaemonLockfile {
+                    pid: std::process::id(),
+                    ws_port,
+                    ide_bridge_port: cfg.ide_bridge_port,
+                    local_token,
+                    public_ws_url: None,
+                },
+            )?;
+
+            let state = DaemonState {
+                paths,
+                config: cfg.clone(),
+                store,
+                quota,
+                runner,
+                ide_bridge: ide_bridge.clone(),
+                devices_lock: Arc::new(Mutex::new(())),
+            };
+
+            if cfg.cloudflare_tunnel {
+                let tunnel_paths = state.paths.clone();
+                tokio::spawn(async move {
+                    run_cloudflare_tunnel_loop(ws_port, tunnel_paths).await;
+                });
+            }
+
+            if let Some(relay_url) = cfg.relay_url.clone() {
+                let relay_state = state.clone();
+                tokio::spawn(async move {
+                    run_relay_loop(relay_url, relay_state).await;
+                });
+            }
+
+            let ide_port = cfg.ide_bridge_port;
+            tokio::select! {
+                res = serve_direct_ws(state) => res?,
+                res = serve_ide_bridge(ide_port, ide_bridge) => res?,
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn resolve_cloudflared_bin() -> String {
+    if let Ok(out) = Command::new("which").arg("cloudflared").output() {
+        if out.status.success() {
+            let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !p.is_empty() {
+                return p;
+            }
+        }
+    }
+    if std::path::Path::new("/usr/local/bin/cloudflared").exists() {
+        return "/usr/local/bin/cloudflared".into();
+    }
+    "cloudflared".into()
+}
+
+fn read_public_ws_url(paths: &HippoPaths) -> Option<String> {
+    let raw = fs::read_to_string(paths.daemon_lockfile()).ok()?;
+    let lock: DaemonLockfile = serde_json::from_str(&raw).ok()?;
+    lock.public_ws_url.filter(|u| !u.trim().is_empty())
+}
+
+fn update_lockfile_public_ws_url(paths: &HippoPaths, url: Option<String>) {
+    let Ok(raw) = fs::read_to_string(paths.daemon_lockfile()) else {
+        return;
+    };
+    let Ok(mut lock) = serde_json::from_str::<DaemonLockfile>(&raw) else {
+        return;
+    };
+    lock.public_ws_url = url;
+    let _ = write_lockfile(paths, &lock);
+}
+
+fn extract_trycloudflare_ws_url(line: &str) -> Option<String> {
+    let start = line.find("https://")?;
+    let rest = &line[start..];
+    let end = rest
+        .find(|c: char| c.is_whitespace() || matches!(c, '|' | '"' | '\'' | ')' | ']'))
+        .unwrap_or(rest.len());
+    let https_url = &rest[..end];
+    if !https_url.contains(".trycloudflare.com") {
+        return None;
+    }
+    let host = https_url.strip_prefix("https://")?.trim_end_matches('/');
+    Some(format!("wss://{host}/ws"))
+}
+
+async fn run_cloudflare_tunnel_loop(ws_port: u16, paths: HippoPaths) {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    use tracing::{info, warn};
+
+    let target_url = format!("http://127.0.0.1:{ws_port}");
+    loop {
+        let bin = resolve_cloudflared_bin();
+        let child = tokio::process::Command::new(&bin)
+            .args(["tunnel", "--no-autoupdate", "--url", &target_url])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn();
+
+        let mut child = match child {
+            Ok(c) => c,
+            Err(e) => {
+                warn!("cloudflared not started ({e}); retrying in 30s");
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                continue;
+            }
+        };
+
+        let stderr = child.stderr.take();
+        let stdout = child.stdout.take();
+        let paths_err = paths.clone();
+        let err_task = tokio::spawn(async move {
+            if let Some(s) = stderr {
+                let mut lines = BufReader::new(s).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    if let Some(ws_url) = extract_trycloudflare_ws_url(&line) {
+                        info!("Cloudflare tunnel active: {ws_url}");
+                        update_lockfile_public_ws_url(&paths_err, Some(ws_url));
+                    }
+                }
+            }
+        });
+        let paths_out = paths.clone();
+        let out_task = tokio::spawn(async move {
+            if let Some(s) = stdout {
+                let mut lines = BufReader::new(s).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    if let Some(ws_url) = extract_trycloudflare_ws_url(&line) {
+                        info!("Cloudflare tunnel active: {ws_url}");
+                        update_lockfile_public_ws_url(&paths_out, Some(ws_url));
+                    }
+                }
+            }
+        });
+
+        let _ = child.wait().await;
+        let _ = err_task.await;
+        let _ = out_task.await;
+        update_lockfile_public_ws_url(&paths, None);
+        warn!("cloudflared exited; restarting in 5s");
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    }
+}
+
+fn has_tailscale_ipv4() -> bool {
+    Command::new("tailscale")
+        .args(["ip", "-4"])
+        .output()
+        .map(|out| {
+            out.status.success()
+                && !String::from_utf8_lossy(&out.stdout).trim().is_empty()
+        })
+        .unwrap_or(false)
+}
+
+fn detect_reachable_ipv4s() -> Vec<String> {
+    let mut ips = Vec::new();
+
+    // Prefer Tailscale IPv4 if tailscale CLI is present and connected (works anywhere).
+    if let Ok(out) = Command::new("tailscale").args(["ip", "-4"]).output() {
+        if out.status.success() {
+            for line in String::from_utf8_lossy(&out.stdout).lines() {
+                let ip = line.trim();
+                if !ip.is_empty() && !ips.contains(&ip.to_string()) {
+                    ips.push(ip.to_string());
+                }
+            }
+        }
+    }
+
+    // Detect primary outbound local LAN IPv4 using UDP socket routing (no packet sent).
+    if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") {
+        if sock.connect("8.8.8.8:80").is_ok() {
+            if let Ok(addr) = sock.local_addr() {
+                let ip = addr.ip().to_string();
+                if !addr.ip().is_loopback() && !ips.contains(&ip) {
+                    ips.push(ip);
+                }
+            }
+        }
+    }
+
+    // Fallback: enumerate global IPv4 interface addresses via `ip` (works even without internet).
+    if let Ok(out) = Command::new("ip")
+        .args(["-4", "-o", "addr", "show", "scope", "global"])
+        .output()
+    {
+        if out.status.success() {
+            for line in String::from_utf8_lossy(&out.stdout).lines() {
+                if let Some(cidr) = line.split_whitespace().nth(3) {
+                    if let Some(ip) = cidr.split('/').next() {
+                        if let Ok(parsed) = ip.parse::<std::net::Ipv4Addr>() {
+                            if !parsed.is_loopback() && !parsed.is_link_local() {
+                                let s = parsed.to_string();
+                                if !ips.contains(&s) {
+                                    ips.push(s);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    ips
+}
+
+#[cfg(test)]
+mod tests {
+    use super::extract_trycloudflare_ws_url;
+
+    #[test]
+    fn parses_trycloudflare_url_to_wss() {
+        let line = "2026-11-28T02:00:00Z INF |  https://gentle-hippo-1234.trycloudflare.com  |";
+        assert_eq!(
+            extract_trycloudflare_ws_url(line).as_deref(),
+            Some("wss://gentle-hippo-1234.trycloudflare.com/ws")
+        );
+        assert_eq!(extract_trycloudflare_ws_url("unrelated log line"), None);
+    }
+}

@@ -1,0 +1,1712 @@
+use crate::{
+    config::{resolve_agy_bin, HostConfig},
+    quota::QuotaManager,
+    store::Store,
+};
+use hippo_proto::{
+    AdapterInfo, ApprovalMode, IdeContext, JobEvent, JobEventEnvelope, JobStatus, ModelOption,
+};
+use serde_json::Value;
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::Arc,
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
+    process::{Child, ChildStdin, ChildStdout, Command},
+    sync::{broadcast, oneshot, Mutex},
+};
+use tracing::{error, info, warn};
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdapterKind {
+    Antigravity,
+    Claude,
+    Codex,
+}
+
+impl AdapterKind {
+    pub fn parse(id: &str) -> Option<Self> {
+        match id {
+            "agy" | "antigravity" => Some(Self::Antigravity),
+            "claude" => Some(Self::Claude),
+            "codex" => Some(Self::Codex),
+            _ => None,
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Antigravity => "agy",
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Antigravity => "Antigravity CLI",
+            Self::Claude => "Claude Code",
+            Self::Codex => "OpenAI Codex",
+        }
+    }
+
+    fn build_persistent_agy_args(
+        mode: ExecutionPhase,
+        model: Option<&str>,
+        conversation_id: Option<&str>,
+    ) -> Vec<String> {
+        let mut args = match mode {
+            ExecutionPhase::Plan => vec![
+                "--input-format".into(),
+                "stream-json".into(),
+                "--output-format".into(),
+                "stream-json".into(),
+                "--mode".into(),
+                "plan".into(),
+            ],
+            ExecutionPhase::AutoSafe => vec![
+                "--input-format".into(),
+                "stream-json".into(),
+                "--output-format".into(),
+                "stream-json".into(),
+                "--dangerously-skip-permissions".into(),
+                "--sandbox".into(),
+            ],
+            ExecutionPhase::ApprovedFull => vec![
+                "--input-format".into(),
+                "stream-json".into(),
+                "--output-format".into(),
+                "stream-json".into(),
+                "--dangerously-skip-permissions".into(),
+            ],
+        };
+        if let Some(m) = model.map(str::trim).filter(|m| !m.is_empty()) {
+            args.push("--model".into());
+            args.push(m.to_string());
+        }
+        if let Some(cid) = conversation_id.map(str::trim).filter(|c| !c.is_empty()) {
+            args.push("--conversation".into());
+            args.push(cid.to_string());
+        }
+        args
+    }
+
+    fn build_args(
+        self,
+        prompt: &str,
+        mode: ExecutionPhase,
+        model: Option<&str>,
+        conversation_id: Option<&str>,
+    ) -> Vec<String> {
+        let mut args = match (self, mode) {
+            (Self::Antigravity, ExecutionPhase::Plan) => vec![
+                "--print".into(),
+                prompt.into(),
+                "--output-format".into(),
+                "stream-json".into(),
+                "--mode".into(),
+                "plan".into(),
+            ],
+            (Self::Antigravity, ExecutionPhase::AutoSafe) => vec![
+                "--print".into(),
+                prompt.into(),
+                "--output-format".into(),
+                "stream-json".into(),
+                "--dangerously-skip-permissions".into(),
+                "--sandbox".into(),
+            ],
+            (Self::Antigravity, ExecutionPhase::ApprovedFull) => vec![
+                "--print".into(),
+                prompt.into(),
+                "--output-format".into(),
+                "stream-json".into(),
+                "--dangerously-skip-permissions".into(),
+            ],
+            (Self::Claude, ExecutionPhase::Plan) => vec![
+                "-p".into(),
+                prompt.into(),
+                "--output-format".into(),
+                "stream-json".into(),
+                "--verbose".into(),
+                "--include-partial-messages".into(),
+                "--permission-mode".into(),
+                "plan".into(),
+            ],
+            (Self::Claude, ExecutionPhase::AutoSafe) => vec![
+                "-p".into(),
+                prompt.into(),
+                "--output-format".into(),
+                "stream-json".into(),
+                "--verbose".into(),
+                "--include-partial-messages".into(),
+                "--permission-mode".into(),
+                "acceptEdits".into(),
+            ],
+            (Self::Claude, ExecutionPhase::ApprovedFull) => vec![
+                "-p".into(),
+                prompt.into(),
+                "--output-format".into(),
+                "stream-json".into(),
+                "--verbose".into(),
+                "--include-partial-messages".into(),
+                "--permission-mode".into(),
+                "bypassPermissions".into(),
+            ],
+            (Self::Codex, ExecutionPhase::Plan) => vec![
+                "exec".into(),
+                "--json".into(),
+                "--sandbox".into(),
+                "read-only".into(),
+                prompt.into(),
+            ],
+            (Self::Codex, ExecutionPhase::AutoSafe | ExecutionPhase::ApprovedFull) => vec![
+                "exec".into(),
+                "--json".into(),
+                "--sandbox".into(),
+                "workspace-write".into(),
+                prompt.into(),
+            ],
+        };
+
+        if let Some(m) = model.map(str::trim).filter(|m| !m.is_empty()) {
+            args.push("--model".into());
+            args.push(m.to_string());
+        }
+
+        if let Some(cid) = conversation_id.map(str::trim).filter(|c| !c.is_empty()) {
+            match self {
+                Self::Antigravity => {
+                    args.push("--conversation".into());
+                    args.push(cid.to_string());
+                }
+                Self::Claude => {
+                    args.push("--resume".into());
+                    args.push(cid.to_string());
+                }
+                Self::Codex => {}
+            }
+        }
+
+        args
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExecutionPhase {
+    Plan,
+    AutoSafe,
+    ApprovedFull,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct AgyPoolKey {
+    workspace_id: String,
+    conversation_id: String,
+    phase: &'static str,
+    model: String,
+}
+
+struct PersistentAgySession {
+    child: Child,
+    stdin: ChildStdin,
+    out_lines: Lines<BufReader<ChildStdout>>,
+    stderr_rx: tokio::sync::mpsc::UnboundedReceiver<String>,
+}
+
+#[derive(Clone)]
+pub struct JobRunner {
+    store: Store,
+    quota: QuotaManager,
+    bins: HashMap<String, String>,
+    active_cancels: Arc<Mutex<HashMap<Uuid, oneshot::Sender<()>>>>,
+    pending_approvals: Arc<Mutex<HashMap<Uuid, oneshot::Sender<bool>>>>,
+    agy_pool: Arc<Mutex<HashMap<AgyPoolKey, PersistentAgySession>>>,
+    event_tx: broadcast::Sender<JobEventEnvelope>,
+}
+
+impl JobRunner {
+    pub fn new(store: Store, quota: QuotaManager, cfg: &HostConfig) -> Self {
+        let (event_tx, _) = broadcast::channel(512);
+        let mut bins = HashMap::new();
+        bins.insert("agy".into(), resolve_agy_bin(cfg.agy_bin.as_deref()));
+        bins.insert(
+            "claude".into(),
+            cfg.claude_bin.clone().unwrap_or_else(|| "claude".into()),
+        );
+        bins.insert(
+            "codex".into(),
+            cfg.codex_bin.clone().unwrap_or_else(|| "codex".into()),
+        );
+        Self {
+            store,
+            quota,
+            bins,
+            active_cancels: Arc::new(Mutex::new(HashMap::new())),
+            pending_approvals: Arc::new(Mutex::new(HashMap::new())),
+            agy_pool: Arc::new(Mutex::new(HashMap::new())),
+            event_tx,
+        }
+    }
+
+    pub async fn reset_session(&self, workspace_id: &str, adapter: &str) -> anyhow::Result<()> {
+        if adapter == "agy" {
+            let mut pool = self.agy_pool.lock().await;
+            let keys: Vec<AgyPoolKey> = pool
+                .keys()
+                .filter(|k| k.workspace_id == workspace_id)
+                .cloned()
+                .collect();
+            for k in keys {
+                if let Some(mut sess) = pool.remove(&k) {
+                    kill_process_tree(sess.child.id());
+                    let _ = sess.child.kill().await;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn drop_conversation_process(&self, conversation_id: &str) {
+        let mut pool = self.agy_pool.lock().await;
+        let keys: Vec<AgyPoolKey> = pool
+            .keys()
+            .filter(|k| k.conversation_id == conversation_id)
+            .cloned()
+            .collect();
+        for k in keys {
+            if let Some(mut sess) = pool.remove(&k) {
+                kill_process_tree(sess.child.id());
+                let _ = sess.child.kill().await;
+            }
+        }
+    }
+
+    pub fn available_adapters(&self, ide_contexts: &[IdeContext]) -> Vec<AdapterInfo> {
+        let map = self.installed_map();
+        let mut agy_models = default_models(AdapterKind::Antigravity);
+        let mut seen: HashSet<String> = agy_models.iter().map(|m| m.id.clone()).collect();
+        for ctx in ide_contexts {
+            for tool in &ctx.ai_tools {
+                for m in &tool.models {
+                    if seen.insert(m.clone()) {
+                        agy_models.push(ModelOption {
+                            id: m.clone(),
+                            label: humanize_model_name(m),
+                        });
+                    }
+                }
+            }
+        }
+
+        [AdapterKind::Antigravity, AdapterKind::Claude, AdapterKind::Codex]
+            .into_iter()
+            .map(|kind| AdapterInfo {
+                id: kind.id().into(),
+                display_name: kind.display_name().into(),
+                available: map.get(kind.id()).copied().unwrap_or(false),
+                models: match kind {
+                    AdapterKind::Antigravity => agy_models.clone(),
+                    _ => default_models(kind),
+                },
+            })
+            .collect()
+    }
+
+    pub fn installed_map(&self) -> HashMap<String, bool> {
+        [AdapterKind::Antigravity, AdapterKind::Claude, AdapterKind::Codex]
+            .into_iter()
+            .map(|kind| {
+                let bin = self.bins.get(kind.id()).map(String::as_str).unwrap_or(kind.id());
+                let flag = match kind {
+                    AdapterKind::Antigravity => "--help",
+                    AdapterKind::Claude | AdapterKind::Codex => "--version",
+                };
+                let available = std::process::Command::new(bin)
+                    .arg(flag)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false);
+                (kind.id().to_string(), available)
+            })
+            .collect()
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<JobEventEnvelope> {
+        self.event_tx.subscribe()
+    }
+
+    pub async fn resolve_approval(&self, approval_id: Uuid, approved: bool) -> bool {
+        if let Some(tx) = self.pending_approvals.lock().await.remove(&approval_id) {
+            let _ = tx.send(approved);
+            return true;
+        }
+        false
+    }
+
+    pub async fn cancel_job(&self, job_id: Uuid) -> bool {
+        if let Some(tx) = self.active_cancels.lock().await.remove(&job_id) {
+            let _ = tx.send(());
+            return true;
+        }
+        false
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_prompt(
+        &self,
+        workspace_id: String,
+        workspace_root: PathBuf,
+        adapter: String,
+        model: Option<String>,
+        conversation_id: Option<String>,
+        prompt: String,
+        mode: ApprovalMode,
+        ide_ctx: Option<IdeContext>,
+    ) -> anyhow::Result<(Uuid, String)> {
+        let hippo_conv_id = match conversation_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(cid) => cid.to_string(),
+            None => self
+                .store
+                .create_conversation(&workspace_id, &adapter, &prompt)?,
+        };
+        let _ = self.store.touch_conversation(&hippo_conv_id);
+
+        let job_id = Uuid::new_v4();
+        self.store
+            .create_job(job_id, &workspace_id, &adapter, &hippo_conv_id, &prompt)?;
+
+        let existing_session = self
+            .store
+            .get_conversation_external_id(&hippo_conv_id)
+            .ok()
+            .flatten();
+        let full_prompt = if existing_session.is_none() {
+            build_prompt_with_context(&prompt, ide_ctx.as_ref())
+        } else {
+            prompt
+        };
+
+        let (cancel_tx, cancel_rx) = oneshot::channel();
+        let runner = self.clone();
+        let ret_conv_id = hippo_conv_id.clone();
+
+        tokio::spawn(async move {
+            runner.active_cancels.lock().await.insert(job_id, cancel_tx);
+            runner
+                .run_job(
+                    job_id,
+                    workspace_id,
+                    workspace_root,
+                    adapter,
+                    model,
+                    hippo_conv_id,
+                    existing_session,
+                    full_prompt,
+                    mode,
+                    cancel_rx,
+                )
+                .await;
+            runner.active_cancels.lock().await.remove(&job_id);
+        });
+
+        Ok((job_id, ret_conv_id))
+    }
+
+    async fn emit(&self, job_id: Uuid, event: JobEvent) {
+        if let Ok(env) = self.store.append_event(job_id, &event) {
+            let _ = self.event_tx.send(env);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_job(
+        &self,
+        job_id: Uuid,
+        workspace_id: String,
+        workspace_root: PathBuf,
+        adapter_name: String,
+        model: Option<String>,
+        hippo_conv_id: String,
+        conversation_id: Option<String>,
+        prompt: String,
+        mode: ApprovalMode,
+        mut cancel_rx: oneshot::Receiver<()>,
+    ) {
+        let Some(kind) = AdapterKind::parse(&adapter_name) else {
+            self.emit(
+                job_id,
+                JobEvent::Error {
+                    message: format!("unknown adapter '{adapter_name}'"),
+                },
+            )
+            .await;
+            let _ = self.store.update_job_status(job_id, JobStatus::Failed);
+            self.emit(
+                job_id,
+                JobEvent::StatusChanged {
+                    status: JobStatus::Failed,
+                },
+            )
+            .await;
+            return;
+        };
+
+        if mode == ApprovalMode::AskBeforeWrite {
+            self.emit(
+                job_id,
+                JobEvent::OutputChunk {
+                    text: format!(
+                        "[Hippo] Running {} in plan mode before requesting execution approval...\n",
+                        kind.display_name()
+                    ),
+                    is_stderr: false,
+                },
+            )
+            .await;
+
+            let outcome = self
+                .exec_turn(
+                    job_id,
+                    &workspace_id,
+                    &hippo_conv_id,
+                    kind,
+                    &workspace_root,
+                    &prompt,
+                    ExecutionPhase::Plan,
+                    model.as_deref(),
+                    conversation_id.as_deref(),
+                    &mut cancel_rx,
+                )
+                .await;
+            if outcome.cancelled {
+                return;
+            }
+            if !outcome.succeeded && !outcome.saw_permission_denial {
+                return;
+            }
+
+            let approval_id = Uuid::new_v4();
+            let (app_tx, app_rx) = oneshot::channel();
+            self.pending_approvals
+                .lock()
+                .await
+                .insert(approval_id, app_tx);
+
+            let _ = self
+                .store
+                .update_job_status(job_id, JobStatus::WaitingApproval);
+            self.emit(
+                job_id,
+                JobEvent::StatusChanged {
+                    status: JobStatus::WaitingApproval,
+                },
+            )
+            .await;
+            let bin = self.bins.get(kind.id()).map(String::as_str).unwrap_or(kind.id());
+            let next_conv = outcome
+                .conversation_id
+                .as_deref()
+                .or(conversation_id.as_deref());
+            let args = kind
+                .build_args(&prompt, ExecutionPhase::ApprovedFull, model.as_deref(), next_conv)
+                .join(" ");
+            self.emit(
+                job_id,
+                JobEvent::ApprovalRequired {
+                    approval_id,
+                    title: format!("Allow {} to edit files & run commands?", kind.display_name()),
+                    command_or_diff: format!("{bin} {args}"),
+                },
+            )
+            .await;
+
+            let approved = tokio::select! {
+                res = app_rx => res.unwrap_or(false),
+                _ = &mut cancel_rx => {
+                    self.pending_approvals.lock().await.remove(&approval_id);
+                    self.mark_cancelled(job_id).await;
+                    return;
+                }
+            };
+
+            if !approved {
+                self.emit(
+                    job_id,
+                    JobEvent::OutputChunk {
+                        text: "\n[Hippo] Execution rejected by user.\n".into(),
+                        is_stderr: false,
+                    },
+                )
+                .await;
+                self.mark_cancelled(job_id).await;
+                return;
+            }
+
+            let _ = self.store.update_job_status(job_id, JobStatus::Running);
+            self.emit(
+                job_id,
+                JobEvent::StatusChanged {
+                    status: JobStatus::Running,
+                },
+            )
+            .await;
+            let _ = self
+                .exec_turn(
+                    job_id,
+                    &workspace_id,
+                    &hippo_conv_id,
+                    kind,
+                    &workspace_root,
+                    &prompt,
+                    ExecutionPhase::ApprovedFull,
+                    model.as_deref(),
+                    next_conv,
+                    &mut cancel_rx,
+                )
+                .await;
+        } else {
+            let phase = match mode {
+                ApprovalMode::ReadOnly => ExecutionPhase::Plan,
+                ApprovalMode::AutoSafe => ExecutionPhase::AutoSafe,
+                ApprovalMode::AskBeforeWrite => unreachable!(),
+            };
+            let _ = self
+                .exec_turn(
+                    job_id,
+                    &workspace_id,
+                    &hippo_conv_id,
+                    kind,
+                    &workspace_root,
+                    &prompt,
+                    phase,
+                    model.as_deref(),
+                    conversation_id.as_deref(),
+                    &mut cancel_rx,
+                )
+                .await;
+        }
+        let _ = self.store.touch_conversation(&hippo_conv_id);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn exec_turn(
+        &self,
+        job_id: Uuid,
+        workspace_id: &str,
+        hippo_conv_id: &str,
+        kind: AdapterKind,
+        workspace_root: &Path,
+        prompt: &str,
+        phase: ExecutionPhase,
+        model: Option<&str>,
+        conversation_id: Option<&str>,
+        cancel_rx: &mut oneshot::Receiver<()>,
+    ) -> ExecOutcome {
+        if kind == AdapterKind::Antigravity {
+            return self
+                .exec_persistent_agy_turn(
+                    job_id,
+                    workspace_id,
+                    hippo_conv_id,
+                    workspace_root,
+                    prompt,
+                    phase,
+                    model,
+                    conversation_id,
+                    cancel_rx,
+                )
+                .await;
+        }
+        self.exec_oneshot_adapter(
+            job_id,
+            workspace_id,
+            hippo_conv_id,
+            kind,
+            workspace_root,
+            prompt,
+            phase,
+            model,
+            conversation_id,
+            cancel_rx,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn exec_persistent_agy_turn(
+        &self,
+        job_id: Uuid,
+        workspace_id: &str,
+        hippo_conv_id: &str,
+        workspace_root: &Path,
+        prompt: &str,
+        phase: ExecutionPhase,
+        model: Option<&str>,
+        conversation_id: Option<&str>,
+        cancel_rx: &mut oneshot::Receiver<()>,
+    ) -> ExecOutcome {
+        let phase_tag = match phase {
+            ExecutionPhase::Plan => "plan",
+            ExecutionPhase::AutoSafe => "auto_safe",
+            ExecutionPhase::ApprovedFull => "approved_full",
+        };
+        let key = AgyPoolKey {
+            workspace_id: workspace_id.to_string(),
+            conversation_id: hippo_conv_id.to_string(),
+            phase: phase_tag,
+            model: model.unwrap_or("").to_string(),
+        };
+
+        let mut sess_opt = self.agy_pool.lock().await.remove(&key);
+        if let Some(ref mut existing) = sess_opt {
+            if let Ok(Some(_)) = existing.child.try_wait() {
+                sess_opt = None;
+            }
+        }
+
+        let mut sess = match sess_opt {
+            Some(s) => {
+                info!("reusing warm agy session for workspace {}", workspace_id);
+                s
+            }
+            None => {
+                // Close any other phase/model session for this workspace so only one active process holds the workspace.
+                {
+                    let mut pool = self.agy_pool.lock().await;
+                    let stale: Vec<AgyPoolKey> = pool
+                        .keys()
+                        .filter(|k| k.workspace_id == workspace_id)
+                        .cloned()
+                        .collect();
+                    for k in stale {
+                        if let Some(mut old) = pool.remove(&k) {
+                            kill_process_tree(old.child.id());
+                            let _ = old.child.kill().await;
+                        }
+                    }
+                }
+
+                let bin = self.bins.get("agy").map(String::as_str).unwrap_or("agy");
+                let args = AdapterKind::build_persistent_agy_args(phase, model, conversation_id);
+                info!("spawning persistent agy ({}) in {:?}", bin, workspace_root);
+                let mut cmd = Command::new(bin);
+                cmd.current_dir(workspace_root)
+                    .args(&args)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .kill_on_drop(true);
+                #[cfg(unix)]
+                cmd.process_group(0);
+
+                let mut child = match cmd.spawn() {
+                    Ok(c) => c,
+                    Err(e) => {
+                        error!("failed to spawn {}: {}", bin, e);
+                        self.emit(
+                            job_id,
+                            JobEvent::Error {
+                                message: format!("failed to launch '{bin}': {e}"),
+                            },
+                        )
+                        .await;
+                        let _ = self.store.update_job_status(job_id, JobStatus::Failed);
+                        self.emit(
+                            job_id,
+                            JobEvent::StatusChanged {
+                                status: JobStatus::Failed,
+                            },
+                        )
+                        .await;
+                        return ExecOutcome::default();
+                    }
+                };
+                let stdin = child.stdin.take().expect("stdin piped");
+                let stdout = child.stdout.take().expect("stdout piped");
+                let stderr = child.stderr.take().expect("stderr piped");
+                let (err_tx, err_rx) = tokio::sync::mpsc::unbounded_channel();
+                tokio::spawn(async move {
+                    let mut lines = BufReader::new(stderr).lines();
+                    while let Ok(Some(l)) = lines.next_line().await {
+                        if err_tx.send(l).is_err() {
+                            break;
+                        }
+                    }
+                });
+                PersistentAgySession {
+                    child,
+                    stdin,
+                    out_lines: BufReader::new(stdout).lines(),
+                    stderr_rx: err_rx,
+                }
+            }
+        };
+
+        let input_msg = serde_json::json!({
+            "event": "user",
+            "message": { "content": prompt }
+        });
+        let payload = format!("{input_msg}\n");
+        if let Err(e) = sess.stdin.write_all(payload.as_bytes()).await {
+            warn!("failed writing to warm agy stdin: {}", e);
+            kill_process_tree(sess.child.id());
+            let _ = sess.child.kill().await;
+            self.emit(
+                job_id,
+                JobEvent::Error {
+                    message: format!("failed sending prompt to agy: {e}"),
+                },
+            )
+            .await;
+            let _ = self.store.update_job_status(job_id, JobStatus::Failed);
+            self.emit(
+                job_id,
+                JobEvent::StatusChanged {
+                    status: JobStatus::Failed,
+                },
+            )
+            .await;
+            return ExecOutcome::default();
+        }
+        let _ = sess.stdin.flush().await;
+
+        let mut input_tokens: Option<u64> = None;
+        let mut output_tokens: Option<u64> = None;
+        let mut discovered_conv_id: Option<String> = None;
+        let mut has_streamed_text = false;
+        let mut saw_permission_denial = false;
+        let mut turn_error = false;
+        let mut process_alive = true;
+
+        loop {
+            while let Ok(err_line) = sess.stderr_rx.try_recv() {
+                if is_rate_limit_msg(&err_line) {
+                    let k = model.map(|m| format!("agy:{m}"));
+                    self.quota
+                        .observe_rate_limit(k.as_deref().unwrap_or("agy"), None, err_line.clone());
+                }
+                if is_permission_denial_msg(&err_line) {
+                    saw_permission_denial = true;
+                }
+                self.emit(
+                    job_id,
+                    JobEvent::OutputChunk {
+                        text: format!("{err_line}\n"),
+                        is_stderr: true,
+                    },
+                )
+                .await;
+            }
+
+            tokio::select! {
+                _ = &mut *cancel_rx => {
+                    kill_process_tree(sess.child.id());
+                    let _ = sess.child.kill().await;
+                    self.mark_cancelled(job_id).await;
+                    return ExecOutcome { cancelled: true, ..Default::default() };
+                }
+                err_opt = sess.stderr_rx.recv() => {
+                    if let Some(err_line) = err_opt {
+                        if is_rate_limit_msg(&err_line) {
+                            let k = model.map(|m| format!("agy:{m}"));
+                            self.quota.observe_rate_limit(k.as_deref().unwrap_or("agy"), None, err_line.clone());
+                        }
+                        if is_permission_denial_msg(&err_line) {
+                            saw_permission_denial = true;
+                        }
+                        self.emit(job_id, JobEvent::OutputChunk {
+                            text: format!("{err_line}\n"),
+                            is_stderr: true,
+                        }).await;
+                    }
+                }
+                line_res = sess.out_lines.next_line() => {
+                    match line_res {
+                        Ok(Some(l)) => {
+                            let parsed = parse_adapter_stream_line(AdapterKind::Antigravity, &l);
+                            if let Some(cid) = parsed.conversation_id {
+                                discovered_conv_id = Some(cid.clone());
+                                let _ = self
+                                    .store
+                                    .set_conversation_external_id(hippo_conv_id, &cid);
+                            }
+                            if parsed.input_tokens.is_some() {
+                                input_tokens = parsed.input_tokens;
+                            }
+                            if parsed.output_tokens.is_some() {
+                                output_tokens = parsed.output_tokens;
+                            }
+                            if let Some(event) = parsed.event {
+                                match &event {
+                                    JobEvent::OutputChunk { is_stderr: false, text } if !text.is_empty() => {
+                                        has_streamed_text = true;
+                                        if is_permission_denial_msg(text) {
+                                            saw_permission_denial = true;
+                                        }
+                                    }
+                                    JobEvent::Error { message } => {
+                                        turn_error = true;
+                                        if is_rate_limit_msg(message) {
+                                            let k = model.map(|m| format!("agy:{m}"));
+                                            self.quota.observe_rate_limit(k.as_deref().unwrap_or("agy"), None, message.clone());
+                                        }
+                                        if is_permission_denial_msg(message) {
+                                            saw_permission_denial = true;
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                                self.emit(job_id, event).await;
+                            }
+                            if !has_streamed_text {
+                                if let Some(final_txt) = parsed.final_response {
+                                    if !final_txt.is_empty() {
+                                        has_streamed_text = true;
+                                        if is_permission_denial_msg(&final_txt) {
+                                            saw_permission_denial = true;
+                                        }
+                                        self.emit(
+                                            job_id,
+                                            JobEvent::OutputChunk {
+                                                text: final_txt,
+                                                is_stderr: false,
+                                            },
+                                        )
+                                        .await;
+                                    }
+                                }
+                            }
+                            if parsed.is_result {
+                                break;
+                            }
+                        }
+                        _ => {
+                            process_alive = false;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        while let Ok(err_line) = sess.stderr_rx.try_recv() {
+            if is_permission_denial_msg(&err_line) {
+                saw_permission_denial = true;
+            }
+            self.emit(
+                job_id,
+                JobEvent::OutputChunk {
+                    text: format!("{err_line}\n"),
+                    is_stderr: true,
+                },
+            )
+            .await;
+        }
+
+        let recorded_model = model.filter(|m| !m.trim().is_empty()).or(Some("Default"));
+        self.quota
+            .record_completion("agy", recorded_model, input_tokens, output_tokens);
+
+        let code = if process_alive && !turn_error { 0 } else { 1 };
+        if process_alive {
+            self.agy_pool.lock().await.insert(key, sess);
+        } else {
+            kill_process_tree(sess.child.id());
+            let _ = sess.child.kill().await;
+        }
+
+        let succeeded = code == 0 && !saw_permission_denial;
+        let final_status = if succeeded {
+            JobStatus::Completed
+        } else {
+            JobStatus::Failed
+        };
+        if !(phase == ExecutionPhase::Plan && saw_permission_denial) {
+            let _ = self.store.update_job_status(job_id, final_status);
+            self.emit(
+                job_id,
+                JobEvent::Completed {
+                    exit_code: code,
+                    input_tokens,
+                    output_tokens,
+                },
+            )
+            .await;
+            self.emit(
+                job_id,
+                JobEvent::StatusChanged {
+                    status: final_status,
+                },
+            )
+            .await;
+        }
+        ExecOutcome {
+            succeeded,
+            cancelled: false,
+            saw_permission_denial,
+            conversation_id: discovered_conv_id,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn exec_oneshot_adapter(
+        &self,
+        job_id: Uuid,
+        _workspace_id: &str,
+        hippo_conv_id: &str,
+        kind: AdapterKind,
+        workspace_root: &Path,
+        prompt: &str,
+        phase: ExecutionPhase,
+        model: Option<&str>,
+        conversation_id: Option<&str>,
+        cancel_rx: &mut oneshot::Receiver<()>,
+    ) -> ExecOutcome {
+        let bin = self.bins.get(kind.id()).map(String::as_str).unwrap_or(kind.id());
+        let args = kind.build_args(prompt, phase, model, conversation_id);
+        info!(
+            "spawning {} ({}) in {:?} (resume={})",
+            kind.id(),
+            bin,
+            workspace_root,
+            conversation_id.is_some()
+        );
+
+        let mut cmd = Command::new(bin);
+        cmd.current_dir(workspace_root)
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        #[cfg(unix)]
+        cmd.process_group(0);
+
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                error!("failed to spawn {}: {}", bin, e);
+                self.emit(
+                    job_id,
+                    JobEvent::Error {
+                        message: format!("failed to launch '{bin}': {e}"),
+                    },
+                )
+                .await;
+                let _ = self.store.update_job_status(job_id, JobStatus::Failed);
+                self.emit(
+                    job_id,
+                    JobEvent::StatusChanged {
+                        status: JobStatus::Failed,
+                    },
+                )
+                .await;
+                return ExecOutcome::default();
+            }
+        };
+
+        let child_pid = child.id();
+        let stdout = child.stdout.take().expect("stdout piped");
+        let stderr = child.stderr.take().expect("stderr piped");
+        let mut out_lines = BufReader::new(stdout).lines();
+        let mut err_lines = BufReader::new(stderr).lines();
+
+        let mut input_tokens: Option<u64> = None;
+        let mut output_tokens: Option<u64> = None;
+        let mut discovered_conv_id: Option<String> = None;
+        let mut has_streamed_text = false;
+        let mut saw_permission_denial = false;
+        let mut out_eof = false;
+        let mut err_eof = false;
+
+        loop {
+            if out_eof && err_eof {
+                break;
+            }
+            tokio::select! {
+                _ = &mut *cancel_rx => {
+                    kill_process_tree(child_pid);
+                    let _ = child.kill().await;
+                    self.mark_cancelled(job_id).await;
+                    return ExecOutcome { cancelled: true, ..Default::default() };
+                }
+                line = out_lines.next_line(), if !out_eof => {
+                    match line {
+                        Ok(Some(l)) => {
+                            let parsed = parse_adapter_stream_line(kind, &l);
+                            if let Some(cid) = parsed.conversation_id {
+                                discovered_conv_id = Some(cid.clone());
+                                let _ = self
+                                    .store
+                                    .set_conversation_external_id(hippo_conv_id, &cid);
+                            }
+                            if parsed.input_tokens.is_some() {
+                                input_tokens = parsed.input_tokens;
+                            }
+                            if parsed.output_tokens.is_some() {
+                                output_tokens = parsed.output_tokens;
+                            }
+                            if let Some(event) = parsed.event {
+                                match &event {
+                                    JobEvent::OutputChunk { is_stderr: false, text } if !text.is_empty() => {
+                                        has_streamed_text = true;
+                                        if is_permission_denial_msg(text) {
+                                            saw_permission_denial = true;
+                                        }
+                                    }
+                                    JobEvent::Error { message } => {
+                                        if is_rate_limit_msg(message) {
+                                            let key = model.map(|m| format!("{}:{m}", kind.id()));
+                                            self.quota.observe_rate_limit(key.as_deref().unwrap_or(kind.id()), None, message.clone());
+                                        }
+                                        if is_permission_denial_msg(message) {
+                                            saw_permission_denial = true;
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                                self.emit(job_id, event).await;
+                            }
+                            if !has_streamed_text {
+                                if let Some(final_txt) = parsed.final_response {
+                                    if !final_txt.is_empty() {
+                                        has_streamed_text = true;
+                                        if is_permission_denial_msg(&final_txt) {
+                                            saw_permission_denial = true;
+                                        }
+                                        self.emit(
+                                            job_id,
+                                            JobEvent::OutputChunk {
+                                                text: final_txt,
+                                                is_stderr: false,
+                                            },
+                                        )
+                                        .await;
+                                    }
+                                }
+                            }
+                        }
+                        _ => out_eof = true,
+                    }
+                }
+                line = err_lines.next_line(), if !err_eof => {
+                    match line {
+                        Ok(Some(l)) => {
+                            if is_rate_limit_msg(&l) {
+                                let key = model.map(|m| format!("{}:{m}", kind.id()));
+                                self.quota.observe_rate_limit(key.as_deref().unwrap_or(kind.id()), None, l.clone());
+                            }
+                            if is_permission_denial_msg(&l) {
+                                saw_permission_denial = true;
+                            }
+                            self.emit(job_id, JobEvent::OutputChunk {
+                                text: format!("{l}\n"),
+                                is_stderr: true,
+                            }).await;
+                        }
+                        _ => err_eof = true,
+                    }
+                }
+            }
+        }
+
+        let status = child.wait().await;
+        let code = status.map(|s| s.code().unwrap_or(-1)).unwrap_or(-1);
+        let recorded_model = model.filter(|m| !m.trim().is_empty()).or(Some("Default"));
+        self.quota
+            .record_completion(kind.id(), recorded_model, input_tokens, output_tokens);
+
+        let succeeded = code == 0 && !saw_permission_denial;
+        let final_status = if succeeded {
+            JobStatus::Completed
+        } else {
+            JobStatus::Failed
+        };
+        if !(phase == ExecutionPhase::Plan && saw_permission_denial) {
+            let _ = self.store.update_job_status(job_id, final_status);
+            self.emit(
+                job_id,
+                JobEvent::Completed {
+                    exit_code: code,
+                    input_tokens,
+                    output_tokens,
+                },
+            )
+            .await;
+            self.emit(
+                job_id,
+                JobEvent::StatusChanged {
+                    status: final_status,
+                },
+            )
+            .await;
+        }
+        ExecOutcome {
+            succeeded,
+            cancelled: false,
+            saw_permission_denial,
+            conversation_id: discovered_conv_id,
+        }
+    }
+
+    async fn mark_cancelled(&self, job_id: Uuid) {
+        let _ = self.store.update_job_status(job_id, JobStatus::Cancelled);
+        self.emit(
+            job_id,
+            JobEvent::StatusChanged {
+                status: JobStatus::Cancelled,
+            },
+        )
+        .await;
+    }
+}
+
+#[derive(Debug, Default)]
+struct ExecOutcome {
+    succeeded: bool,
+    cancelled: bool,
+    saw_permission_denial: bool,
+    conversation_id: Option<String>,
+}
+
+#[derive(Debug, Default)]
+pub struct ParsedLine {
+    pub event: Option<JobEvent>,
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub final_response: Option<String>,
+    pub conversation_id: Option<String>,
+    pub is_result: bool,
+}
+
+fn default_models(kind: AdapterKind) -> Vec<ModelOption> {
+    match kind {
+        AdapterKind::Antigravity => vec![
+            ModelOption {
+                id: "Gemini 4 Hydrogen (High)".into(),
+                label: "Gemini 4 Hydrogen (High)".into(),
+            },
+            ModelOption {
+                id: "Gemini 4 Hydrogen (XHigh)".into(),
+                label: "Gemini 4 Hydrogen (XHigh)".into(),
+            },
+            ModelOption {
+                id: "Gemini 4 Hydrogen (Medium)".into(),
+                label: "Gemini 4 Hydrogen (Medium)".into(),
+            },
+            ModelOption {
+                id: "Gemini 4 Hydrogen (Low)".into(),
+                label: "Gemini 4 Hydrogen (Low)".into(),
+            },
+            ModelOption {
+                id: "Gemini 3.8 Flash (High)".into(),
+                label: "Gemini 3.8 Flash (High)".into(),
+            },
+            ModelOption {
+                id: "Gemini 3.8 Flash (Medium)".into(),
+                label: "Gemini 3.8 Flash (Medium)".into(),
+            },
+            ModelOption {
+                id: "Gemini 3.8 Flash (Low)".into(),
+                label: "Gemini 3.8 Flash (Low)".into(),
+            },
+            ModelOption {
+                id: "Claude Sonnet 4.6 (Thinking)".into(),
+                label: "Claude Sonnet 4.6 (Thinking)".into(),
+            },
+            ModelOption {
+                id: "Claude Opus 4.6 (Thinking)".into(),
+                label: "Claude Opus 4.6 (Thinking)".into(),
+            },
+            ModelOption {
+                id: "GPT-OSS 120B (Medium)".into(),
+                label: "GPT-OSS 120B (Medium)".into(),
+            },
+        ],
+        AdapterKind::Claude => vec![
+            ModelOption {
+                id: "sonnet".into(),
+                label: "Claude Sonnet (Latest)".into(),
+            },
+            ModelOption {
+                id: "opus".into(),
+                label: "Claude Opus (Latest)".into(),
+            },
+            ModelOption {
+                id: "haiku".into(),
+                label: "Claude Haiku (Latest)".into(),
+            },
+            ModelOption {
+                id: "opusplan".into(),
+                label: "Opus Plan + Sonnet Execute".into(),
+            },
+        ],
+        AdapterKind::Codex => vec![
+            ModelOption {
+                id: "gpt-5-codex".into(),
+                label: "GPT-5 Codex".into(),
+            },
+            ModelOption {
+                id: "gpt-5.2-codex".into(),
+                label: "GPT-5.2 Codex".into(),
+            },
+        ],
+    }
+}
+
+fn humanize_model_name(raw: &str) -> String {
+    let cleaned = raw.split(':').last().unwrap_or(raw).trim();
+    cleaned
+        .split(['-', '_'])
+        .filter(|p| !p.is_empty())
+        .map(|part| {
+            let mut chars = part.chars();
+            match chars.next() {
+                Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn is_permission_denial_msg(msg: &str) -> bool {
+    let lower = msg.to_lowercase();
+    lower.contains("auto denied")
+        || lower.contains("auto-denied")
+        || lower.contains("headless cannot prompt")
+        || lower.contains("command permission")
+}
+
+pub(crate) fn kill_process_tree(pid: Option<u32>) {
+    let Some(pid) = pid else { return };
+    #[cfg(unix)]
+    {
+        let _ = std::process::Command::new("kill")
+            .args(["-TERM", &format!("-{pid}")])
+            .status();
+    }
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("taskkill")
+            .args(["/F", "/T", "/PID", &pid.to_string()])
+            .status();
+    }
+}
+
+fn is_rate_limit_msg(msg: &str) -> bool {
+    let lower = msg.to_lowercase();
+    lower.contains("429")
+        || lower.contains("quota")
+        || lower.contains("rate limit")
+        || lower.contains("usage limit")
+}
+
+fn build_prompt_with_context(prompt: &str, ctx: Option<&IdeContext>) -> String {
+    let Some(c) = ctx else {
+        return prompt.to_string();
+    };
+    let mut prefix = format!("[IDE Context: {}]\n", c.editor);
+    if let Some(ref f) = c.active_file {
+        prefix.push_str(&format!("Active file: {f}\n"));
+    }
+    if !c.diagnostics_summary.is_empty() {
+        prefix.push_str("Diagnostics:\n");
+        for d in c.diagnostics_summary.iter().take(10) {
+            prefix.push_str(&format!("- {d}\n"));
+        }
+    }
+    format!("{prefix}\n{prompt}")
+}
+
+/// Parses one JSONL line from Antigravity, Claude, or Codex CLI headless streams.
+pub fn parse_adapter_stream_line(kind: AdapterKind, line: &str) -> ParsedLine {
+    let Ok(val) = serde_json::from_str::<Value>(line) else {
+        if line.trim().is_empty() {
+            return ParsedLine::default();
+        }
+        return ParsedLine {
+            event: Some(JobEvent::OutputChunk {
+                text: format!("{line}\n"),
+                is_stderr: false,
+            }),
+            ..Default::default()
+        };
+    };
+
+    match kind {
+        AdapterKind::Antigravity => parse_agy_json(&val),
+        AdapterKind::Claude => parse_claude_json(&val),
+        AdapterKind::Codex => parse_codex_json(&val),
+    }
+}
+
+fn parse_agy_json(val: &Value) -> ParsedLine {
+    let kind = val
+        .get("event")
+        .or_else(|| val.get("type"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let conv_id = val
+        .get("conversation_id")
+        .or_else(|| val.pointer("/step_update/conversation_id"))
+        .or_else(|| val.pointer("/result/conversation_id"))
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+
+    match kind {
+        "init" => ParsedLine {
+            conversation_id: conv_id,
+            ..Default::default()
+        },
+        "result" => {
+            let res = val.get("result").filter(|r| r.is_object());
+            let usage = res
+                .and_then(|r| r.get("usage"))
+                .or_else(|| val.get("usage"))
+                .or_else(|| val.get("stats"));
+            let in_t = usage
+                .and_then(|u| u.get("input_tokens"))
+                .and_then(|v| v.as_u64());
+            let out_t = usage
+                .and_then(|u| u.get("output_tokens"))
+                .and_then(|v| v.as_u64());
+
+            let err_msg = res
+                .and_then(|r| r.get("error"))
+                .or_else(|| val.get("error"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty());
+            if let Some(err) = err_msg {
+                return ParsedLine {
+                    event: Some(JobEvent::Error {
+                        message: err.to_string(),
+                    }),
+                    input_tokens: in_t,
+                    output_tokens: out_t,
+                    final_response: None,
+                    conversation_id: conv_id,
+                    is_result: true,
+                };
+            }
+
+            let resp_txt = res
+                .and_then(|r| r.get("response"))
+                .or_else(|| val.get("response"))
+                .or_else(|| val.get("result"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+
+            ParsedLine {
+                event: None,
+                input_tokens: in_t,
+                output_tokens: out_t,
+                final_response: resp_txt,
+                conversation_id: conv_id,
+                is_result: true,
+            }
+        }
+        "step_update" => parse_agy_step_update(val, conv_id),
+        "stream_event" => ParsedLine {
+            event: text_chunk(val.pointer("/event/delta/text").and_then(|v| v.as_str())),
+            conversation_id: conv_id,
+            ..Default::default()
+        },
+        "message" => {
+            if val.get("role").and_then(|v| v.as_str()) == Some("user") {
+                return ParsedLine::default();
+            }
+            ParsedLine {
+                event: text_chunk(
+                    val.get("content")
+                        .or_else(|| val.get("text"))
+                        .and_then(|v| v.as_str()),
+                ),
+                conversation_id: conv_id,
+                ..Default::default()
+            }
+        }
+        "assistant" => parse_assistant_blocks(val),
+        "tool_use" | "tool_call" => {
+            let name = val
+                .get("tool_name")
+                .or_else(|| val.get("name"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("tool")
+                .to_string();
+            let summary = val
+                .get("parameters")
+                .or_else(|| val.get("input"))
+                .map(|p| p.to_string())
+                .unwrap_or_default();
+            ParsedLine {
+                event: Some(JobEvent::ToolUse {
+                    tool_name: name,
+                    summary,
+                }),
+                conversation_id: conv_id,
+                ..Default::default()
+            }
+        }
+        "error" => ParsedLine {
+            event: err_chunk(
+                val.get("message")
+                    .or_else(|| val.pointer("/error/message"))
+                    .and_then(|v| v.as_str()),
+            ),
+            conversation_id: conv_id,
+            ..Default::default()
+        },
+        _ => {
+            let txt = val
+                .get("text_delta")
+                .or_else(|| val.pointer("/delta/text"))
+                .or_else(|| val.get("delta"))
+                .or_else(|| val.get("text"))
+                .or_else(|| val.get("content"))
+                .and_then(|v| v.as_str());
+            ParsedLine {
+                event: text_chunk(txt),
+                conversation_id: conv_id,
+                ..Default::default()
+            }
+        }
+    }
+}
+
+fn parse_agy_step_update(val: &Value, conv_id: Option<String>) -> ParsedLine {
+    let step = val.get("step_update").unwrap_or(val);
+    let txt = step
+        .get("text_delta")
+        .or_else(|| step.get("delta"))
+        .or_else(|| step.get("text"))
+        .or_else(|| step.get("content"))
+        .or_else(|| step.pointer("/message/content"))
+        .or_else(|| step.get("response"))
+        .and_then(|v| v.as_str());
+    if let Some(ev) = text_chunk(txt) {
+        return ParsedLine {
+            event: Some(ev),
+            conversation_id: conv_id,
+            ..Default::default()
+        };
+    }
+
+    if let Some(tool_name) = step
+        .pointer("/tool_call/name")
+        .or_else(|| step.get("tool_name"))
+        .and_then(|v| v.as_str())
+    {
+        let summary = step
+            .pointer("/tool_call/arguments")
+            .or_else(|| step.get("arguments"))
+            .map(|v| v.to_string())
+            .unwrap_or_default();
+        return ParsedLine {
+            event: Some(JobEvent::ToolUse {
+                tool_name: tool_name.to_string(),
+                summary,
+            }),
+            conversation_id: conv_id,
+            ..Default::default()
+        };
+    }
+
+    parse_assistant_blocks(step)
+}
+
+fn parse_assistant_blocks(val: &Value) -> ParsedLine {
+    if let Some(items) = val.pointer("/message/content").and_then(|v| v.as_array()) {
+        for item in items {
+            if item.get("type").and_then(|v| v.as_str()) == Some("text") {
+                return ParsedLine {
+                    event: text_chunk(item.get("text").and_then(|v| v.as_str())),
+                    ..Default::default()
+                };
+            }
+            if item.get("type").and_then(|v| v.as_str()) == Some("tool_use") {
+                let name = item
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("tool")
+                    .to_string();
+                let summary = item
+                    .get("input")
+                    .map(|p| p.to_string())
+                    .unwrap_or_default();
+                return ParsedLine {
+                    event: Some(JobEvent::ToolUse {
+                        tool_name: name,
+                        summary,
+                    }),
+                    ..Default::default()
+                };
+            }
+        }
+    }
+    ParsedLine {
+        event: text_chunk(val.get("content").and_then(|v| v.as_str())),
+        ..Default::default()
+    }
+}
+
+fn parse_claude_json(val: &Value) -> ParsedLine {
+    let kind = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    let conv_id = val
+        .get("session_id")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    match kind {
+        "system" => ParsedLine {
+            conversation_id: conv_id,
+            ..Default::default()
+        },
+        "stream_event" => ParsedLine {
+            event: text_chunk(val.pointer("/event/delta/text").and_then(|v| v.as_str())),
+            ..Default::default()
+        },
+        "assistant" => parse_assistant_blocks(val),
+        "result" => {
+            let usage = val.get("usage");
+            let in_t = usage.and_then(|u| u.get("input_tokens")).and_then(|v| v.as_u64());
+            let out_t = usage.and_then(|u| u.get("output_tokens")).and_then(|v| v.as_u64());
+            let res_txt = val.get("result").and_then(|v| v.as_str()).map(str::to_string);
+            if val.get("is_error").and_then(|v| v.as_bool()) == Some(true) {
+                return ParsedLine {
+                    event: Some(JobEvent::Error {
+                        message: res_txt.unwrap_or_else(|| "claude error".to_string()),
+                    }),
+                    input_tokens: in_t,
+                    output_tokens: out_t,
+                    final_response: None,
+                    conversation_id: conv_id,
+                    is_result: true,
+                };
+            }
+            ParsedLine {
+                event: None,
+                input_tokens: in_t,
+                output_tokens: out_t,
+                final_response: res_txt,
+                conversation_id: conv_id,
+                is_result: true,
+            }
+        }
+        "error" => ParsedLine {
+            event: err_chunk(val.pointer("/error/message").and_then(|v| v.as_str())),
+            ..Default::default()
+        },
+        _ => ParsedLine::default(),
+    }
+}
+
+fn parse_codex_json(val: &Value) -> ParsedLine {
+    let kind = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    match kind {
+        "item.completed" => {
+            let item = val.get("item");
+            let item_type = item.and_then(|i| i.get("type")).and_then(|v| v.as_str());
+            match item_type {
+                Some("agent_message") => ParsedLine {
+                    event: text_chunk(item.and_then(|i| i.get("text")).and_then(|v| v.as_str())),
+                    ..Default::default()
+                },
+                Some("command_execution") => {
+                    let cmd = item
+                        .and_then(|i| i.get("command"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("shell");
+                    ParsedLine {
+                        event: Some(JobEvent::ToolUse {
+                            tool_name: "command_execution".into(),
+                            summary: cmd.to_string(),
+                        }),
+                        ..Default::default()
+                    }
+                }
+                _ => ParsedLine::default(),
+            }
+        }
+        "turn.completed" => {
+            let usage = val.get("usage");
+            ParsedLine {
+                event: None,
+                input_tokens: usage.and_then(|u| u.get("input_tokens")).and_then(|v| v.as_u64()),
+                output_tokens: usage.and_then(|u| u.get("output_tokens")).and_then(|v| v.as_u64()),
+                final_response: None,
+                conversation_id: None,
+                is_result: true,
+            }
+        }
+        "error" | "turn.failed" => ParsedLine {
+            event: err_chunk(
+                val.get("message")
+                    .or_else(|| val.pointer("/error/message"))
+                    .and_then(|v| v.as_str()),
+            ),
+            ..Default::default()
+        },
+        _ => ParsedLine::default(),
+    }
+}
+
+fn text_chunk(text: Option<&str>) -> Option<JobEvent> {
+    match text {
+        Some(t) if !t.is_empty() => Some(JobEvent::OutputChunk {
+            text: t.to_string(),
+            is_stderr: false,
+        }),
+        _ => None,
+    }
+}
+
+fn err_chunk(msg: Option<&str>) -> Option<JobEvent> {
+    Some(JobEvent::Error {
+        message: msg.unwrap_or("unknown error").to_string(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_agy_text_delta_and_persistent_args() {
+        let step = parse_adapter_stream_line(
+            AdapterKind::Antigravity,
+            r#"{"event":"step_update","step_update":{"conversation_id":"conv-1","step_type":"agent_response","text_delta":"Pong! "}}"#,
+        );
+        assert_eq!(step.conversation_id.as_deref(), Some("conv-1"));
+        assert!(matches!(
+            step.event,
+            Some(JobEvent::OutputChunk { text, is_stderr: false }) if text == "Pong! "
+        ));
+
+        let pargs = AdapterKind::build_persistent_agy_args(
+            ExecutionPhase::AutoSafe,
+            Some("Gemini 4 Hydrogen (High)"),
+            Some("conv-1"),
+        );
+        assert!(pargs.contains(&"--input-format".to_string()));
+        assert!(pargs.contains(&"--conversation".to_string()));
+        assert!(!pargs.contains(&"auto".to_string()));
+
+        let agy_res = parse_adapter_stream_line(
+            AdapterKind::Antigravity,
+            r#"{"event":"result","result":{"status":"SUCCESS","response":"pong","usage":{"input_tokens":12,"output_tokens":4}}}"#,
+        );
+        assert!(agy_res.is_result);
+        assert_eq!(agy_res.final_response.as_deref(), Some("pong"));
+    }
+}

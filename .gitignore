@@ -1,0 +1,26 @@
+# Rust
+target/
+Cargo.lock
+dist/
+
+# Node / IDE Extension
+extension/node_modules/
+extension/dist/
+extension/out/
+extension/*.vsix
+
+# Flutter / Mobile
+mobile/.dart_tool/
+mobile/.packages
+mobile/build/
+mobile/ios/Pods/
+mobile/android/.gradle/
+mobile/flutter_*.png
+
+# Local runtime state & secrets
+.hippo/
+*.db
+*.db-wal
+*.db-shm
+.env
+.DS_Store

@@ -1,0 +1,9 @@
+.vscode/**
+src/**
+node_modules/**
+tsconfig.json
+*.ts
+!dist/extension.js
+dist/*.test.js
+dist/*.js.map
+dist/bridge_logic.js

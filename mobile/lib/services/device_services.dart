@@ -1,0 +1,300 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:local_auth/local_auth.dart';
+import 'package:timezone/data/latest.dart' as tz;
+import 'package:timezone/timezone.dart' as tz;
+
+class FiveHourQuotaItem {
+  final String label;
+  final double? percent;
+  final int requests;
+  final String? resetText;
+
+  const FiveHourQuotaItem({
+    required this.label,
+    required this.percent,
+    required this.requests,
+    this.resetText,
+  });
+
+  Map<String, dynamic> toMap() => {
+    'label': label,
+    'percent': percent,
+    'requests': requests,
+    'resetText': resetText,
+  };
+}
+
+abstract class ResetAlertScheduler {
+  Future<void> init();
+  Future<bool> ensurePermissions();
+  Future<void> scheduleResetAlert({
+    required String provider,
+    required String displayName,
+    required DateTime resetAt,
+  });
+  Future<void> showEventNotification({
+    required int id,
+    required String title,
+    required String body,
+  });
+  Future<void> clearEventNotification(int id);
+  Future<void> updatePersistentFiveHourQuota({
+    required String title,
+    required String body,
+    required List<FiveHourQuotaItem> items,
+  });
+  Future<void> clearPersistentFiveHourQuota();
+}
+
+class LocalResetAlertScheduler implements ResetAlertScheduler {
+  static const MethodChannel _quotaChannel = MethodChannel(
+    'dev.hippo.hippo_app/quota_notification',
+  );
+  static const int _fiveHourNotificationId = 5005;
+  static const String _resetChannelId = 'hippo_quota_resets';
+  static const String _liveChannelId = 'hippo_5h_quota_live';
+  static const String _eventsChannelId = 'hippo_events';
+
+  final FlutterLocalNotificationsPlugin _plugin =
+      FlutterLocalNotificationsPlugin();
+  bool _initialized = false;
+
+  @override
+  Future<void> init() async {
+    if (_initialized || kIsWeb) return;
+    if (defaultTargetPlatform != TargetPlatform.android &&
+        defaultTargetPlatform != TargetPlatform.iOS) {
+      return;
+    }
+    try {
+      tz.initializeTimeZones();
+      const android = AndroidInitializationSettings('@mipmap/ic_launcher');
+      const darwin = DarwinInitializationSettings();
+      await _plugin.initialize(
+        settings: const InitializationSettings(android: android, iOS: darwin),
+      );
+      final androidImpl = _plugin
+          .resolvePlatformSpecificImplementation<
+            AndroidFlutterLocalNotificationsPlugin
+          >();
+      if (androidImpl != null) {
+        await androidImpl.createNotificationChannel(
+          const AndroidNotificationChannel(
+            _resetChannelId,
+            'Quota Resets',
+            description: 'Alerts when AI tool quota windows reset',
+            importance: Importance.defaultImportance,
+          ),
+        );
+        await androidImpl.createNotificationChannel(
+          const AndroidNotificationChannel(
+            _liveChannelId,
+            '5h Quota Live Status',
+            description: 'Persistent notification showing 5-hour AI tool limits',
+            importance: Importance.low,
+            playSound: false,
+            enableVibration: false,
+          ),
+        );
+        await androidImpl.createNotificationChannel(
+          const AndroidNotificationChannel(
+            _eventsChannelId,
+            'HippO Activity',
+            description: 'Task completions and approval requests',
+            importance: Importance.high,
+          ),
+        );
+      }
+      _initialized = true;
+      await ensurePermissions();
+    } catch (_) {
+      // Unsupported headless or test environment.
+    }
+  }
+
+  @override
+  Future<bool> ensurePermissions() async {
+    if (!_initialized || kIsWeb) return false;
+    try {
+      if (defaultTargetPlatform == TargetPlatform.android) {
+        final androidImpl = _plugin
+            .resolvePlatformSpecificImplementation<
+              AndroidFlutterLocalNotificationsPlugin
+            >();
+        final granted = await androidImpl?.requestNotificationsPermission();
+        return granted ?? true;
+      }
+      if (defaultTargetPlatform == TargetPlatform.iOS) {
+        final iosImpl = _plugin
+            .resolvePlatformSpecificImplementation<
+              IOSFlutterLocalNotificationsPlugin
+            >();
+        final granted = await iosImpl?.requestPermissions(
+          alert: true,
+          badge: true,
+          sound: true,
+        );
+        return granted ?? true;
+      }
+    } catch (_) {
+      return false;
+    }
+    return true;
+  }
+
+  @override
+  Future<void> scheduleResetAlert({
+    required String provider,
+    required String displayName,
+    required DateTime resetAt,
+  }) async {
+    if (!_initialized) return;
+    if (resetAt.isBefore(DateTime.now().add(const Duration(seconds: 5)))) {
+      return;
+    }
+    final id = provider.hashCode & 0x7fffffff;
+    try {
+      await _plugin.zonedSchedule(
+        id: id,
+        title: '$displayName quota reset',
+        body: 'A fresh quota window is open on your workstation.',
+        scheduledDate: tz.TZDateTime.from(resetAt.toUtc(), tz.UTC),
+        notificationDetails: const NotificationDetails(
+          android: AndroidNotificationDetails(
+            _resetChannelId,
+            'Quota Resets',
+            channelDescription: 'Alerts when AI tool quota windows reset',
+            importance: Importance.defaultImportance,
+          ),
+          iOS: DarwinNotificationDetails(),
+        ),
+        androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+      );
+    } catch (_) {
+      // Ignore scheduling failures when OS permission is not granted.
+    }
+  }
+
+  @override
+  Future<void> showEventNotification({
+    required int id,
+    required String title,
+    required String body,
+  }) async {
+    if (!_initialized) return;
+    try {
+      await _plugin.show(
+        id: id & 0x7fffffff,
+        title: title,
+        body: body,
+        notificationDetails: const NotificationDetails(
+          android: AndroidNotificationDetails(
+            _eventsChannelId,
+            'HippO Activity',
+            channelDescription: 'Task completions and approval requests',
+            importance: Importance.high,
+            priority: Priority.high,
+          ),
+          iOS: DarwinNotificationDetails(),
+        ),
+      );
+    } catch (_) {
+      // Ignore failures when OS permission is not granted.
+    }
+  }
+
+  @override
+  Future<void> clearEventNotification(int id) async {
+    if (!_initialized) return;
+    try {
+      await _plugin.cancel(id: id & 0x7fffffff);
+    } catch (_) {
+      // Ignore failures in unsupported environments.
+    }
+  }
+
+  @override
+  Future<void> updatePersistentFiveHourQuota({
+    required String title,
+    required String body,
+    required List<FiveHourQuotaItem> items,
+  }) async {
+    if (!_initialized) return;
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      try {
+        await _quotaChannel.invokeMethod('showFiveHourOdometer', {
+          'title': title,
+          'items': items.map((e) => e.toMap()).toList(),
+        });
+        return;
+      } catch (_) {
+        // Fall through to standard notification if native channel is unavailable.
+      }
+    }
+    try {
+      await _plugin.show(
+        id: _fiveHourNotificationId,
+        title: title,
+        body: body,
+        notificationDetails: NotificationDetails(
+          android: AndroidNotificationDetails(
+            _liveChannelId,
+            '5h Quota Live Status',
+            channelDescription:
+                'Persistent notification showing 5-hour AI tool limits',
+            importance: Importance.low,
+            priority: Priority.low,
+            ongoing: true,
+            autoCancel: false,
+            onlyAlertOnce: true,
+            silent: true,
+            showWhen: true,
+            styleInformation: BigTextStyleInformation(body),
+          ),
+          iOS: const DarwinNotificationDetails(presentSound: false),
+        ),
+      );
+    } catch (_) {
+      // Ignore failures when OS permission is not granted.
+    }
+  }
+
+  @override
+  Future<void> clearPersistentFiveHourQuota() async {
+    if (!_initialized) return;
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      try {
+        await _quotaChannel.invokeMethod('clearFiveHourOdometer');
+      } catch (_) {}
+    }
+    try {
+      await _plugin.cancel(id: _fiveHourNotificationId);
+    } catch (_) {
+      // Ignore failures in unsupported environments.
+    }
+  }
+}
+
+abstract class BiometricGuard {
+  Future<bool> confirmApproval(String title);
+}
+
+class LocalBiometricGuard implements BiometricGuard {
+  final LocalAuthentication _auth = LocalAuthentication();
+
+  @override
+  Future<bool> confirmApproval(String title) async {
+    try {
+      final supported = await _auth.isDeviceSupported();
+      if (!supported) return true;
+      return await _auth.authenticate(
+        localizedReason: 'Authorize HippO action: $title',
+        biometricOnly: false,
+      );
+    } catch (_) {
+      return true;
+    }
+  }
+}
