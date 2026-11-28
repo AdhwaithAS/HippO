@@ -60,36 +60,32 @@ impl AdapterKind {
         }
     }
 
-    fn build_persistent_agy_args(
+    fn build_agy_base_args(
+        persistent: bool,
         mode: ExecutionPhase,
         model: Option<&str>,
         conversation_id: Option<&str>,
     ) -> Vec<String> {
-        let mut args = match mode {
-            ExecutionPhase::Plan => vec![
-                "--input-format".into(),
-                "stream-json".into(),
-                "--output-format".into(),
-                "stream-json".into(),
-                "--mode".into(),
-                "plan".into(),
-            ],
-            ExecutionPhase::AutoSafe => vec![
-                "--input-format".into(),
-                "stream-json".into(),
-                "--output-format".into(),
-                "stream-json".into(),
-                "--dangerously-skip-permissions".into(),
-                "--sandbox".into(),
-            ],
-            ExecutionPhase::ApprovedFull => vec![
-                "--input-format".into(),
-                "stream-json".into(),
-                "--output-format".into(),
-                "stream-json".into(),
-                "--dangerously-skip-permissions".into(),
-            ],
-        };
+        let mut args = Vec::new();
+        if persistent {
+            args.push("--input-format".into());
+            args.push("stream-json".into());
+        }
+        args.push("--output-format".into());
+        args.push("stream-json".into());
+        match mode {
+            ExecutionPhase::Plan => {
+                args.push("--mode".into());
+                args.push("plan".into());
+            }
+            ExecutionPhase::AutoSafe => {
+                args.push("--dangerously-skip-permissions".into());
+                args.push("--sandbox".into());
+            }
+            ExecutionPhase::ApprovedFull => {
+                args.push("--dangerously-skip-permissions".into());
+            }
+        }
         if let Some(m) = sanitize_cli_arg_value(model) {
             args.push("--model".into());
             args.push(m);
@@ -101,6 +97,14 @@ impl AdapterKind {
         args
     }
 
+    fn build_persistent_agy_args(
+        mode: ExecutionPhase,
+        model: Option<&str>,
+        conversation_id: Option<&str>,
+    ) -> Vec<String> {
+        Self::build_agy_base_args(true, mode, model, conversation_id)
+    }
+
     fn build_args(
         self,
         prompt: &str,
@@ -108,24 +112,14 @@ impl AdapterKind {
         model: Option<&str>,
         conversation_id: Option<&str>,
     ) -> Vec<String> {
+        if self == Self::Antigravity {
+            let mut args = Self::build_agy_base_args(false, mode, model, conversation_id);
+            args.push("--print".into());
+            args.push(prompt.into());
+            return args;
+        }
+
         let mut args = match (self, mode) {
-            (Self::Antigravity, ExecutionPhase::Plan) => vec![
-                "--output-format".into(),
-                "stream-json".into(),
-                "--mode".into(),
-                "plan".into(),
-            ],
-            (Self::Antigravity, ExecutionPhase::AutoSafe) => vec![
-                "--output-format".into(),
-                "stream-json".into(),
-                "--dangerously-skip-permissions".into(),
-                "--sandbox".into(),
-            ],
-            (Self::Antigravity, ExecutionPhase::ApprovedFull) => vec![
-                "--output-format".into(),
-                "stream-json".into(),
-                "--dangerously-skip-permissions".into(),
-            ],
             (Self::Claude, ExecutionPhase::Plan) => vec![
                 "--output-format".into(),
                 "stream-json".into(),
@@ -162,6 +156,7 @@ impl AdapterKind {
                 "--sandbox".into(),
                 "workspace-write".into(),
             ],
+            (Self::Antigravity, _) => unreachable!(),
         };
 
         if let Some(m) = sanitize_cli_arg_value(model) {
@@ -170,24 +165,13 @@ impl AdapterKind {
         }
 
         if let Some(cid) = sanitize_cli_arg_value(conversation_id) {
-            match self {
-                Self::Antigravity => {
-                    args.push("--conversation".into());
-                    args.push(cid);
-                }
-                Self::Claude => {
-                    args.push("--resume".into());
-                    args.push(cid);
-                }
-                Self::Codex => {}
+            if self == Self::Claude {
+                args.push("--resume".into());
+                args.push(cid);
             }
         }
 
         match self {
-            Self::Antigravity => {
-                args.push("--print".into());
-                args.push(prompt.into());
-            }
             Self::Claude => {
                 args.push("-p".into());
                 args.push(prompt.into());
@@ -196,6 +180,7 @@ impl AdapterKind {
                 args.push("--".into());
                 args.push(prompt.into());
             }
+            Self::Antigravity => unreachable!(),
         }
 
         args
@@ -845,22 +830,9 @@ impl JobRunner {
                     Ok(c) => c,
                     Err(e) => {
                         error!("failed to spawn {}: {}", bin, e);
-                        self.emit(
-                            job_id,
-                            JobEvent::Error {
-                                message: format!("failed to launch '{bin}': {e}"),
-                            },
-                        )
-                        .await;
-                        let _ = self.store.update_job_status(job_id, JobStatus::Failed);
-                        self.emit(
-                            job_id,
-                            JobEvent::StatusChanged {
-                                status: JobStatus::Failed,
-                            },
-                        )
-                        .await;
-                        return ExecOutcome::default();
+                        return self
+                            .fail_job(job_id, format!("failed to launch '{bin}': {e}"))
+                            .await;
                     }
                 };
                 let stdin = child.stdin.take().expect("stdin piped");
@@ -893,31 +865,13 @@ impl JobRunner {
             warn!("failed writing to warm agy stdin: {}", e);
             kill_process_tree(sess.child.id());
             let _ = sess.child.kill().await;
-            self.emit(
-                job_id,
-                JobEvent::Error {
-                    message: format!("failed sending prompt to agy: {e}"),
-                },
-            )
-            .await;
-            let _ = self.store.update_job_status(job_id, JobStatus::Failed);
-            self.emit(
-                job_id,
-                JobEvent::StatusChanged {
-                    status: JobStatus::Failed,
-                },
-            )
-            .await;
-            return ExecOutcome::default();
+            return self
+                .fail_job(job_id, format!("failed sending prompt to agy: {e}"))
+                .await;
         }
         let _ = sess.stdin.flush().await;
 
-        let mut input_tokens: Option<u64> = None;
-        let mut output_tokens: Option<u64> = None;
-        let mut discovered_conv_id: Option<String> = None;
-        let mut has_streamed_text = false;
-        let mut saw_permission_denial = false;
-        let mut turn_error = false;
+        let mut tracker = TurnTracker::default();
         let mut process_alive = true;
         let mut coalescer = ChunkCoalescer::new(self.store.clone(), self.event_tx.clone(), job_id);
         let mut flush_tick = tokio::time::interval(CHUNK_FLUSH_INTERVAL);
@@ -925,18 +879,15 @@ impl JobRunner {
 
         loop {
             while let Ok(err_line) = sess.stderr_rx.try_recv() {
-                if is_rate_limit_msg(&err_line) {
-                    let k = model.map(|m| format!("agy:{m}"));
-                    self.quota.observe_rate_limit(
-                        k.as_deref().unwrap_or("agy"),
-                        None,
-                        err_line.clone(),
-                    );
-                }
-                if is_permission_denial_msg(&err_line) {
-                    saw_permission_denial = true;
-                }
-                coalescer.push_chunk(&format!("{err_line}\n"), true).await;
+                tracker
+                    .handle_stderr_line(
+                        self,
+                        AdapterKind::Antigravity,
+                        model,
+                        &err_line,
+                        &mut coalescer,
+                    )
+                    .await;
             }
 
             tokio::select! {
@@ -952,66 +903,25 @@ impl JobRunner {
                 }
                 err_opt = sess.stderr_rx.recv() => {
                     if let Some(err_line) = err_opt {
-                        if is_rate_limit_msg(&err_line) {
-                            let k = model.map(|m| format!("agy:{m}"));
-                            self.quota.observe_rate_limit(k.as_deref().unwrap_or("agy"), None, err_line.clone());
-                        }
-                        if is_permission_denial_msg(&err_line) {
-                            saw_permission_denial = true;
-                        }
-                        coalescer.push_chunk(&format!("{err_line}\n"), true).await;
+                        tracker
+                            .handle_stderr_line(self, AdapterKind::Antigravity, model, &err_line, &mut coalescer)
+                            .await;
                     }
                 }
                 line_res = sess.out_lines.next_line() => {
                     match line_res {
                         Ok(Some(l)) => {
-                            let parsed = parse_adapter_stream_line(AdapterKind::Antigravity, &l);
-                            if let Some(cid) = parsed.conversation_id {
-                                discovered_conv_id = Some(cid.clone());
-                                let _ = self
-                                    .store
-                                    .set_conversation_external_id(hippo_conv_id, &cid);
-                            }
-                            if parsed.input_tokens.is_some() {
-                                input_tokens = parsed.input_tokens;
-                            }
-                            if parsed.output_tokens.is_some() {
-                                output_tokens = parsed.output_tokens;
-                            }
-                            if let Some(event) = parsed.event {
-                                match &event {
-                                    JobEvent::OutputChunk { is_stderr: false, text } if !text.is_empty() => {
-                                        has_streamed_text = true;
-                                        if is_permission_denial_msg(text) {
-                                            saw_permission_denial = true;
-                                        }
-                                    }
-                                    JobEvent::Error { message } => {
-                                        turn_error = true;
-                                        if is_rate_limit_msg(message) {
-                                            let k = model.map(|m| format!("agy:{m}"));
-                                            self.quota.observe_rate_limit(k.as_deref().unwrap_or("agy"), None, message.clone());
-                                        }
-                                        if is_permission_denial_msg(message) {
-                                            saw_permission_denial = true;
-                                        }
-                                    }
-                                    _ => {}
-                                }
-                                coalescer.emit_event(event).await;
-                            }
-                            if !has_streamed_text {
-                                if let Some(final_txt) = parsed.final_response {
-                                    if !final_txt.is_empty() {
-                                        has_streamed_text = true;
-                                        if is_permission_denial_msg(&final_txt) {
-                                            saw_permission_denial = true;
-                                        }
-                                        coalescer.push_chunk(&final_txt, false).await;
-                                    }
-                                }
-                            }
-                            if parsed.is_result {
+                            if tracker
+                                .handle_stdout_line(
+                                    self,
+                                    AdapterKind::Antigravity,
+                                    hippo_conv_id,
+                                    model,
+                                    &l,
+                                    &mut coalescer,
+                                )
+                                .await
+                            {
                                 break;
                             }
                         }
@@ -1025,18 +935,23 @@ impl JobRunner {
         }
 
         while let Ok(err_line) = sess.stderr_rx.try_recv() {
-            if is_permission_denial_msg(&err_line) {
-                saw_permission_denial = true;
-            }
-            coalescer.push_chunk(&format!("{err_line}\n"), true).await;
+            tracker
+                .handle_stderr_line(
+                    self,
+                    AdapterKind::Antigravity,
+                    model,
+                    &err_line,
+                    &mut coalescer,
+                )
+                .await;
         }
         coalescer.flush().await;
 
-        let recorded_model = model.filter(|m| !m.trim().is_empty()).or(Some("Default"));
-        self.quota
-            .record_completion("agy", recorded_model, input_tokens, output_tokens);
-
-        let code = if process_alive && !turn_error { 0 } else { 1 };
+        let code = if process_alive && !tracker.turn_error {
+            0
+        } else {
+            1
+        };
         if process_alive {
             self.agy_pool.lock().await.insert(key, sess);
         } else {
@@ -1044,37 +959,9 @@ impl JobRunner {
             let _ = sess.child.kill().await;
         }
 
-        let succeeded = code == 0 && !saw_permission_denial;
-        let final_status = if succeeded {
-            JobStatus::Completed
-        } else {
-            JobStatus::Failed
-        };
-        if !(phase == ExecutionPhase::Plan && saw_permission_denial) {
-            let _ = self.store.update_job_status(job_id, final_status);
-            self.emit(
-                job_id,
-                JobEvent::Completed {
-                    exit_code: code,
-                    input_tokens,
-                    output_tokens,
-                },
-            )
-            .await;
-            self.emit(
-                job_id,
-                JobEvent::StatusChanged {
-                    status: final_status,
-                },
-            )
-            .await;
-        }
-        ExecOutcome {
-            succeeded,
-            cancelled: false,
-            saw_permission_denial,
-            conversation_id: discovered_conv_id,
-        }
+        tracker
+            .finalize(self, job_id, AdapterKind::Antigravity, phase, model, code)
+            .await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1119,22 +1006,9 @@ impl JobRunner {
             Ok(c) => c,
             Err(e) => {
                 error!("failed to spawn {}: {}", bin, e);
-                self.emit(
-                    job_id,
-                    JobEvent::Error {
-                        message: format!("failed to launch '{bin}': {e}"),
-                    },
-                )
-                .await;
-                let _ = self.store.update_job_status(job_id, JobStatus::Failed);
-                self.emit(
-                    job_id,
-                    JobEvent::StatusChanged {
-                        status: JobStatus::Failed,
-                    },
-                )
-                .await;
-                return ExecOutcome::default();
+                return self
+                    .fail_job(job_id, format!("failed to launch '{bin}': {e}"))
+                    .await;
             }
         };
 
@@ -1144,11 +1018,7 @@ impl JobRunner {
         let mut out_lines = BufReader::new(stdout).lines();
         let mut err_lines = BufReader::new(stderr).lines();
 
-        let mut input_tokens: Option<u64> = None;
-        let mut output_tokens: Option<u64> = None;
-        let mut discovered_conv_id: Option<String> = None;
-        let mut has_streamed_text = false;
-        let mut saw_permission_denial = false;
+        let mut tracker = TurnTracker::default();
         let mut out_eof = false;
         let mut err_eof = false;
         let mut coalescer = ChunkCoalescer::new(self.store.clone(), self.event_tx.clone(), job_id);
@@ -1173,51 +1043,16 @@ impl JobRunner {
                 line = out_lines.next_line(), if !out_eof => {
                     match line {
                         Ok(Some(l)) => {
-                            let parsed = parse_adapter_stream_line(kind, &l);
-                            if let Some(cid) = parsed.conversation_id {
-                                discovered_conv_id = Some(cid.clone());
-                                let _ = self
-                                    .store
-                                    .set_conversation_external_id(hippo_conv_id, &cid);
-                            }
-                            if parsed.input_tokens.is_some() {
-                                input_tokens = parsed.input_tokens;
-                            }
-                            if parsed.output_tokens.is_some() {
-                                output_tokens = parsed.output_tokens;
-                            }
-                            if let Some(event) = parsed.event {
-                                match &event {
-                                    JobEvent::OutputChunk { is_stderr: false, text } if !text.is_empty() => {
-                                        has_streamed_text = true;
-                                        if is_permission_denial_msg(text) {
-                                            saw_permission_denial = true;
-                                        }
-                                    }
-                                    JobEvent::Error { message } => {
-                                        if is_rate_limit_msg(message) {
-                                            let key = model.map(|m| format!("{}:{m}", kind.id()));
-                                            self.quota.observe_rate_limit(key.as_deref().unwrap_or(kind.id()), None, message.clone());
-                                        }
-                                        if is_permission_denial_msg(message) {
-                                            saw_permission_denial = true;
-                                        }
-                                    }
-                                    _ => {}
-                                }
-                                coalescer.emit_event(event).await;
-                            }
-                            if !has_streamed_text {
-                                if let Some(final_txt) = parsed.final_response {
-                                    if !final_txt.is_empty() {
-                                        has_streamed_text = true;
-                                        if is_permission_denial_msg(&final_txt) {
-                                            saw_permission_denial = true;
-                                        }
-                                        coalescer.push_chunk(&final_txt, false).await;
-                                    }
-                                }
-                            }
+                            let _ = tracker
+                                .handle_stdout_line(
+                                    self,
+                                    kind,
+                                    hippo_conv_id,
+                                    model,
+                                    &l,
+                                    &mut coalescer,
+                                )
+                                .await;
                         }
                         _ => out_eof = true,
                     }
@@ -1225,14 +1060,9 @@ impl JobRunner {
                 line = err_lines.next_line(), if !err_eof => {
                     match line {
                         Ok(Some(l)) => {
-                            if is_rate_limit_msg(&l) {
-                                let key = model.map(|m| format!("{}:{m}", kind.id()));
-                                self.quota.observe_rate_limit(key.as_deref().unwrap_or(kind.id()), None, l.clone());
-                            }
-                            if is_permission_denial_msg(&l) {
-                                saw_permission_denial = true;
-                            }
-                            coalescer.push_chunk(&format!("{l}\n"), true).await;
+                            tracker
+                                .handle_stderr_line(self, kind, model, &l, &mut coalescer)
+                                .await;
                         }
                         _ => err_eof = true,
                     }
@@ -1243,45 +1073,30 @@ impl JobRunner {
 
         let status = child.wait().await;
         let code = status.map(|s| s.code().unwrap_or(-1)).unwrap_or(-1);
-        let recorded_model = model.filter(|m| !m.trim().is_empty()).or(Some("Default"));
-        self.quota
-            .record_completion(kind.id(), recorded_model, input_tokens, output_tokens);
+        tracker
+            .finalize(self, job_id, kind, phase, model, code)
+            .await
+    }
 
-        let succeeded = code == 0 && !saw_permission_denial;
-        let final_status = if succeeded {
-            JobStatus::Completed
-        } else {
-            JobStatus::Failed
-        };
-        if !(phase == ExecutionPhase::Plan && saw_permission_denial) {
-            let _ = self.store.update_job_status(job_id, final_status);
-            self.emit(
-                job_id,
-                JobEvent::Completed {
-                    exit_code: code,
-                    input_tokens,
-                    output_tokens,
-                },
-            )
-            .await;
-            self.emit(
-                job_id,
-                JobEvent::StatusChanged {
-                    status: final_status,
-                },
-            )
-            .await;
+    async fn fail_job(&self, job_id: Uuid, message: String) -> ExecOutcome {
+        self.emit(job_id, JobEvent::Error { message }).await;
+        if let Err(e) = self.store.update_job_status(job_id, JobStatus::Failed) {
+            warn!("failed to mark job {} failed: {}", job_id, e);
         }
-        ExecOutcome {
-            succeeded,
-            cancelled: false,
-            saw_permission_denial,
-            conversation_id: discovered_conv_id,
-        }
+        self.emit(
+            job_id,
+            JobEvent::StatusChanged {
+                status: JobStatus::Failed,
+            },
+        )
+        .await;
+        ExecOutcome::default()
     }
 
     async fn mark_cancelled(&self, job_id: Uuid) {
-        let _ = self.store.update_job_status(job_id, JobStatus::Cancelled);
+        if let Err(e) = self.store.update_job_status(job_id, JobStatus::Cancelled) {
+            warn!("failed to mark job {} cancelled: {}", job_id, e);
+        }
         self.emit(
             job_id,
             JobEvent::StatusChanged {
@@ -1289,6 +1104,159 @@ impl JobRunner {
             },
         )
         .await;
+    }
+}
+
+#[derive(Default)]
+struct TurnTracker {
+    input_tokens: Option<u64>,
+    output_tokens: Option<u64>,
+    discovered_conv_id: Option<String>,
+    has_streamed_text: bool,
+    saw_permission_denial: bool,
+    turn_error: bool,
+}
+
+impl TurnTracker {
+    fn observe_rate_limit(runner: &JobRunner, kind: AdapterKind, model: Option<&str>, msg: &str) {
+        if is_rate_limit_msg(msg) {
+            let key = model.map(|m| format!("{}:{m}", kind.id()));
+            runner.quota.observe_rate_limit(
+                key.as_deref().unwrap_or(kind.id()),
+                None,
+                msg.to_string(),
+            );
+        }
+    }
+
+    async fn handle_stderr_line(
+        &mut self,
+        runner: &JobRunner,
+        kind: AdapterKind,
+        model: Option<&str>,
+        line: &str,
+        coalescer: &mut ChunkCoalescer,
+    ) {
+        Self::observe_rate_limit(runner, kind, model, line);
+        if is_permission_denial_msg(line) {
+            self.saw_permission_denial = true;
+        }
+        coalescer.push_chunk(&format!("{line}\n"), true).await;
+    }
+
+    async fn handle_stdout_line(
+        &mut self,
+        runner: &JobRunner,
+        kind: AdapterKind,
+        hippo_conv_id: &str,
+        model: Option<&str>,
+        line: &str,
+        coalescer: &mut ChunkCoalescer,
+    ) -> bool {
+        let parsed = parse_adapter_stream_line(kind, line);
+        if let Some(cid) = parsed.conversation_id {
+            self.discovered_conv_id = Some(cid.clone());
+            if let Err(e) = runner
+                .store
+                .set_conversation_external_id(hippo_conv_id, &cid)
+            {
+                warn!("failed to persist external session id: {}", e);
+            }
+        }
+        if parsed.input_tokens.is_some() {
+            self.input_tokens = parsed.input_tokens;
+        }
+        if parsed.output_tokens.is_some() {
+            self.output_tokens = parsed.output_tokens;
+        }
+        if let Some(event) = parsed.event {
+            match &event {
+                JobEvent::OutputChunk {
+                    is_stderr: false,
+                    text,
+                } if !text.is_empty() => {
+                    self.has_streamed_text = true;
+                    if is_permission_denial_msg(text) {
+                        self.saw_permission_denial = true;
+                    }
+                }
+                JobEvent::Error { message } => {
+                    self.turn_error = true;
+                    Self::observe_rate_limit(runner, kind, model, message);
+                    if is_permission_denial_msg(message) {
+                        self.saw_permission_denial = true;
+                    }
+                }
+                _ => {}
+            }
+            coalescer.emit_event(event).await;
+        }
+        if !self.has_streamed_text {
+            if let Some(final_txt) = parsed.final_response {
+                if !final_txt.is_empty() {
+                    self.has_streamed_text = true;
+                    if is_permission_denial_msg(&final_txt) {
+                        self.saw_permission_denial = true;
+                    }
+                    coalescer.push_chunk(&final_txt, false).await;
+                }
+            }
+        }
+        parsed.is_result
+    }
+
+    async fn finalize(
+        self,
+        runner: &JobRunner,
+        job_id: Uuid,
+        kind: AdapterKind,
+        phase: ExecutionPhase,
+        model: Option<&str>,
+        code: i32,
+    ) -> ExecOutcome {
+        let recorded_model = model.filter(|m| !m.trim().is_empty()).or(Some("Default"));
+        runner.quota.record_completion(
+            kind.id(),
+            recorded_model,
+            self.input_tokens,
+            self.output_tokens,
+        );
+
+        let succeeded = code == 0 && !self.saw_permission_denial;
+        let final_status = if succeeded {
+            JobStatus::Completed
+        } else {
+            JobStatus::Failed
+        };
+        if !(phase == ExecutionPhase::Plan && self.saw_permission_denial) {
+            if let Err(e) = runner.store.update_job_status(job_id, final_status) {
+                warn!("failed to update job {} status: {}", job_id, e);
+            }
+            runner
+                .emit(
+                    job_id,
+                    JobEvent::Completed {
+                        exit_code: code,
+                        input_tokens: self.input_tokens,
+                        output_tokens: self.output_tokens,
+                    },
+                )
+                .await;
+            runner
+                .emit(
+                    job_id,
+                    JobEvent::StatusChanged {
+                        status: final_status,
+                    },
+                )
+                .await;
+        }
+        ExecOutcome {
+            succeeded,
+            cancelled: false,
+            saw_permission_denial: self.saw_permission_denial,
+            conversation_id: self.discovered_conv_id,
+        }
     }
 }
 

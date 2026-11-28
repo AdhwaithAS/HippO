@@ -126,7 +126,7 @@ impl PairingBundle {
         let encoded = uri
             .trim()
             .strip_prefix("hippo://pair?d=")
-            .ok_or(CryptoError::InvalidBase64)?;
+            .ok_or(CryptoError::InvalidPairingBundle)?;
         let raw = B64
             .decode(encoded)
             .map_err(|_| CryptoError::InvalidBase64)?;
@@ -332,6 +332,25 @@ pub fn start_client_handshake(
     (init, pending)
 }
 
+impl HandshakeInit {
+    /// Decode the client's keys/nonce and reconstruct the canonical handshake transcript.
+    fn decode_and_transcript(&self) -> Result<(VerifyingKey, [u8; 32], Vec<u8>), CryptoError> {
+        let client_vk = decode_verifying_key(&self.client_ed25519_pk)?;
+        let client_eph_bytes = decode_32(&self.client_ephemeral_x25519_pk)?;
+        let client_nonce = decode_16(&self.client_nonce_b64)?;
+        let transcript = handshake_init_transcript(
+            self.host_id,
+            self.client_id,
+            &client_vk.to_bytes(),
+            &self.client_name,
+            &client_eph_bytes,
+            &client_nonce,
+            self.timestamp_unix,
+        );
+        Ok((client_vk, client_eph_bytes, transcript))
+    }
+}
+
 pub fn verify_pairing_proof(
     init: &HandshakeInit,
     pairing_secret: &str,
@@ -345,18 +364,7 @@ pub fn verify_pairing_proof(
     if proof_bytes.len() != 32 {
         return Ok(false);
     }
-    let client_vk = decode_verifying_key(&init.client_ed25519_pk)?;
-    let client_eph_bytes = decode_32(&init.client_ephemeral_x25519_pk)?;
-    let client_nonce = decode_16(&init.client_nonce_b64)?;
-    let transcript = handshake_init_transcript(
-        init.host_id,
-        init.client_id,
-        &client_vk.to_bytes(),
-        &init.client_name,
-        &client_eph_bytes,
-        &client_nonce,
-        init.timestamp_unix,
-    );
+    let (_, _, transcript) = init.decode_and_transcript()?;
     let expected = compute_pairing_proof_bytes(pairing_secret, &transcript);
     Ok(expected.ct_eq(&proof_bytes).into())
 }
@@ -374,23 +382,13 @@ pub fn accept_client_handshake(
         return Err(CryptoError::InvalidSignature);
     }
 
-    let client_vk = decode_verifying_key(&init.client_ed25519_pk)?;
-    let client_eph_bytes = decode_32(&init.client_ephemeral_x25519_pk)?;
+    let (client_vk, client_eph_bytes, transcript) = init.decode_and_transcript()?;
     let client_nonce = decode_16(&init.client_nonce_b64)?;
     let sig_bytes = B64
         .decode(&init.signature_b64)
         .map_err(|_| CryptoError::InvalidBase64)?;
     let sig = Signature::from_slice(&sig_bytes).map_err(|_| CryptoError::InvalidSignature)?;
 
-    let transcript = handshake_init_transcript(
-        host_id,
-        init.client_id,
-        &client_vk.to_bytes(),
-        &init.client_name,
-        &client_eph_bytes,
-        &client_nonce,
-        init.timestamp_unix,
-    );
     client_vk
         .verify(&transcript, &sig)
         .map_err(|_| CryptoError::InvalidSignature)?;
@@ -468,6 +466,17 @@ pub fn finish_client_handshake(
     )
 }
 
+fn verify_ed25519_sig(pk_b64: &str, msg: &[u8], sig_b64: &str) -> Result<[u8; 32], CryptoError> {
+    let vk = decode_verifying_key(pk_b64)?;
+    let sig_bytes = B64
+        .decode(sig_b64)
+        .map_err(|_| CryptoError::InvalidBase64)?;
+    let sig = Signature::from_slice(&sig_bytes).map_err(|_| CryptoError::InvalidSignature)?;
+    vk.verify(msg, &sig)
+        .map_err(|_| CryptoError::InvalidSignature)?;
+    Ok(vk.to_bytes())
+}
+
 pub fn sign_relay_host_auth(
     host_id: Uuid,
     host_keys: &DeviceKeypair,
@@ -484,15 +493,8 @@ pub fn verify_relay_host_auth(
     nonce: &[u8; 32],
     sig_b64: &str,
 ) -> Result<[u8; 32], CryptoError> {
-    let vk = decode_verifying_key(host_pk_b64)?;
-    let sig_bytes = B64
-        .decode(sig_b64)
-        .map_err(|_| CryptoError::InvalidBase64)?;
-    let sig = Signature::from_slice(&sig_bytes).map_err(|_| CryptoError::InvalidSignature)?;
     let msg = relay_host_auth_msg(host_id, nonce);
-    vk.verify(&msg, &sig)
-        .map_err(|_| CryptoError::InvalidSignature)?;
-    Ok(vk.to_bytes())
+    verify_ed25519_sig(host_pk_b64, &msg, sig_b64)
 }
 
 pub fn sign_relay_client_auth(
@@ -513,15 +515,8 @@ pub fn verify_relay_client_auth(
     nonce: &[u8; 32],
     sig_b64: &str,
 ) -> Result<[u8; 32], CryptoError> {
-    let vk = decode_verifying_key(client_pk_b64)?;
-    let sig_bytes = B64
-        .decode(sig_b64)
-        .map_err(|_| CryptoError::InvalidBase64)?;
-    let sig = Signature::from_slice(&sig_bytes).map_err(|_| CryptoError::InvalidSignature)?;
     let msg = relay_client_auth_msg(host_id, client_id, nonce);
-    vk.verify(&msg, &sig)
-        .map_err(|_| CryptoError::InvalidSignature)?;
-    Ok(vk.to_bytes())
+    verify_ed25519_sig(client_pk_b64, &msg, sig_b64)
 }
 
 fn relay_host_auth_msg(host_id: Uuid, nonce: &[u8; 32]) -> Vec<u8> {

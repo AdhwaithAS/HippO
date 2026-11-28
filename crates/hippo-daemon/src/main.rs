@@ -231,10 +231,7 @@ async fn main() -> Result<()> {
             });
             save_devices(&paths, &reg)?;
 
-            let bind_sock: SocketAddr = cfg
-                .bind_addr
-                .parse()
-                .unwrap_or_else(|_| "0.0.0.0:7749".parse().unwrap());
+            let bind_sock = parse_bind_addr(&cfg.bind_addr)?;
             let port = bind_sock.port();
 
             let mut direct_urls = Vec::new();
@@ -424,10 +421,7 @@ async fn main() -> Result<()> {
             let local_token = URL_SAFE_NO_PAD.encode(tok_bytes);
             let ide_bridge = IdeBridgeState::new(local_token.clone());
 
-            let ws_sock: SocketAddr = cfg
-                .bind_addr
-                .parse()
-                .unwrap_or_else(|_| "0.0.0.0:7749".parse().unwrap());
+            let ws_sock = parse_bind_addr(&cfg.bind_addr)?;
             let ws_port = ws_sock.port();
             let direct_listener = tokio::net::TcpListener::bind(ws_sock).await.map_err(|e| {
                 anyhow::anyhow!(
@@ -533,8 +527,7 @@ fn extract_trycloudflare_ws_url(line: &str) -> Option<String> {
 }
 
 async fn run_cloudflare_tunnel_loop(ws_port: u16, paths: HippoPaths) {
-    use tokio::io::{AsyncBufReadExt, BufReader};
-    use tracing::{info, warn};
+    use tracing::warn;
 
     let target_url = format!("http://127.0.0.1:{ws_port}");
     loop {
@@ -555,32 +548,8 @@ async fn run_cloudflare_tunnel_loop(ws_port: u16, paths: HippoPaths) {
             }
         };
 
-        let stderr = child.stderr.take();
-        let stdout = child.stdout.take();
-        let paths_err = paths.clone();
-        let err_task = tokio::spawn(async move {
-            if let Some(s) = stderr {
-                let mut lines = BufReader::new(s).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    if let Some(ws_url) = extract_trycloudflare_ws_url(&line) {
-                        info!("Cloudflare tunnel active: {ws_url}");
-                        update_lockfile_public_ws_url(&paths_err, Some(ws_url));
-                    }
-                }
-            }
-        });
-        let paths_out = paths.clone();
-        let out_task = tokio::spawn(async move {
-            if let Some(s) = stdout {
-                let mut lines = BufReader::new(s).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    if let Some(ws_url) = extract_trycloudflare_ws_url(&line) {
-                        info!("Cloudflare tunnel active: {ws_url}");
-                        update_lockfile_public_ws_url(&paths_out, Some(ws_url));
-                    }
-                }
-            }
-        });
+        let err_task = spawn_tunnel_url_watcher(child.stderr.take(), paths.clone());
+        let out_task = spawn_tunnel_url_watcher(child.stdout.take(), paths.clone());
 
         let _ = child.wait().await;
         let _ = err_task.await;
@@ -589,6 +558,30 @@ async fn run_cloudflare_tunnel_loop(ws_port: u16, paths: HippoPaths) {
         warn!("cloudflared exited; restarting in 5s");
         tokio::time::sleep(std::time::Duration::from_secs(5)).await;
     }
+}
+
+fn parse_bind_addr(raw: &str) -> Result<SocketAddr> {
+    raw.parse::<SocketAddr>()
+        .map_err(|e| anyhow::anyhow!("invalid bind_addr '{raw}': {e}"))
+}
+
+fn spawn_tunnel_url_watcher<R>(stream: Option<R>, paths: HippoPaths) -> tokio::task::JoinHandle<()>
+where
+    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+{
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    use tracing::info;
+
+    tokio::spawn(async move {
+        let Some(s) = stream else { return };
+        let mut lines = BufReader::new(s).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            if let Some(ws_url) = extract_trycloudflare_ws_url(&line) {
+                info!("Cloudflare tunnel active: {ws_url}");
+                update_lockfile_public_ws_url(&paths, Some(ws_url));
+            }
+        }
+    })
 }
 
 struct LockfileCleanupGuard {

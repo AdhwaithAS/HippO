@@ -305,11 +305,16 @@ class HippoClient extends ChangeNotifier {
 
     final savedHost = await _kv.read('hippo_paired_host');
     if (savedHost != null) {
-      pairedHost = PairingBundle.fromJson(
-        jsonDecode(savedHost) as Map<String, dynamic>,
-      );
-      if (pairedHost!.directUrls.isEmpty && pairedHost!.relayUrl != null) {
-        mode = ConnectionMode.relay;
+      try {
+        pairedHost = PairingBundle.fromJson(
+          jsonDecode(savedHost) as Map<String, dynamic>,
+        );
+        if (pairedHost!.directUrls.isEmpty && pairedHost!.relayUrl != null) {
+          mode = ConnectionMode.relay;
+        }
+      } catch (e) {
+        debugPrint('HippoClient.init: clearing corrupted saved host: $e');
+        await _kv.delete('hippo_paired_host');
       }
     }
     _emitDomains(connection: true);
@@ -388,14 +393,9 @@ class HippoClient extends ChangeNotifier {
     currentTreePath = '';
     openFile = null;
     currentDiff = null;
-    activeJobId = null;
-    _lastSeenSeq = 0;
-    activeConversationId = null;
+    _resetChatState();
     conversations = [];
-    promptHistory.clear();
-    promptQueue.clear();
     pendingApprovals.clear();
-    activeJobStatus = 'idle';
     _lastFiveHourSig = null;
     await _alerts.clearPersistentFiveHourQuota();
     await _alerts.clearEventNotification(_connectionBrokenNotifId);
@@ -430,29 +430,16 @@ class HippoClient extends ChangeNotifier {
     if (host == null) return;
     final cleanedDirect = directUrls
         .map((u) => u.trim())
-        .where(
-          (u) =>
-              u.isNotEmpty &&
-              !isLoopbackUrl(u) &&
-              (u.startsWith('ws://') || u.startsWith('wss://')),
-        )
+        .where((u) => u.isNotEmpty && !isLoopbackUrl(u) && isValidWsUrl(u))
         .toList();
     final rawRelay = relayUrl?.trim();
     final cleanedRelay =
-        (rawRelay != null &&
-            rawRelay.isNotEmpty &&
-            (rawRelay.startsWith('ws://') || rawRelay.startsWith('wss://')))
+        (rawRelay != null && rawRelay.isNotEmpty && isValidWsUrl(rawRelay))
         ? rawRelay
         : null;
-    final updated = PairingBundle(
-      version: host.version,
-      hostId: host.hostId,
-      hostName: host.hostName,
-      hostEd25519Pk: host.hostEd25519Pk,
+    final updated = host.copyWith(
       directUrls: cleanedDirect,
-      relayUrl: cleanedRelay,
-      pairingSecret: host.pairingSecret,
-      expiresAtUnix: host.expiresAtUnix,
+      relayUrl: () => cleanedRelay,
     );
     pairedHost = updated;
     await _kv.write('hippo_paired_host', jsonEncode(updated.toJson()));
@@ -747,8 +734,9 @@ class HippoClient extends ChangeNotifier {
           } else if (kind == 'encrypted_frame' && _cipher != null) {
             try {
               await _decryptAndDispatch(EncryptedFrame.fromJson(inner));
-            } catch (_) {
+            } catch (e) {
               // Ignore malformed or spoofed relay frames without breaking active session.
+              debugPrint('HippoClient: dropped invalid relay frame: $e');
             }
           }
         }
@@ -842,7 +830,11 @@ class HippoClient extends ChangeNotifier {
     } else {
       msg = jsonDecode(utf8.decode(pt)) as Map<String, dynamic>;
     }
-    await _handleDecodedMessage(msg);
+    try {
+      await _handleDecodedMessage(msg);
+    } catch (e) {
+      debugPrint('HippoClient: failed handling message ${msg['type']}: $e');
+    }
   }
 
   @visibleForTesting
@@ -1010,11 +1002,7 @@ class HippoClient extends ChangeNotifier {
         }
         break;
       case 'session_reset':
-        activeConversationId = null;
-        promptHistory.clear();
-        activeJobId = null;
-        _lastSeenSeq = 0;
-        activeJobStatus = 'idle';
+        _resetChatState();
         if (statusMessage == 'Started a new chat') {
           statusMessage = null;
         }
@@ -1126,16 +1114,33 @@ class HippoClient extends ChangeNotifier {
     }
   }
 
-  Future<void> selectWorkspace(String workspaceId) async {
-    if (selectedWorkspaceId == workspaceId) return;
-    selectedWorkspaceId = workspaceId;
+  void _resetChatState() {
     activeConversationId = null;
     activeJobId = null;
     _lastSeenSeq = 0;
     promptHistory.clear();
     promptQueue.clear();
-    conversations = [];
     activeJobStatus = 'idle';
+  }
+
+  void selectAdapter(String adapterId) {
+    if (selectedAdapterId == adapterId) return;
+    selectedAdapterId = adapterId;
+    selectedModel = null;
+    _emitDomains(chat: true);
+  }
+
+  void selectModel(String? model) {
+    if (selectedModel == model) return;
+    selectedModel = model;
+    _emitDomains(chat: true);
+  }
+
+  Future<void> selectWorkspace(String workspaceId) async {
+    if (selectedWorkspaceId == workspaceId) return;
+    selectedWorkspaceId = workspaceId;
+    _resetChatState();
+    conversations = [];
     _emitDomains(connection: true, chat: true, code: true);
     await Future.wait([loadTree(''), loadConversations()]);
   }
@@ -1177,12 +1182,7 @@ class HippoClient extends ChangeNotifier {
         .where((conv) => conv.id != conversationId)
         .toList();
     if (activeConversationId == conversationId) {
-      activeConversationId = null;
-      activeJobId = null;
-      _lastSeenSeq = 0;
-      promptHistory.clear();
-      promptQueue.clear();
-      activeJobStatus = 'idle';
+      _resetChatState();
     }
     _emitDomains(chat: true);
     await sendRpc({
@@ -1192,12 +1192,7 @@ class HippoClient extends ChangeNotifier {
   }
 
   Future<void> startNewChat() async {
-    activeConversationId = null;
-    activeJobId = null;
-    _lastSeenSeq = 0;
-    promptHistory.clear();
-    promptQueue.clear();
-    activeJobStatus = 'idle';
+    _resetChatState();
     if (statusMessage == 'Started a new chat') {
       statusMessage = null;
     }

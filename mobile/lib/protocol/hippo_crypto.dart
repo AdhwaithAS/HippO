@@ -31,7 +31,7 @@ final List<int> _dirH2C = utf8.encode('h2c');
 final List<int> _infoC2H = utf8.encode('hippo-e2ee-v1-c2h');
 final List<int> _infoH2C = utf8.encode('hippo-e2ee-v1-h2c');
 
-bool _isValidWsUrl(String raw) {
+bool isValidWsUrl(String raw) {
   final t = raw.trim();
   return t.startsWith('ws://') || t.startsWith('wss://');
 }
@@ -57,16 +57,27 @@ class PairingBundle {
     required this.expiresAtUnix,
   });
 
-  PairingBundle withoutPairingSecret() => PairingBundle(
-    version: version,
-    hostId: hostId,
-    hostName: hostName,
-    hostEd25519Pk: hostEd25519Pk,
-    directUrls: directUrls,
-    relayUrl: relayUrl,
-    pairingSecret: '',
-    expiresAtUnix: expiresAtUnix,
+  PairingBundle copyWith({
+    int? version,
+    String? hostId,
+    String? hostName,
+    String? hostEd25519Pk,
+    List<String>? directUrls,
+    String? Function()? relayUrl,
+    String? pairingSecret,
+    int? expiresAtUnix,
+  }) => PairingBundle(
+    version: version ?? this.version,
+    hostId: hostId ?? this.hostId,
+    hostName: hostName ?? this.hostName,
+    hostEd25519Pk: hostEd25519Pk ?? this.hostEd25519Pk,
+    directUrls: directUrls ?? this.directUrls,
+    relayUrl: relayUrl != null ? relayUrl() : this.relayUrl,
+    pairingSecret: pairingSecret ?? this.pairingSecret,
+    expiresAtUnix: expiresAtUnix ?? this.expiresAtUnix,
   );
+
+  PairingBundle withoutPairingSecret() => copyWith(pairingSecret: '');
 
   void validate() {
     if (version != 1) {
@@ -78,13 +89,13 @@ class PairingBundle {
       throw const FormatException('Invalid host public key length');
     }
     for (final u in directUrls) {
-      if (!_isValidWsUrl(u)) {
+      if (!isValidWsUrl(u)) {
         throw FormatException('Invalid direct WebSocket URL: $u');
       }
     }
     if (relayUrl != null &&
         relayUrl!.trim().isNotEmpty &&
-        !_isValidWsUrl(relayUrl!)) {
+        !isValidWsUrl(relayUrl!)) {
       throw FormatException('Invalid relay WebSocket URL: $relayUrl');
     }
   }
@@ -97,16 +108,7 @@ class PairingBundle {
     }
     final raw = base64Decode(trimmed.substring(prefix.length).trim());
     final map = jsonDecode(utf8.decode(raw)) as Map<String, dynamic>;
-    final bundle = PairingBundle(
-      version: map['version'] as int,
-      hostId: map['host_id'] as String,
-      hostName: map['host_name'] as String,
-      hostEd25519Pk: map['host_ed25519_pk'] as String,
-      directUrls: (map['direct_urls'] as List).cast<String>(),
-      relayUrl: map['relay_url'] as String?,
-      pairingSecret: map['pairing_secret'] as String? ?? '',
-      expiresAtUnix: map['expires_at_unix'] as int,
-    );
+    final bundle = PairingBundle.fromJson(map);
     bundle.validate();
     return bundle;
   }

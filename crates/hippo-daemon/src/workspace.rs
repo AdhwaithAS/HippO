@@ -28,6 +28,14 @@ impl WorkspaceError {
     }
 }
 
+impl std::fmt::Display for WorkspaceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.message)
+    }
+}
+
+impl std::error::Error for WorkspaceError {}
+
 /// Resolve `rel_path` strictly inside `workspace_root`, rejecting `..`, symlinks escaping the jail,
 /// and dangling symlinks on write targets.
 pub fn resolve_jailed_path(

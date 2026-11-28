@@ -32,7 +32,6 @@ use hippo_proto::{
 use std::{
     collections::{HashMap, VecDeque},
     fs,
-    net::SocketAddr,
     sync::Arc,
     time::{Duration, SystemTime},
 };
@@ -159,13 +158,6 @@ enum DirectPacket {
     Rejected { reason: String },
 }
 
-#[allow(dead_code)]
-pub async fn serve_direct_ws(state: DaemonState) -> anyhow::Result<()> {
-    let addr: SocketAddr = state.config.bind_addr.parse()?;
-    let listener = tokio::net::TcpListener::bind(addr).await?;
-    serve_direct_ws_on_listener(listener, state).await
-}
-
 pub async fn serve_direct_ws_on_listener(
     listener: tokio::net::TcpListener,
     state: DaemonState,
@@ -198,16 +190,9 @@ async fn direct_ws_handler(
 
 async fn handle_direct_socket(socket: WebSocket, state: DaemonState) {
     info!("direct WebSocket client connected");
-    let (mut ws_tx, mut ws_rx) = socket.split();
-    let (out_tx, mut out_rx) = mpsc::channel::<String>(256);
-
-    let writer = tokio::spawn(async move {
-        while let Some(txt) = out_rx.recv().await {
-            if ws_tx.send(Message::Text(txt)).await.is_err() {
-                break;
-            }
-        }
-    });
+    let (ws_tx, mut ws_rx) = socket.split();
+    let (out_tx, out_rx) = mpsc::channel::<String>(256);
+    let writer = spawn_ws_writer(ws_tx, out_rx);
 
     // Wait for HandshakeInit within HANDSHAKE_TIMEOUT before spawning broadcast forwarders.
     let cipher_opt: Option<SessionCipher>;
@@ -280,25 +265,9 @@ async fn handle_direct_socket(socket: WebSocket, state: DaemonState) {
         }
     });
 
-    let mut events_rx = state.runner.subscribe();
-    let mut quota_rx = state.quota.subscribe();
     let fwd_tx = host_msg_tx.clone();
-    let forwarder = tokio::spawn(async move {
-        loop {
-            let host_msg = tokio::select! {
-                res = events_rx.recv() => match res {
-                    Ok(env) => HostMessage::JobEventEnvelope(env),
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(_) => break,
-                },
-                res = quota_rx.recv() => match res {
-                    Ok(quotas) => HostMessage::QuotasSnapshot { quotas },
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(_) => break,
-                },
-            };
-            let _ = fwd_tx.try_send(host_msg);
-        }
+    let forwarder = spawn_broadcast_forwarder(&state, move |host_msg| {
+        let _ = fwd_tx.try_send(host_msg);
     });
 
     while let Some(Ok(msg)) = ws_rx.next().await {
@@ -312,7 +281,10 @@ async fn handle_direct_socket(socket: WebSocket, state: DaemonState) {
                 let mut guard = cipher_shared.lock().await;
                 match guard.decrypt(&frame) {
                     Ok(pt) => pt,
-                    Err(_) => break,
+                    Err(e) => {
+                        warn!("direct WS frame decrypt failed: {e}");
+                        break;
+                    }
                 }
             };
             let Ok(req) = serde_json::from_slice::<ClientMessage>(&pt) else {
@@ -421,28 +393,16 @@ where
         }
     });
 
-    let mut events_rx = state.runner.subscribe();
-    let mut quota_rx = state.quota.subscribe();
     let fwd_tx = out_tx.clone();
     let fwd_sessions = sessions.clone();
 
-    let forwarder = tokio::spawn(async move {
-        loop {
-            let host_msg = tokio::select! {
-                res = events_rx.recv() => match res {
-                    Ok(env) => HostMessage::JobEventEnvelope(env),
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(_) => break,
-                },
-                res = quota_rx.recv() => match res {
-                    Ok(quotas) => HostMessage::QuotasSnapshot { quotas },
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(_) => break,
-                },
-            };
-            let Ok(pt) = serde_json::to_vec(&host_msg) else {
-                continue;
-            };
+    let forwarder = spawn_broadcast_forwarder(state, move |host_msg| {
+        let Ok(pt) = serde_json::to_vec(&host_msg) else {
+            return;
+        };
+        let fwd_sessions = fwd_sessions.clone();
+        let fwd_tx = fwd_tx.clone();
+        tokio::spawn(async move {
             let mut routes = Vec::new();
             {
                 let mut map = fwd_sessions.lock().await;
@@ -464,7 +424,7 @@ where
             for route in routes {
                 let _ = fwd_tx.try_send(route);
             }
-        }
+        });
     });
 
     while let Some(msg) = ws_rx.next().await {
@@ -557,6 +517,70 @@ where
     Ok(())
 }
 
+fn spawn_ws_writer(
+    mut ws_tx: futures_util::stream::SplitSink<WebSocket, Message>,
+    mut out_rx: mpsc::Receiver<String>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        while let Some(txt) = out_rx.recv().await {
+            if ws_tx.send(Message::Text(txt)).await.is_err() {
+                break;
+            }
+        }
+    })
+}
+
+fn spawn_broadcast_forwarder<F>(state: &DaemonState, mut on_msg: F) -> tokio::task::JoinHandle<()>
+where
+    F: FnMut(HostMessage) + Send + 'static,
+{
+    let mut events_rx = state.runner.subscribe();
+    let mut quota_rx = state.quota.subscribe();
+    tokio::spawn(async move {
+        loop {
+            let host_msg = tokio::select! {
+                res = events_rx.recv() => match res {
+                    Ok(env) => HostMessage::JobEventEnvelope(env),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => break,
+                },
+                res = quota_rx.recv() => match res {
+                    Ok(quotas) => HostMessage::QuotasSnapshot { quotas },
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => break,
+                },
+            };
+            on_msg(host_msg);
+        }
+    })
+}
+
+fn verify_and_consume_pairing(
+    reg: &mut crate::config::DevicesRegistry,
+    paths: &crate::config::HippoPaths,
+    init: &HandshakeInit,
+    now: i64,
+    missing_msg: &str,
+) -> std::result::Result<(), String> {
+    let Some(pending) = reg.pending_pairing_secret.as_mut() else {
+        return Err(missing_msg.into());
+    };
+    if pending.expires_at_unix < now {
+        reg.pending_pairing_secret = None;
+        let _ = save_devices(paths, reg);
+        return Err("pairing code expired — run `hippo pair`".into());
+    }
+    if !verify_pairing_proof(init, &pending.secret).unwrap_or(false) {
+        pending.failed_attempts = pending.failed_attempts.saturating_add(1);
+        if pending.failed_attempts >= MAX_PAIRING_ATTEMPTS {
+            reg.pending_pairing_secret = None;
+        }
+        let _ = save_devices(paths, reg);
+        return Err("invalid pairing proof".into());
+    }
+    Ok(())
+}
+
 async fn verify_and_accept_handshake(
     state: &DaemonState,
     init: &HandshakeInit,
@@ -593,72 +617,44 @@ async fn verify_and_accept_handshake(
             return Err("device is revoked".into());
         }
         if existing.ed25519_public_b64 != init.client_ed25519_pk {
-            // Allow an already-paired, non-revoked device to rotate keys if it
-            // presents a valid fresh `hippo pair` proof.
-            let rotated = if init.pairing_proof_b64.is_some() {
-                let Some(pending) = reg.pending_pairing_secret.as_mut() else {
-                    return Err(
-                        "device public key mismatch and no active pairing session — run `hippo pair`"
-                            .into(),
-                    );
-                };
-                if pending.expires_at_unix < now {
-                    reg.pending_pairing_secret = None;
-                    let _ = save_devices(&state.paths, &reg);
-                    return Err("pairing code expired — run `hippo pair`".into());
-                }
-                if !verify_pairing_proof(init, &pending.secret).unwrap_or(false) {
-                    pending.failed_attempts = pending.failed_attempts.saturating_add(1);
-                    if pending.failed_attempts >= MAX_PAIRING_ATTEMPTS {
-                        reg.pending_pairing_secret = None;
-                    }
-                    let _ = save_devices(&state.paths, &reg);
-                    return Err("invalid pairing proof".into());
-                }
-                true
-            } else {
+            if init.pairing_proof_b64.is_none() {
                 return Err(
                     "device public key mismatch — scan a fresh QR from `hippo pair`".into(),
                 );
-            };
+            }
+            verify_and_consume_pairing(
+                &mut reg,
+                &state.paths,
+                init,
+                now,
+                "device public key mismatch and no active pairing session — run `hippo pair`",
+            )?;
             let (ack, cipher) = accept_client_handshake(init, state.config.host_id, &host_keys)
                 .map_err(|e| format!("handshake verification failed: {e}"))?;
-            if rotated {
-                if let Some(dev) = reg.devices.get_mut(&init.client_id) {
-                    dev.name = init.client_name.clone();
-                    dev.ed25519_public_b64 = init.client_ed25519_pk.clone();
-                    dev.paired_at = Utc::now();
-                }
-                reg.pending_pairing_secret = None;
-                save_devices(&state.paths, &reg).map_err(|e| e.to_string())?;
-                info!(
-                    "re-paired existing device '{}' ({}) with updated key",
-                    init.client_name, init.client_id
-                );
+            if let Some(dev) = reg.devices.get_mut(&init.client_id) {
+                dev.name = init.client_name.clone();
+                dev.ed25519_public_b64 = init.client_ed25519_pk.clone();
+                dev.paired_at = Utc::now();
             }
+            reg.pending_pairing_secret = None;
+            save_devices(&state.paths, &reg).map_err(|e| e.to_string())?;
+            info!(
+                "re-paired existing device '{}' ({}) with updated key",
+                init.client_name, init.client_id
+            );
             (ack, cipher)
         } else {
             accept_client_handshake(init, state.config.host_id, &host_keys)
                 .map_err(|e| format!("handshake verification failed: {e}"))?
         }
     } else {
-        let Some(pending) = reg.pending_pairing_secret.as_mut() else {
-            return Err("unknown device and no active pairing session — run `hippo pair`".into());
-        };
-        if pending.expires_at_unix < now {
-            reg.pending_pairing_secret = None;
-            let _ = save_devices(&state.paths, &reg);
-            return Err("pairing code expired — run `hippo pair`".into());
-        }
-        let proof_ok = verify_pairing_proof(init, &pending.secret).unwrap_or(false);
-        if !proof_ok {
-            pending.failed_attempts = pending.failed_attempts.saturating_add(1);
-            if pending.failed_attempts >= MAX_PAIRING_ATTEMPTS {
-                reg.pending_pairing_secret = None;
-            }
-            let _ = save_devices(&state.paths, &reg);
-            return Err("invalid pairing proof".into());
-        }
+        verify_and_consume_pairing(
+            &mut reg,
+            &state.paths,
+            init,
+            now,
+            "unknown device and no active pairing session — run `hippo pair`",
+        )?;
         let (ack, cipher) = accept_client_handshake(init, state.config.host_id, &host_keys)
             .map_err(|e| format!("handshake verification failed: {e}"))?;
         reg.devices.insert(
@@ -693,6 +689,53 @@ async fn verify_and_accept_handshake(
     Ok(res)
 }
 
+async fn run_blocking_ws<T, F>(f: F) -> std::result::Result<T, Box<HostMessage>>
+where
+    T: Send + 'static,
+    F: FnOnce() -> std::result::Result<T, crate::workspace::WorkspaceError> + Send + 'static,
+{
+    match tokio::task::spawn_blocking(f).await {
+        Ok(Ok(v)) => Ok(v),
+        Ok(Err(e)) => Err(Box::new(err_msg(None, e.code, e.message))),
+        Err(e) => Err(Box::new(err_msg(None, ErrorCode::Internal, e.to_string()))),
+    }
+}
+
+async fn run_blocking_store<T, F>(f: F) -> std::result::Result<T, Box<HostMessage>>
+where
+    T: Send + 'static,
+    F: FnOnce() -> anyhow::Result<T> + Send + 'static,
+{
+    match tokio::task::spawn_blocking(f).await {
+        Ok(Ok(v)) => Ok(v),
+        Ok(Err(e)) => Err(Box::new(err_msg(None, ErrorCode::Internal, e.to_string()))),
+        Err(e) => Err(Box::new(err_msg(None, ErrorCode::Internal, e.to_string()))),
+    }
+}
+
+async fn mutate_and_list_conversations<F>(state: &DaemonState, op: F) -> Vec<HostMessage>
+where
+    F: FnOnce(&crate::store::Store) -> anyhow::Result<Option<String>> + Send + 'static,
+{
+    let store = state.store.clone();
+    match run_blocking_store(move || {
+        let Some(ws_id) = op(&store)? else {
+            return Ok(None);
+        };
+        let list = store.list_conversations(&ws_id)?;
+        Ok(Some((ws_id, list)))
+    })
+    .await
+    {
+        Ok(Some((workspace_id, conversations))) => vec![HostMessage::ConversationsList {
+            workspace_id,
+            conversations,
+        }],
+        Ok(None) => vec![err_msg(None, ErrorCode::NotFound, "unknown conversation")],
+        Err(e) => vec![*e],
+    }
+}
+
 async fn handle_rpc(state: &DaemonState, msg: ClientMessage) -> Vec<HostMessage> {
     match msg {
         ClientMessage::Ping => vec![HostMessage::Pong {
@@ -723,21 +766,13 @@ async fn handle_rpc(state: &DaemonState, msg: ClientMessage) -> Vec<HostMessage>
                 return vec![err_msg(None, ErrorCode::NotFound, "unknown workspace")];
             };
             let p_clone = path.clone();
-            let res = tokio::task::spawn_blocking(move || list_tree(&ws.root_path, &p_clone))
-                .await
-                .unwrap_or_else(|e| {
-                    Err(crate::workspace::WorkspaceError::new(
-                        ErrorCode::Internal,
-                        e.to_string(),
-                    ))
-                });
-            match res {
+            match run_blocking_ws(move || list_tree(&ws.root_path, &p_clone)).await {
                 Ok(entries) => vec![HostMessage::TreeListing {
                     workspace_id,
                     path,
                     entries,
                 }],
-                Err(e) => vec![err_msg(None, e.code, e.message)],
+                Err(e) => vec![*e],
             }
         }
         ClientMessage::ReadFile { workspace_id, path } => {
@@ -747,16 +782,7 @@ async fn handle_rpc(state: &DaemonState, msg: ClientMessage) -> Vec<HostMessage>
             let root_str = ws.root_path.to_string_lossy().into_owned();
             let dirty = state.ide_bridge.is_file_dirty(&root_str, &path).await;
             let p_clone = path.clone();
-            let res =
-                tokio::task::spawn_blocking(move || read_file_checked(&ws.root_path, &p_clone))
-                    .await
-                    .unwrap_or_else(|e| {
-                        Err(crate::workspace::WorkspaceError::new(
-                            ErrorCode::Internal,
-                            e.to_string(),
-                        ))
-                    });
-            match res {
+            match run_blocking_ws(move || read_file_checked(&ws.root_path, &p_clone)).await {
                 Ok((content, sha256, truncated)) => vec![HostMessage::FileContent {
                     workspace_id,
                     path,
@@ -765,7 +791,7 @@ async fn handle_rpc(state: &DaemonState, msg: ClientMessage) -> Vec<HostMessage>
                     dirty_in_ide: dirty,
                     truncated,
                 }],
-                Err(e) => vec![err_msg(None, e.code, e.message)],
+                Err(e) => vec![*e],
             }
         }
         ClientMessage::WriteFile {
@@ -781,7 +807,7 @@ async fn handle_rpc(state: &DaemonState, msg: ClientMessage) -> Vec<HostMessage>
             let root_str = ws.root_path.to_string_lossy().into_owned();
             let dirty = state.ide_bridge.is_file_dirty(&root_str, &path).await;
             let p_clone = path.clone();
-            let res = tokio::task::spawn_blocking(move || {
+            match run_blocking_ws(move || {
                 write_file_optimistic(
                     &ws.root_path,
                     &p_clone,
@@ -792,13 +818,7 @@ async fn handle_rpc(state: &DaemonState, msg: ClientMessage) -> Vec<HostMessage>
                 )
             })
             .await
-            .unwrap_or_else(|e| {
-                Err(crate::workspace::WorkspaceError::new(
-                    ErrorCode::Internal,
-                    e.to_string(),
-                ))
-            });
-            match res {
+            {
                 Ok(new_sha256) => {
                     state.ide_bridge.notify_file_updated(&root_str, &path).await;
                     vec![HostMessage::FileWriteResult {
@@ -807,7 +827,7 @@ async fn handle_rpc(state: &DaemonState, msg: ClientMessage) -> Vec<HostMessage>
                         new_sha256,
                     }]
                 }
-                Err(e) => vec![err_msg(None, e.code, e.message)],
+                Err(e) => vec![*e],
             }
         }
         ClientMessage::GetDiff { workspace_id } => {
@@ -872,20 +892,19 @@ async fn handle_rpc(state: &DaemonState, msg: ClientMessage) -> Vec<HostMessage>
             }
             let store = state.store.clone();
             let ws_clone = workspace_id.clone();
-            match tokio::task::spawn_blocking(move || store.list_conversations(&ws_clone)).await {
-                Ok(Ok(conversations)) => vec![HostMessage::ConversationsList {
+            match run_blocking_store(move || store.list_conversations(&ws_clone)).await {
+                Ok(conversations) => vec![HostMessage::ConversationsList {
                     workspace_id,
                     conversations,
                 }],
-                Ok(Err(e)) => vec![err_msg(None, ErrorCode::Internal, e.to_string())],
-                Err(e) => vec![err_msg(None, ErrorCode::Internal, e.to_string())],
+                Err(e) => vec![*e],
             }
         }
         ClientMessage::LoadConversation { conversation_id } => {
             let store = state.store.clone();
             let cid = conversation_id.clone();
-            match tokio::task::spawn_blocking(move || store.load_conversation(&cid)).await {
-                Ok(Ok(Some((workspace_id, adapter, turns)))) => {
+            match run_blocking_store(move || store.load_conversation(&cid)).await {
+                Ok(Some((workspace_id, adapter, turns))) => {
                     if state.find_workspace(&workspace_id).await.is_none() {
                         return vec![err_msg(
                             None,
@@ -900,82 +919,40 @@ async fn handle_rpc(state: &DaemonState, msg: ClientMessage) -> Vec<HostMessage>
                         turns,
                     }]
                 }
-                Ok(Ok(None)) => vec![err_msg(None, ErrorCode::NotFound, "unknown conversation")],
-                Ok(Err(e)) => vec![err_msg(None, ErrorCode::Internal, e.to_string())],
-                Err(e) => vec![err_msg(None, ErrorCode::Internal, e.to_string())],
+                Ok(None) => vec![err_msg(None, ErrorCode::NotFound, "unknown conversation")],
+                Err(e) => vec![*e],
             }
         }
         ClientMessage::RenameConversation {
             conversation_id,
             title,
         } => {
-            let store = state.store.clone();
-            let res = tokio::task::spawn_blocking(move || {
-                let ws_opt = store.rename_conversation(&conversation_id, &title)?;
-                match ws_opt {
-                    Some(ws_id) => Ok::<_, anyhow::Error>(Some((
-                        ws_id.clone(),
-                        store.list_conversations(&ws_id)?,
-                    ))),
-                    None => Ok(None),
-                }
+            mutate_and_list_conversations(state, move |store| {
+                store.rename_conversation(&conversation_id, &title)
             })
-            .await;
-            match res {
-                Ok(Ok(Some((workspace_id, conversations)))) => {
-                    vec![HostMessage::ConversationsList {
-                        workspace_id,
-                        conversations,
-                    }]
-                }
-                Ok(Ok(None)) => vec![err_msg(None, ErrorCode::NotFound, "unknown conversation")],
-                Ok(Err(e)) => vec![err_msg(None, ErrorCode::Internal, e.to_string())],
-                Err(e) => vec![err_msg(None, ErrorCode::Internal, e.to_string())],
-            }
+            .await
         }
         ClientMessage::DeleteConversation { conversation_id } => {
             state
                 .runner
                 .drop_conversation_process(&conversation_id)
                 .await;
-            let store = state.store.clone();
-            let res = tokio::task::spawn_blocking(move || {
-                let ws_opt = store.delete_conversation(&conversation_id)?;
-                match ws_opt {
-                    Some(ws_id) => Ok::<_, anyhow::Error>(Some((
-                        ws_id.clone(),
-                        store.list_conversations(&ws_id)?,
-                    ))),
-                    None => Ok(None),
-                }
+            mutate_and_list_conversations(state, move |store| {
+                store.delete_conversation(&conversation_id)
             })
-            .await;
-            match res {
-                Ok(Ok(Some((workspace_id, conversations)))) => {
-                    vec![HostMessage::ConversationsList {
-                        workspace_id,
-                        conversations,
-                    }]
-                }
-                Ok(Ok(None)) => vec![err_msg(None, ErrorCode::NotFound, "unknown conversation")],
-                Ok(Err(e)) => vec![err_msg(None, ErrorCode::Internal, e.to_string())],
-                Err(e) => vec![err_msg(None, ErrorCode::Internal, e.to_string())],
-            }
+            .await
         }
         ClientMessage::ResumeJob {
             job_id,
             last_seen_seq,
         } => {
             let store = state.store.clone();
-            match tokio::task::spawn_blocking(move || store.events_since(job_id, last_seen_seq))
-                .await
-            {
-                Ok(Ok(events)) => events
+            match run_blocking_store(move || store.events_since(job_id, last_seen_seq)).await {
+                Ok(events) => events
                     .into_iter()
                     .map(HostMessage::JobEventEnvelope)
                     .collect(),
-                Ok(Err(e)) => vec![err_msg(None, ErrorCode::Internal, e.to_string())],
-                Err(e) => vec![err_msg(None, ErrorCode::Internal, e.to_string())],
+                Err(e) => vec![*e],
             }
         }
         ClientMessage::CancelJob { job_id } => {

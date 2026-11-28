@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import '../services/hippo_client.dart';
 import '../theme/hippo_theme.dart';
-import 'settings_sheet.dart';
+import 'widgets/hippo_shared_widgets.dart';
 
 class PairingScreen extends StatefulWidget {
   final HippoClient client;
@@ -40,7 +40,7 @@ class _PairingScreenState extends State<PairingScreen> {
         Navigator.of(context).pop();
       }
     } catch (e) {
-      setState(() => _error = e.toString());
+      if (mounted) setState(() => _error = e.toString());
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -50,6 +50,7 @@ class _PairingScreenState extends State<PairingScreen> {
     final scanned = await Navigator.of(
       context,
     ).push<String>(MaterialPageRoute(builder: (_) => const _QrScannerPage()));
+    if (!mounted) return;
     if (scanned != null && scanned.isNotEmpty) {
       _uriCtrl.text = scanned;
       await _pair(scanned);
@@ -62,34 +63,7 @@ class _PairingScreenState extends State<PairingScreen> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('HippO'),
-        actions: [
-          IconButton(
-            icon: Icon(
-              theme.brightness == Brightness.dark
-                  ? Icons.light_mode_outlined
-                  : Icons.dark_mode_outlined,
-            ),
-            tooltip: 'Switch White / Dark mode',
-            onPressed: () {
-              final next = theme.brightness == Brightness.dark
-                  ? ThemeMode.light
-                  : ThemeMode.dark;
-              widget.client.setThemeMode(next);
-            },
-          ),
-          IconButton(
-            icon: const Icon(Icons.tune),
-            tooltip: 'Settings',
-            onPressed: () {
-              showModalBottomSheet(
-                context: context,
-                isScrollControlled: true,
-                useSafeArea: true,
-                builder: (_) => SettingsSheet(client: widget.client),
-              );
-            },
-          ),
-        ],
+        actions: [HippoAppBarActions(client: widget.client)],
       ),
       body: Center(
         child: SingleChildScrollView(

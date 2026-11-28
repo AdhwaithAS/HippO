@@ -273,21 +273,18 @@ async fn handle_socket(socket: WebSocket, state: Arc<RelayState>) {
                     warn!("rejected RegisterHost auth for {}", host_id);
                     break;
                 };
-                let mut hosts = state.hosts.write().await;
-                if let Some(existing) = hosts.get(&host_id) {
-                    if existing.pk_bytes != pk_bytes {
-                        warn!("rejected RegisterHost key mismatch for {}", host_id);
-                        break;
-                    }
-                }
-                hosts.insert(
+                if !register_peer(
+                    &state.hosts,
                     host_id,
-                    RegisteredPeer {
-                        conn_id,
-                        pk_bytes,
-                        tx: tx.clone(),
-                    },
-                );
+                    pk_bytes,
+                    conn_id,
+                    &tx,
+                    &format!("host {host_id}"),
+                )
+                .await
+                {
+                    break;
+                }
                 role = ConnRole::Host { conn_id, host_id };
                 info!("registered host {} (conn={})", host_id, conn_id);
             }
@@ -313,86 +310,121 @@ async fn handle_socket(socket: WebSocket, state: Arc<RelayState>) {
                     );
                     break;
                 };
-                let mut clients = state.clients.write().await;
-                if let Some(existing) = clients.get(&(host_id, client_id)) {
-                    if existing.pk_bytes != pk_bytes {
-                        warn!(
-                            "rejected RegisterClient key mismatch for ({}, {})",
-                            host_id, client_id
-                        );
-                        break;
-                    }
-                }
-                clients.insert(
+                if !register_peer(
+                    &state.clients,
                     (host_id, client_id),
-                    RegisteredPeer {
-                        conn_id,
-                        pk_bytes,
-                        tx: tx.clone(),
-                    },
-                );
+                    pk_bytes,
+                    conn_id,
+                    &tx,
+                    &format!("client ({host_id}, {client_id})"),
+                )
+                .await
+                {
+                    break;
+                }
                 role = ConnRole::Client {
                     conn_id,
                     host_id,
                     client_id,
                 };
             }
-            (
-                ConnRole::Host {
-                    host_id: reg_host, ..
-                },
-                InboundHeader::Route { host_id, client_id },
-            ) if reg_host == host_id => {
-                let target = state
-                    .clients
-                    .read()
-                    .await
-                    .get(&(host_id, client_id))
-                    .map(|p| p.tx.clone());
-                if let Some(client_tx) = target {
-                    // Forward original raw JSON frame without re-serializing `payload_json`.
-                    let _ = client_tx.try_send(text);
-                }
-            }
-            (
-                ConnRole::Client {
-                    host_id: reg_host,
-                    client_id: reg_client,
-                    ..
-                },
-                InboundHeader::Route { host_id, client_id },
-            ) if reg_host == host_id && reg_client == client_id => {
-                let target = state.hosts.read().await.get(&host_id).map(|p| p.tx.clone());
-                if let Some(host_tx) = target {
-                    if host_tx.try_send(text).is_err() {
-                        send_offline(&tx, host_id, Some(client_id));
-                    }
-                } else {
-                    send_offline(&tx, host_id, Some(client_id));
-                }
-            }
             (ConnRole::Unauthenticated, _) => {
                 warn!("unauthenticated relay message on conn {}", conn_id);
                 break;
             }
             (_, InboundHeader::PeerOffline {}) => {}
+            (active_role, InboundHeader::Route { host_id, client_id }) => {
+                route_frame(&state, active_role, host_id, client_id, text, &tx, conn_id).await;
+            }
             _ => {
                 warn!("unauthorized relay route/register on conn {}", conn_id);
             }
         }
     }
 
+    cleanup_peer(&state, role).await;
+    writer.abort();
+}
+
+async fn register_peer<K: Eq + std::hash::Hash>(
+    map: &RwLock<HashMap<K, RegisteredPeer>>,
+    key: K,
+    pk_bytes: [u8; 32],
+    conn_id: u64,
+    tx: &mpsc::Sender<String>,
+    label: &str,
+) -> bool {
+    let mut guard = map.write().await;
+    if let Some(existing) = guard.get(&key) {
+        if existing.pk_bytes != pk_bytes {
+            warn!("rejected key mismatch for {}", label);
+            return false;
+        }
+    }
+    guard.insert(
+        key,
+        RegisteredPeer {
+            conn_id,
+            pk_bytes,
+            tx: tx.clone(),
+        },
+    );
+    true
+}
+
+async fn route_frame(
+    state: &RelayState,
+    role: ConnRole,
+    host_id: Uuid,
+    client_id: Uuid,
+    text: String,
+    tx: &mpsc::Sender<String>,
+    conn_id: u64,
+) {
+    match role {
+        ConnRole::Host {
+            host_id: reg_host, ..
+        } if reg_host == host_id => {
+            if let Some(client_tx) = state
+                .clients
+                .read()
+                .await
+                .get(&(host_id, client_id))
+                .map(|p| p.tx.clone())
+            {
+                // Forward original raw JSON frame without re-serializing `payload_json`.
+                let _ = client_tx.try_send(text);
+            }
+        }
+        ConnRole::Client {
+            host_id: reg_host,
+            client_id: reg_client,
+            ..
+        } if reg_host == host_id && reg_client == client_id => {
+            let target = state.hosts.read().await.get(&host_id).map(|p| p.tx.clone());
+            if target.is_none_or(|host_tx| host_tx.try_send(text).is_err()) {
+                send_offline(tx, host_id, Some(client_id));
+            }
+        }
+        _ => {
+            warn!("unauthorized relay route on conn {}", conn_id);
+        }
+    }
+}
+
+async fn cleanup_peer(state: &RelayState, role: ConnRole) {
     match role {
         ConnRole::Host { conn_id, host_id } => {
-            let mut removed = false;
-            {
+            let removed = {
                 let mut hosts = state.hosts.write().await;
                 if hosts.get(&host_id).is_some_and(|p| p.conn_id == conn_id) {
                     hosts.remove(&host_id);
-                    removed = true;
                     info!("host {} disconnected", host_id);
+                    true
+                } else {
+                    false
                 }
-            }
+            };
             if removed {
                 let targets: Vec<mpsc::Sender<String>> = state
                     .clients
@@ -412,17 +444,18 @@ async fn handle_socket(socket: WebSocket, state: Arc<RelayState>) {
             host_id,
             client_id,
         } => {
-            let mut removed = false;
-            {
+            let removed = {
                 let mut clients = state.clients.write().await;
                 if clients
                     .get(&(host_id, client_id))
                     .is_some_and(|p| p.conn_id == conn_id)
                 {
                     clients.remove(&(host_id, client_id));
-                    removed = true;
+                    true
+                } else {
+                    false
                 }
-            }
+            };
             if removed {
                 if let Some(host_tx) = state.hosts.read().await.get(&host_id).map(|p| p.tx.clone())
                 {
@@ -432,8 +465,6 @@ async fn handle_socket(socket: WebSocket, state: Arc<RelayState>) {
         }
         ConnRole::Unauthenticated => {}
     }
-
-    writer.abort();
 }
 
 fn send_offline(tx: &mpsc::Sender<String>, host_id: Uuid, client_id: Option<Uuid>) {

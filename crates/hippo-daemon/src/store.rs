@@ -1,11 +1,11 @@
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 use chrono::{DateTime, Utc};
 use hippo_proto::{ConversationSummary, ConversationTurn, JobEvent, JobEventEnvelope, JobStatus};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::{
     collections::HashMap,
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard},
 };
 use uuid::Uuid;
 
@@ -16,6 +16,18 @@ pub struct Store {
 }
 
 impl Store {
+    fn lock_conn(&self) -> Result<MutexGuard<'_, Connection>> {
+        self.conn
+            .lock()
+            .map_err(|_| anyhow!("store connection mutex poisoned"))
+    }
+
+    fn lock_seq(&self) -> Result<MutexGuard<'_, HashMap<Uuid, u64>>> {
+        self.seq_counters
+            .lock()
+            .map_err(|_| anyhow!("store sequence mutex poisoned"))
+    }
+
     pub fn open(path: &Path) -> Result<Self> {
         let conn = Connection::open(path)?;
         #[cfg(unix)]
@@ -23,72 +35,7 @@ impl Store {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
         }
-        conn.execute_batch(
-            "
-            PRAGMA journal_mode = WAL;
-            PRAGMA synchronous = NORMAL;
-            PRAGMA temp_store = MEMORY;
-            PRAGMA cache_size = -8000;
-            PRAGMA busy_timeout = 3000;
-            CREATE TABLE IF NOT EXISTS conversations (
-                id TEXT PRIMARY KEY,
-                workspace_id TEXT NOT NULL,
-                adapter TEXT NOT NULL,
-                title TEXT NOT NULL,
-                external_session_id TEXT,
-                updated_at TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS jobs (
-                job_id TEXT PRIMARY KEY,
-                workspace_id TEXT NOT NULL,
-                adapter TEXT NOT NULL,
-                conversation_id TEXT NOT NULL DEFAULT '',
-                prompt TEXT NOT NULL,
-                status TEXT NOT NULL,
-                created_at TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS job_events (
-                job_id TEXT NOT NULL,
-                seq INTEGER NOT NULL,
-                timestamp TEXT NOT NULL,
-                event_json TEXT NOT NULL,
-                PRIMARY KEY (job_id, seq)
-            );
-            CREATE TABLE IF NOT EXISTS quota_usage (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                provider TEXT NOT NULL,
-                model TEXT NOT NULL DEFAULT '',
-                requests INTEGER NOT NULL,
-                tokens INTEGER NOT NULL,
-                recorded_at TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS workspace_sessions (
-                workspace_id TEXT NOT NULL,
-                adapter TEXT NOT NULL,
-                conversation_id TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                PRIMARY KEY (workspace_id, adapter)
-            );
-            ",
-        )?;
-        let _ = conn.execute(
-            "ALTER TABLE quota_usage ADD COLUMN model TEXT NOT NULL DEFAULT ''",
-            [],
-        );
-        let _ = conn.execute(
-            "ALTER TABLE jobs ADD COLUMN conversation_id TEXT NOT NULL DEFAULT ''",
-            [],
-        );
-        conn.execute_batch(
-            "
-            CREATE INDEX IF NOT EXISTS idx_conversations_ws_updated
-                ON conversations(workspace_id, updated_at DESC);
-            CREATE INDEX IF NOT EXISTS idx_jobs_conv_created
-                ON jobs(conversation_id, created_at ASC);
-            CREATE INDEX IF NOT EXISTS idx_quota_provider_time
-                ON quota_usage(provider, recorded_at);
-            ",
-        )?;
+        migrate_schema(&conn)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             seq_counters: Arc::new(Mutex::new(HashMap::new())),
@@ -104,7 +51,7 @@ impl Store {
         let id = Uuid::new_v4().to_string();
         let title = make_chat_title(first_prompt);
         let now = Utc::now().to_rfc3339();
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         let mut stmt = conn.prepare_cached(
             "INSERT INTO conversations (id, workspace_id, adapter, title, external_session_id, updated_at)
              VALUES (?1, ?2, ?3, ?4, NULL, ?5)",
@@ -114,7 +61,7 @@ impl Store {
     }
 
     pub fn touch_conversation(&self, conversation_id: &str) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         let mut stmt =
             conn.prepare_cached("UPDATE conversations SET updated_at = ?1 WHERE id = ?2")?;
         stmt.execute(params![Utc::now().to_rfc3339(), conversation_id])?;
@@ -125,7 +72,7 @@ impl Store {
         &self,
         conversation_id: &str,
     ) -> Result<Option<(String, String, Option<String>)>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         let mut stmt = conn.prepare_cached(
             "SELECT workspace_id, adapter, external_session_id FROM conversations WHERE id = ?1",
         )?;
@@ -146,7 +93,7 @@ impl Store {
         conversation_id: &str,
         external_session_id: &str,
     ) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         let mut stmt = conn.prepare_cached(
             "UPDATE conversations SET external_session_id = ?1, updated_at = ?2 WHERE id = ?3",
         )?;
@@ -161,7 +108,7 @@ impl Store {
     pub fn list_conversations(&self, workspace_id: &str) -> Result<Vec<ConversationSummary>> {
         let running_json = serde_json::to_string(&JobStatus::Running)?;
         let approval_json = serde_json::to_string(&JobStatus::WaitingApproval)?;
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         let mut stmt = conn.prepare_cached(
             "SELECT c.id, c.workspace_id, c.adapter, c.title, c.updated_at, COUNT(j.job_id) AS msg_count,
                     MAX(CASE WHEN j.status = ?2 THEN 2 WHEN j.status = ?3 THEN 1 ELSE 0 END) AS active_rank
@@ -209,7 +156,7 @@ impl Store {
         &self,
         conversation_id: &str,
     ) -> Result<Option<(String, String, Vec<ConversationTurn>)>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         let mut meta_stmt =
             conn.prepare_cached("SELECT workspace_id, adapter FROM conversations WHERE id = ?1")?;
         let meta: Option<(String, String)> = meta_stmt
@@ -227,21 +174,14 @@ impl Store {
              ORDER BY j.created_at ASC, e.seq ASC",
         )?;
         let rows = stmt.query_map(params![conversation_id], |r| {
-            let id_str: String = r.get(0)?;
-            let adapter: String = r.get(1)?;
-            let prompt: String = r.get(2)?;
-            let status_raw: String = r.get(3)?;
-            let created_raw: String = r.get(4)?;
-            let ev_ts_raw: Option<String> = r.get(5)?;
-            let ev_json: Option<String> = r.get(6)?;
             Ok((
-                id_str,
-                adapter,
-                prompt,
-                status_raw,
-                created_raw,
-                ev_ts_raw,
-                ev_json,
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, Option<String>>(5)?,
+                r.get::<_, Option<String>>(6)?,
             ))
         })?;
 
@@ -270,28 +210,7 @@ impl Store {
                 current_id = Some(id_str);
             }
             if let Some(turn) = turns.last_mut() {
-                if let Some(raw_ts) = ev_ts_raw.as_deref() {
-                    if let Ok(dt) = DateTime::parse_from_rfc3339(raw_ts) {
-                        if matches!(
-                            turn.status,
-                            JobStatus::Completed | JobStatus::Cancelled | JobStatus::Failed
-                        ) {
-                            turn.completed_at = Some(dt.with_timezone(&Utc));
-                        }
-                    }
-                }
-                if let Some(raw_ev) = ev_json {
-                    if let Ok(ev) = serde_json::from_str::<JobEvent>(&raw_ev) {
-                        match ev {
-                            JobEvent::OutputChunk { text, .. } => turn.output.push_str(&text),
-                            JobEvent::ToolUse { tool_name, .. } => turn.tools.push(tool_name),
-                            JobEvent::Error { message } => {
-                                turn.output.push_str(&format!("\n[Error] {message}\n"));
-                            }
-                            _ => {}
-                        }
-                    }
-                }
+                fold_event_into_turn(turn, ev_ts_raw.as_deref(), ev_json.as_deref());
             }
         }
 
@@ -303,13 +222,8 @@ impl Store {
         conversation_id: &str,
         title: &str,
     ) -> Result<Option<String>> {
-        let conn = self.conn.lock().unwrap();
-        let mut ws_stmt =
-            conn.prepare_cached("SELECT workspace_id FROM conversations WHERE id = ?1")?;
-        let ws_id: Option<String> = ws_stmt
-            .query_row(params![conversation_id], |r| r.get(0))
-            .optional()?;
-        let Some(ws) = ws_id else {
+        let conn = self.lock_conn()?;
+        let Some(ws) = fetch_conversation_workspace(&conn, conversation_id)? else {
             return Ok(None);
         };
         let cleaned = make_chat_title(title);
@@ -320,34 +234,20 @@ impl Store {
     }
 
     pub fn delete_conversation(&self, conversation_id: &str) -> Result<Option<String>> {
-        let conn = self.conn.lock().unwrap();
-        let mut ws_stmt =
-            conn.prepare_cached("SELECT workspace_id FROM conversations WHERE id = ?1")?;
-        let ws_id: Option<String> = ws_stmt
-            .query_row(params![conversation_id], |r| r.get(0))
-            .optional()?;
-        let Some(ws) = ws_id else {
+        let mut conn = self.lock_conn()?;
+        let Some(ws) = fetch_conversation_workspace(&conn, conversation_id)? else {
             return Ok(None);
         };
-        conn.execute_batch("BEGIN IMMEDIATE;")?;
-        let res = (|| -> Result<()> {
-            conn.prepare_cached(
-                "DELETE FROM job_events WHERE job_id IN (SELECT job_id FROM jobs WHERE conversation_id = ?1)",
-            )?
+        let tx = conn.transaction()?;
+        tx.prepare_cached(
+            "DELETE FROM job_events WHERE job_id IN (SELECT job_id FROM jobs WHERE conversation_id = ?1)",
+        )?
+        .execute(params![conversation_id])?;
+        tx.prepare_cached("DELETE FROM jobs WHERE conversation_id = ?1")?
             .execute(params![conversation_id])?;
-            conn.prepare_cached("DELETE FROM jobs WHERE conversation_id = ?1")?
-                .execute(params![conversation_id])?;
-            conn.prepare_cached("DELETE FROM conversations WHERE id = ?1")?
-                .execute(params![conversation_id])?;
-            Ok(())
-        })();
-        match res {
-            Ok(()) => conn.execute_batch("COMMIT;")?,
-            Err(e) => {
-                let _ = conn.execute_batch("ROLLBACK;");
-                return Err(e);
-            }
-        }
+        tx.prepare_cached("DELETE FROM conversations WHERE id = ?1")?
+            .execute(params![conversation_id])?;
+        tx.commit()?;
         Ok(Some(ws))
     }
 
@@ -359,11 +259,8 @@ impl Store {
         conversation_id: &str,
         prompt: &str,
     ) -> Result<()> {
-        {
-            let mut seqs = self.seq_counters.lock().unwrap();
-            seqs.insert(job_id, 0);
-        }
-        let conn = self.conn.lock().unwrap();
+        self.lock_seq()?.insert(job_id, 0);
+        let conn = self.lock_conn()?;
         let mut stmt = conn.prepare_cached(
             "INSERT INTO jobs (job_id, workspace_id, adapter, conversation_id, prompt, status, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -385,9 +282,9 @@ impl Store {
             status,
             JobStatus::Completed | JobStatus::Cancelled | JobStatus::Failed
         ) {
-            self.seq_counters.lock().unwrap().remove(&job_id);
+            self.lock_seq()?.remove(&job_id);
         }
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         let mut stmt = conn.prepare_cached("UPDATE jobs SET status = ?1 WHERE job_id = ?2")?;
         stmt.execute(params![serde_json::to_string(&status)?, job_id.to_string()])?;
         Ok(())
@@ -416,9 +313,9 @@ impl Store {
             })
             .collect::<Result<Vec<_>>>()?;
 
-        let conn = self.conn.lock().unwrap();
+        let mut conn = self.lock_conn()?;
         let mut base_seq = {
-            let cached = self.seq_counters.lock().unwrap().get(&job_id).copied();
+            let cached = self.lock_seq()?.get(&job_id).copied();
             match cached {
                 Some(s) => s,
                 None => {
@@ -433,11 +330,9 @@ impl Store {
         };
 
         let mut envelopes = Vec::with_capacity(events.len());
-        if events.len() > 1 {
-            conn.execute_batch("BEGIN IMMEDIATE;")?;
-        }
-        let write_res = (|| -> Result<()> {
-            let mut stmt = conn.prepare_cached(
+        let tx = conn.transaction()?;
+        {
+            let mut stmt = tx.prepare_cached(
                 "INSERT INTO job_events (job_id, seq, timestamp, event_json) VALUES (?1, ?2, ?3, ?4)",
             )?;
             for (ev, (ts, ts_iso, ev_json)) in events.iter().zip(serialized) {
@@ -450,26 +345,15 @@ impl Store {
                     event: ev.clone(),
                 });
             }
-            Ok(())
-        })();
-        if events.len() > 1 {
-            match write_res {
-                Ok(()) => conn.execute_batch("COMMIT;")?,
-                Err(e) => {
-                    let _ = conn.execute_batch("ROLLBACK;");
-                    return Err(e);
-                }
-            }
-        } else {
-            write_res?;
         }
+        tx.commit()?;
 
-        self.seq_counters.lock().unwrap().insert(job_id, base_seq);
+        self.lock_seq()?.insert(job_id, base_seq);
         Ok(envelopes)
     }
 
     pub fn events_since(&self, job_id: Uuid, last_seen_seq: u64) -> Result<Vec<JobEventEnvelope>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         let mut stmt = conn.prepare_cached(
             "SELECT seq, timestamp, event_json FROM job_events
              WHERE job_id = ?1 AND seq > ?2 ORDER BY seq ASC",
@@ -503,7 +387,7 @@ impl Store {
         requests: u64,
         tokens: u64,
     ) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         let mut stmt = conn.prepare_cached(
             "INSERT INTO quota_usage (provider, model, requests, tokens, recorded_at)
              VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -519,7 +403,7 @@ impl Store {
     }
 
     pub fn window_usage_since(&self, provider: &str, since: DateTime<Utc>) -> Result<(u64, u64)> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         let mut stmt = conn.prepare_cached(
             "SELECT COALESCE(SUM(requests), 0), COALESCE(SUM(tokens), 0)
              FROM quota_usage WHERE provider = ?1 AND recorded_at >= ?2",
@@ -535,7 +419,7 @@ impl Store {
         provider: &str,
         since: DateTime<Utc>,
     ) -> Result<Vec<(String, u64, u64)>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         let mut stmt = conn.prepare_cached(
             "SELECT model, COALESCE(SUM(requests), 0), COALESCE(SUM(tokens), 0)
              FROM quota_usage
@@ -554,6 +438,127 @@ impl Store {
             out.push(row?);
         }
         Ok(out)
+    }
+}
+
+fn migrate_schema(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "
+        PRAGMA journal_mode = WAL;
+        PRAGMA synchronous = NORMAL;
+        PRAGMA temp_store = MEMORY;
+        PRAGMA cache_size = -8000;
+        PRAGMA busy_timeout = 3000;
+        CREATE TABLE IF NOT EXISTS conversations (
+            id TEXT PRIMARY KEY,
+            workspace_id TEXT NOT NULL,
+            adapter TEXT NOT NULL,
+            title TEXT NOT NULL,
+            external_session_id TEXT,
+            updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS jobs (
+            job_id TEXT PRIMARY KEY,
+            workspace_id TEXT NOT NULL,
+            adapter TEXT NOT NULL,
+            conversation_id TEXT NOT NULL DEFAULT '',
+            prompt TEXT NOT NULL,
+            status TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS job_events (
+            job_id TEXT NOT NULL,
+            seq INTEGER NOT NULL,
+            timestamp TEXT NOT NULL,
+            event_json TEXT NOT NULL,
+            PRIMARY KEY (job_id, seq)
+        );
+        CREATE TABLE IF NOT EXISTS quota_usage (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            provider TEXT NOT NULL,
+            model TEXT NOT NULL DEFAULT '',
+            requests INTEGER NOT NULL,
+            tokens INTEGER NOT NULL,
+            recorded_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS workspace_sessions (
+            workspace_id TEXT NOT NULL,
+            adapter TEXT NOT NULL,
+            conversation_id TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (workspace_id, adapter)
+        );
+        ",
+    )?;
+    add_column_if_missing(
+        conn,
+        "ALTER TABLE quota_usage ADD COLUMN model TEXT NOT NULL DEFAULT ''",
+    )?;
+    add_column_if_missing(
+        conn,
+        "ALTER TABLE jobs ADD COLUMN conversation_id TEXT NOT NULL DEFAULT ''",
+    )?;
+    conn.execute_batch(
+        "
+        CREATE INDEX IF NOT EXISTS idx_conversations_ws_updated
+            ON conversations(workspace_id, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_jobs_conv_created
+            ON jobs(conversation_id, created_at ASC);
+        CREATE INDEX IF NOT EXISTS idx_quota_provider_time
+            ON quota_usage(provider, recorded_at);
+        ",
+    )?;
+    Ok(())
+}
+
+fn add_column_if_missing(conn: &Connection, sql: &str) -> Result<()> {
+    match conn.execute(sql, []) {
+        Ok(_) => Ok(()),
+        Err(rusqlite::Error::SqliteFailure(_, Some(msg)))
+            if msg.contains("duplicate column name") =>
+        {
+            Ok(())
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn fetch_conversation_workspace(
+    conn: &Connection,
+    conversation_id: &str,
+) -> Result<Option<String>> {
+    conn.prepare_cached("SELECT workspace_id FROM conversations WHERE id = ?1")?
+        .query_row(params![conversation_id], |r| r.get(0))
+        .optional()
+        .map_err(Into::into)
+}
+
+fn fold_event_into_turn(
+    turn: &mut ConversationTurn,
+    ev_ts_raw: Option<&str>,
+    ev_json: Option<&str>,
+) {
+    if let Some(raw_ts) = ev_ts_raw {
+        if let Ok(dt) = DateTime::parse_from_rfc3339(raw_ts) {
+            if matches!(
+                turn.status,
+                JobStatus::Completed | JobStatus::Cancelled | JobStatus::Failed
+            ) {
+                turn.completed_at = Some(dt.with_timezone(&Utc));
+            }
+        }
+    }
+    if let Some(raw_ev) = ev_json {
+        if let Ok(ev) = serde_json::from_str::<JobEvent>(raw_ev) {
+            match ev {
+                JobEvent::OutputChunk { text, .. } => turn.output.push_str(&text),
+                JobEvent::ToolUse { tool_name, .. } => turn.tools.push(tool_name),
+                JobEvent::Error { message } => {
+                    turn.output.push_str(&format!("\n[Error] {message}\n"));
+                }
+                _ => {}
+            }
+        }
     }
 }
 

@@ -110,8 +110,8 @@ class LocalResetAlertScheduler implements ResetAlertScheduler {
       }
       _initialized = true;
       await ensurePermissions();
-    } catch (_) {
-      // Unsupported headless or test environment.
+    } catch (e) {
+      debugPrint('LocalResetAlertScheduler.init skipped: $e');
     }
   }
 
@@ -139,7 +139,8 @@ class LocalResetAlertScheduler implements ResetAlertScheduler {
         );
         return granted ?? true;
       }
-    } catch (_) {
+    } catch (e) {
+      debugPrint('LocalBiometricGuard.confirmApproval failed: $e');
       return false;
     }
     return true;
@@ -294,7 +295,8 @@ class LocalBiometricGuard implements BiometricGuard {
         localizedReason: 'Authorize HippO action: $title',
         biometricOnly: false,
       );
-    } catch (_) {
+    } catch (e) {
+      debugPrint('LocalBiometricGuard.confirmApproval failed: $e');
       return false;
     }
   }

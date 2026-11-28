@@ -239,7 +239,7 @@ impl QuotaManager {
         }
         let now = Utc::now();
         {
-            let mut cache = self.agy_cache.lock().unwrap();
+            let mut cache = self.agy_cache.lock().unwrap_or_else(|e| e.into_inner());
             if cache.refreshing {
                 return;
             }
@@ -256,7 +256,7 @@ impl QuotaManager {
             let bin = resolve_agy_bin(cfg.agy_bin.as_deref());
             let fetched = fetch_agy_usage_once(&bin).await;
             let updated = {
-                let mut cache = mgr.agy_cache.lock().unwrap();
+                let mut cache = mgr.agy_cache.lock().unwrap_or_else(|e| e.into_inner());
                 cache.refreshing = false;
                 if let Some(buckets) = fetched {
                     cache.buckets = buckets;
@@ -292,9 +292,12 @@ impl QuotaManager {
         output_tokens: Option<u64>,
     ) {
         let total_tokens = input_tokens.unwrap_or(0) + output_tokens.unwrap_or(0);
-        let _ = self
+        if let Err(e) = self
             .store
-            .record_quota_usage(provider, model, 1, total_tokens);
+            .record_quota_usage(provider, model, 1, total_tokens)
+        {
+            tracing::warn!("failed to record quota usage for {provider}: {e}");
+        }
     }
 
     pub fn observe_rate_limit(&self, key: &str, reset_at: Option<DateTime<Utc>>, note: String) {
@@ -304,15 +307,18 @@ impl QuotaManager {
             .map(|p| p.default_window_hours)
             .unwrap_or(5);
         let fallback_reset = reset_at.unwrap_or_else(|| Utc::now() + Duration::hours(window_hours));
-        self.observed.lock().unwrap().insert(
-            key.to_string(),
-            ObservedLimit {
-                remaining_percent: Some(0.0),
-                reset_at: Some(fallback_reset),
-                confidence: QuotaConfidence::Observed,
-                note,
-            },
-        );
+        self.observed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                key.to_string(),
+                ObservedLimit {
+                    remaining_percent: Some(0.0),
+                    reset_at: Some(fallback_reset),
+                    confidence: QuotaConfidence::Observed,
+                    note,
+                },
+            );
     }
 
     /// Returns only real usage, observed rate limits, or user-configured budgets (including per-model).
@@ -320,11 +326,11 @@ impl QuotaManager {
         let now = Utc::now();
         let home = self.home_dir();
         let (agy_buckets, agy_refreshing) = {
-            let cache = self.agy_cache.lock().unwrap();
+            let cache = self.agy_cache.lock().unwrap_or_else(|e| e.into_inner());
             (cache.buckets.clone(), cache.refreshing)
         };
         let has_live_agy = !agy_buckets.is_empty();
-        let mut obs_guard = self.observed.lock().unwrap();
+        let mut obs_guard = self.observed.lock().unwrap_or_else(|e| e.into_inner());
         let mut out = Vec::new();
         let mut emitted_keys: HashSet<String> = HashSet::new();
 
@@ -572,7 +578,7 @@ impl QuotaManager {
         files.sort();
 
         let mut stats = LocalProviderStats::default();
-        let mut cache = self.session_cache.lock().unwrap();
+        let mut cache = self.session_cache.lock().unwrap_or_else(|e| e.into_inner());
 
         for path in files.iter().rev().take(5) {
             let Ok(meta) = fs::metadata(path) else {
@@ -616,7 +622,7 @@ impl QuotaManager {
 
         let mut stats = LocalProviderStats::default();
         let mut seen_ids: HashSet<String> = HashSet::new();
-        let mut cache = self.session_cache.lock().unwrap();
+        let mut cache = self.session_cache.lock().unwrap_or_else(|e| e.into_inner());
 
         for path in files {
             let Ok(meta) = fs::metadata(&path) else {
@@ -647,6 +653,27 @@ impl QuotaManager {
         }
         stats
     }
+}
+
+fn scan_lines_from_offset(path: &Path, offset: u64, mut on_line: impl FnMut(&str)) -> u64 {
+    let Ok(mut file) = File::open(path) else {
+        return offset;
+    };
+    if file.seek(SeekFrom::Start(offset)).is_err() {
+        return offset;
+    }
+    let mut reader = BufReader::new(file);
+    let mut line = String::new();
+    let mut pos = offset;
+    while let Ok(n) = reader.read_line(&mut line) {
+        if n == 0 {
+            break;
+        }
+        pos += n as u64;
+        on_line(&line);
+        line.clear();
+    }
+    pos
 }
 
 fn parse_codex_file_incremental(
@@ -685,57 +712,44 @@ fn parse_codex_file_incremental(
         }
     };
 
-    if let Ok(mut file) = File::open(path) {
-        if file.seek(SeekFrom::Start(entry.offset)).is_ok() {
-            let mut reader = BufReader::new(file);
-            let mut line = String::new();
-            let mut pos = entry.offset;
-            while let Ok(n) = reader.read_line(&mut line) {
-                if n == 0 {
-                    break;
-                }
-                pos += n as u64;
-                if let Ok(val) = serde_json::from_str::<CodexLine<'_>>(&line) {
-                    if let Some(ts_str) = val.timestamp {
-                        if let Ok(ts) = DateTime::parse_from_rfc3339(ts_str) {
-                            let utc = ts.with_timezone(&Utc);
-                            if entry.latest_ts.map(|t| utc > t).unwrap_or(true) {
-                                entry.latest_ts = Some(utc);
-                            }
-                        }
-                    }
-                    if val.kind == Some("event_msg") {
-                        if let Some(payload) = val.payload {
-                            if payload.kind == Some("token_count") {
-                                if let Some(tot) = payload
-                                    .info
-                                    .and_then(|i| i.total_token_usage)
-                                    .map(|u| u.total_tokens)
-                                {
-                                    entry.max_tokens = entry.max_tokens.max(tot);
-                                }
-                                if let Some(primary) = payload.rate_limits.and_then(|r| r.primary) {
-                                    if let (Some(u), Some(r)) = (
-                                        primary.used_percent.map(|f| f as f32),
-                                        primary
-                                            .resets_at
-                                            .and_then(|s| DateTime::from_timestamp(s, 0)),
-                                    ) {
-                                        if r > now {
-                                            entry.exact_used_pct = Some(u);
-                                            entry.exact_reset_at = Some(r);
-                                        }
-                                    }
-                                }
-                            }
-                        }
+    entry.offset = scan_lines_from_offset(path, entry.offset, |line| {
+        if let Ok(val) = serde_json::from_str::<CodexLine<'_>>(line) {
+            if let Some(ts_str) = val.timestamp {
+                if let Ok(ts) = DateTime::parse_from_rfc3339(ts_str) {
+                    let utc = ts.with_timezone(&Utc);
+                    if entry.latest_ts.map(|t| utc > t).unwrap_or(true) {
+                        entry.latest_ts = Some(utc);
                     }
                 }
-                line.clear();
             }
-            entry.offset = pos;
+            if val.kind == Some("event_msg") {
+                if let Some(payload) = val.payload {
+                    if payload.kind == Some("token_count") {
+                        if let Some(tot) = payload
+                            .info
+                            .and_then(|i| i.total_token_usage)
+                            .map(|u| u.total_tokens)
+                        {
+                            entry.max_tokens = entry.max_tokens.max(tot);
+                        }
+                        if let Some(primary) = payload.rate_limits.and_then(|r| r.primary) {
+                            if let (Some(u), Some(r)) = (
+                                primary.used_percent.map(|f| f as f32),
+                                primary
+                                    .resets_at
+                                    .and_then(|s| DateTime::from_timestamp(s, 0)),
+                            ) {
+                                if r > now {
+                                    entry.exact_used_pct = Some(u);
+                                    entry.exact_reset_at = Some(r);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
-    }
+    });
     entry.modified = modified;
     entry.len = len;
     if cache.codex.len() > 256 {
@@ -777,53 +791,36 @@ fn parse_claude_file_incremental(
 
     entry.entries.retain(|e| e.ts >= since);
 
-    if let Ok(mut file) = File::open(path) {
-        if file.seek(SeekFrom::Start(entry.offset)).is_ok() {
-            let mut reader = BufReader::new(file);
-            let mut line = String::new();
-            let mut pos = entry.offset;
-            while let Ok(n) = reader.read_line(&mut line) {
-                if n == 0 {
-                    break;
-                }
-                pos += n as u64;
-                if let Ok(val) = serde_json::from_str::<ClaudeLine<'_>>(&line) {
-                    let Some(ts) = val
-                        .timestamp
-                        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-                        .map(|dt| dt.with_timezone(&Utc))
-                    else {
-                        line.clear();
-                        continue;
-                    };
-                    if ts < since {
-                        line.clear();
-                        continue;
-                    }
-                    let Some(msg) = val.message else {
-                        line.clear();
-                        continue;
-                    };
-                    let Some(usage) = msg.usage else {
-                        line.clear();
-                        continue;
-                    };
-                    let dedup_id = val.request_id.or(msg.id).unwrap_or("").to_string();
-                    let tokens = usage.input_tokens
-                        + usage.output_tokens
-                        + usage.cache_creation_input_tokens
-                        + usage.cache_read_input_tokens;
-                    entry.entries.push(ClaudeEntry {
-                        ts,
-                        dedup_id,
-                        tokens,
-                    });
-                }
-                line.clear();
+    entry.offset = scan_lines_from_offset(path, entry.offset, |line| {
+        if let Ok(val) = serde_json::from_str::<ClaudeLine<'_>>(line) {
+            let Some(ts) = val
+                .timestamp
+                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                .map(|dt| dt.with_timezone(&Utc))
+            else {
+                return;
+            };
+            if ts < since {
+                return;
             }
-            entry.offset = pos;
+            let Some(msg) = val.message else {
+                return;
+            };
+            let Some(usage) = msg.usage else {
+                return;
+            };
+            let dedup_id = val.request_id.or(msg.id).unwrap_or("").to_string();
+            let tokens = usage.input_tokens
+                + usage.output_tokens
+                + usage.cache_creation_input_tokens
+                + usage.cache_read_input_tokens;
+            entry.entries.push(ClaudeEntry {
+                ts,
+                dedup_id,
+                tokens,
+            });
         }
-    }
+    });
 
     entry.modified = modified;
     entry.len = len;

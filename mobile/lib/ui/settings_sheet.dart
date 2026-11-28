@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../services/hippo_client.dart';
 import '../theme/hippo_theme.dart';
 import 'adapter_logo.dart';
+import 'widgets/hippo_shared_widgets.dart';
 
 class SettingsSheet extends StatelessWidget {
   final HippoClient client;
@@ -49,10 +50,11 @@ class SettingsSheet extends StatelessWidget {
                   .map((s) => s.trim())
                   .where((s) => s.isNotEmpty)
                   .toList();
+              final relay = relayCtrl.text;
               Navigator.of(ctx).pop();
               await client.updateHostEndpoints(
                 directUrls: urls,
-                relayUrl: relayCtrl.text,
+                relayUrl: relay,
               );
             },
             child: const Text('Save & Reconnect'),
@@ -64,26 +66,14 @@ class SettingsSheet extends StatelessWidget {
 
   Future<void> _confirmUnpair(BuildContext context) async {
     final hostName = client.pairedHost?.hostName ?? 'this workstation';
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showHippoConfirmDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Unpair workstation?'),
-        content: Text(
+      title: 'Unpair workstation?',
+      content:
           'Disconnect and remove pairing details for $hostName from this phone?',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Unpair'),
-          ),
-        ],
-      ),
+      confirmLabel: 'Unpair',
     );
-    if (confirmed == true) {
+    if (confirmed) {
       await client.unpair();
       if (context.mounted) {
         Navigator.of(context).pop();

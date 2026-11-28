@@ -12,7 +12,6 @@ use futures_util::{SinkExt, StreamExt};
 use hippo_proto::{crypto::constant_time_eq_str, IdeBridgeMessage, IdeContext};
 use std::{
     collections::HashMap,
-    net::SocketAddr,
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc,
@@ -88,13 +87,6 @@ impl IdeBridgeState {
             }
         }
     }
-}
-
-#[allow(dead_code)]
-pub async fn serve_ide_bridge(port: u16, state: IdeBridgeState) -> anyhow::Result<()> {
-    let addr: SocketAddr = format!("127.0.0.1:{port}").parse()?;
-    let listener = tokio::net::TcpListener::bind(addr).await?;
-    serve_ide_bridge_on_listener(listener, state).await
 }
 
 pub async fn serve_ide_bridge_on_listener(
