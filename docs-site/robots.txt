@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://adhwaithas.github.io/hippo/sitemap.xml

@@ -1,0 +1,793 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
+  <script>
+    try {
+      var s = localStorage.getItem('color-scheme');
+      if (s === 'light' || s === 'dark') {
+        document.querySelector('meta[name="color-scheme"]').setAttribute('content', s);
+      }
+    } catch (e) {}
+  </script>
+  <title>Hippo | Mobile AI Coding Companion</title>
+  <meta name="description" content="Control local AI coding CLIs (Antigravity, Claude Code, Codex) from your phone over an end-to-end encrypted WebSocket connection." />
+  <link rel="canonical" href="https://adhwaithas.github.io/hippo/" />
+  <link rel="icon" type="image/svg+xml" href="assets/favicon.svg" />
+  <link rel="preload" href="assets/fonts/instrument-sans-400_700-normal.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="preload" href="assets/fonts/jetbrains-mono-400_600-normal.woff2" as="font" type="font/woff2" crossorigin />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="Hippo | Mobile AI Coding Companion" />
+  <meta property="og:description" content="Control local AI coding CLIs from your phone over an end-to-end encrypted WebSocket connection." />
+  <meta property="og:image" content="https://adhwaithas.github.io/hippo/assets/og.png" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Hippo | Mobile AI Coding Companion" />
+  <meta name="twitter:description" content="End-to-end encrypted mobile companion for Antigravity, Claude Code, and Codex on your workstation." />
+  <meta name="twitter:image" content="https://adhwaithas.github.io/hippo/assets/og.png" />
+  <link rel="stylesheet" href="assets/style.css" />
+</head>
+<body>
+  <a class="skip-link" href="#main-heading">Skip to content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand-link" href="index.html">
+        <img class="brand-avatar" src="assets/hippo-mascot.jpg" alt="Hippo armored mascot emblem" width="32" height="32" />
+        <span>hippo</span>
+        <span class="brand-version">v0.1.0</span>
+      </a>
+
+      <nav class="site-nav" aria-label="Primary">
+        <ul class="nav-list">
+          <li><a href="index.html" aria-current="page">Overview</a></li>
+          <li><a href="#walkthrough">Walkthrough</a></li>
+          <li><a href="#install">Install</a></li>
+          <li><a href="docs/cli.html">CLI</a></li>
+          <li><a href="docs/security.html">Security</a></li>
+          <li><a href="docs/protocol.html">Protocol</a></li>
+          <li><a href="docs/contributing.html">Contributing</a></li>
+        </ul>
+
+        <div class="header-actions">
+          <button type="button" class="theme-toggle" data-theme-toggle>
+            <span class="state-to-light">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="4"/>
+                <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+              </svg>
+              <span class="visually-hidden">Switch to light theme</span>
+            </span>
+            <span class="state-to-dark">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
+              </svg>
+              <span class="visually-hidden">Switch to dark theme</span>
+            </span>
+          </button>
+
+          <a class="repo-link" href="https://github.com/adhwaithAS/hippo" target="_blank" rel="noopener noreferrer" aria-label="GitHub repository">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+              <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/>
+            </svg>
+            <span class="repo-link-label">GitHub</span>
+          </a>
+
+          <button type="button" class="menu-toggle" data-menu-toggle aria-expanded="false" aria-controls="mobile-menu" aria-label="Toggle navigation menu">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true">
+              <path d="M4 7h16M4 12h16M4 17h16"/>
+            </svg>
+          </button>
+        </div>
+      </nav>
+    </div>
+  </header>
+
+  <div id="mobile-menu" class="mobile-menu-drawer" hidden>
+    <nav aria-label="Mobile navigation">
+      <ul class="mobile-nav-list">
+        <li><a href="index.html" aria-current="page">Overview</a></li>
+        <li><a href="#walkthrough">Walkthrough</a></li>
+        <li><a href="#architecture">Architecture</a></li>
+        <li><a href="#install">Quick Start</a></li>
+        <li><a href="docs/cli.html">CLI Reference</a></li>
+        <li><a href="docs/security.html">Security Model</a></li>
+        <li><a href="docs/protocol.html">Wire Protocol</a></li>
+        <li><a href="docs/contributing.html">Contributing</a></li>
+      </ul>
+    </nav>
+  </div>
+
+  <main id="main">
+    <!-- 1. Hero (Split Asymmetric Grid) -->
+    <section class="hero" aria-labelledby="main-heading">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <div class="hero-kicker">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span>Open Source, MIT Licensed, Self-Hosted</span>
+          </div>
+
+          <h1 id="main-heading" tabindex="-1" class="hero-title">
+            Carry your workstation's AI coding agents in your pocket.
+          </h1>
+
+          <p class="hero-lead">
+            Hippo pairs your phone with your running workstation over an end-to-end encrypted WebSocket. Run prompts through Antigravity, Claude Code, or Codex, review diffs, approve edits, and watch rolling quota resets without sending source code to a cloud IDE.
+          </p>
+
+          <div class="hero-actions">
+            <a class="btn btn-primary" href="#install">Install daemon</a>
+            <a class="btn btn-secondary" href="docs/cli.html">Explore CLI docs</a>
+            <a class="btn btn-ghost" href="#walkthrough">See workflow</a>
+          </div>
+
+          <dl class="hero-facts">
+            <div class="fact-item">
+              <dt class="fact-label">Host Daemon</dt>
+              <dd class="fact-value">Rust (Linux, macOS, Win)</dd>
+            </div>
+            <div class="fact-item">
+              <dt class="fact-label">Encryption</dt>
+              <dd class="fact-value">X25519 + ChaCha20</dd>
+            </div>
+            <div class="fact-item">
+              <dt class="fact-label">Mobile App</dt>
+              <dd class="fact-value">Flutter (Android, iOS)</dd>
+            </div>
+            <div class="fact-item">
+              <dt class="fact-label">IDE Bridge</dt>
+              <dd class="fact-value">VS Code &amp; Antigravity</dd>
+            </div>
+          </dl>
+        </div>
+
+        <div class="terminal-card" data-tabs>
+          <div class="terminal-header">
+            <div class="terminal-dots" aria-hidden="true">
+              <span></span><span></span><span></span>
+            </div>
+            <div class="terminal-tabs" role="tablist" aria-label="Quick start operating system">
+              <button type="button" class="terminal-tab" role="tab" id="hero-tab-unix" data-panel="hero-panel-unix" aria-selected="true" tabindex="0">Linux / macOS</button>
+              <button type="button" class="terminal-tab" role="tab" id="hero-tab-win" data-panel="hero-panel-win" aria-selected="false" tabindex="-1">Windows</button>
+            </div>
+          </div>
+
+          <div id="hero-panel-unix" role="tabpanel" aria-labelledby="hero-tab-unix" tabindex="0">
+<pre><code><span class="t-comment"># 1. Install daemon, init keys, start service</span>
+$ curl -fsSL \
+  https://raw.githubusercontent.com/adhwaithAS/hippo/main/install.sh \
+  | bash
+
+<span class="t-comment"># 2. Allowlist a local repository</span>
+$ hippo workspace add ~/projects/api-server
+<span class="t-ok">Added workspace [3f8a91c2] api-server -&gt; /home/dev/projects/api-server</span>
+
+<span class="t-comment"># 3. Generate a 5-minute QR code &amp; URI</span>
+$ hippo pair
+<span class="t-out">Direct URLs: ["wss://gentle-hippo-1234.trycloudflare.com/ws"]</span>
+<span class="t-out">Pairing URI (valid 300s): hippo://pair?d=eyJ2ZXJzaW9uIjox...</span></code></pre>
+          </div>
+
+          <div id="hero-panel-win" role="tabpanel" aria-labelledby="hero-tab-win" hidden>
+<pre><code><span class="t-comment"># 1. Install hippo.exe &amp; HippoDaemon task</span>
+$ irm https://raw.githubusercontent.com/adhwaithAS/hippo/main/install.ps1 \
+  | iex
+
+<span class="t-comment"># 2. Allowlist a local repository</span>
+$ hippo workspace add C:\work\api-server
+<span class="t-ok">Added workspace [3f8a91c2] api-server -&gt; C:\work\api-server</span>
+
+<span class="t-comment"># 3. Check installed CLIs &amp; print QR</span>
+$ hippo doctor
+$ hippo pair</code></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. Interactive 4-Step Walkthrough & Video Slot -->
+    <section class="section section-surface" id="walkthrough" aria-labelledby="walkthrough-heading">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-num">01 / Workflow</span>
+          <h2 id="walkthrough-heading" class="section-title">From terminal QR pairing to biometric diff approval.</h2>
+          <p class="section-desc">
+            Inspect the four core tabs inside <code>hippo-app</code>, or configure a recorded demo video in <code>assets/config.js</code> to render a native HTML5 player below.
+          </p>
+        </div>
+
+        <div class="stage-shell" data-tabs data-reveal>
+          <div class="tab-bar" role="tablist" aria-label="Hippo mobile workflow stages">
+            <button type="button" class="tab-btn" role="tab" id="wf-tab-pair" data-panel="wf-panel-pair" aria-selected="true" tabindex="0">1. Pair &amp; Connect</button>
+            <button type="button" class="tab-btn" role="tab" id="wf-tab-prompt" data-panel="wf-panel-prompt" aria-selected="false" tabindex="-1">2. Prompt &amp; Stream</button>
+            <button type="button" class="tab-btn" role="tab" id="wf-tab-approve" data-panel="wf-panel-approve" aria-selected="false" tabindex="-1">3. Diff &amp; Approve</button>
+            <button type="button" class="tab-btn" role="tab" id="wf-tab-quotas" data-panel="wf-panel-quotas" aria-selected="false" tabindex="-1">4. Quota Odometer</button>
+          </div>
+
+          <!-- Panel 1: Pair -->
+          <div id="wf-panel-pair" role="tabpanel" aria-labelledby="wf-tab-pair" tabindex="0">
+            <div class="walkthrough-grid">
+              <div class="walkthrough-notes">
+                <h3>Zero-config QR onboarding</h3>
+                <p>Run <code>hippo pair</code> on your workstation. The daemon generates an 18-byte random pairing secret valid for 300 seconds and bundles your reachable endpoints into a signed <code>hippo://pair?d=...</code> URI.</p>
+                <ul class="walkthrough-bullets">
+                  <li>
+                    <span class="bullet-mark">A</span>
+                    <span>Detects Cloudflare quick tunnel URLs, Tailscale IPv4 addresses, and reachable LAN interfaces automatically.</span>
+                  </li>
+                  <li>
+                    <span class="bullet-mark">B</span>
+                    <span>Mobile verifies possession via an HMAC-SHA256 <code>pairing_proof_b64</code> over the domain-separated <code>HandshakeInit</code> transcript.</span>
+                  </li>
+                  <li>
+                    <span class="bullet-mark">C</span>
+                    <span>Derives separate directional <code>ChaCha20-Poly1305</code> session keys via ephemeral X25519 + HKDF-SHA256.</span>
+                  </li>
+                </ul>
+              </div>
+              <div class="device-frame">
+                <div class="device-topbar">
+                  <span>hippo-app / Pairing</span>
+                  <span class="pill-badge">Ed25519 Verified</span>
+                </div>
+                <pre><code><span class="t-comment">// Decoded PairingBundle v1 (from QR scan)</span>
+{
+  "version": 1,
+  "host_name": "workstation-linux",
+  "direct_urls": [
+    "wss://gentle-hippo-1234.trycloudflare.com/ws",
+    "ws://100.92.14.8:7749/ws"
+  ],
+  "relay_url": "wss://relay.yourdomain.net/ws",
+  "expires_at_unix": 1795886548
+}</code></pre>
+              </div>
+            </div>
+          </div>
+
+          <!-- Panel 2: Prompt -->
+          <div id="wf-panel-prompt" role="tabpanel" aria-labelledby="wf-tab-prompt" hidden>
+            <div class="walkthrough-grid">
+              <div class="walkthrough-notes">
+                <h3>Persistent sessions with SQLite replay</h3>
+                <p>Dispatch tasks to Antigravity (<code>agy</code>), Claude Code (<code>claude</code>), or OpenAI Codex (<code>codex</code>) against any allowlisted repository, optionally attaching live IDE diagnostics from <code>hippo-ext</code>.</p>
+                <ul class="walkthrough-bullets">
+                  <li>
+                    <span class="bullet-mark">A</span>
+                    <span>Warm persistent <code>agy</code> process pooling reuses <code>--input-format stream-json</code> sessions per workspace and conversation.</span>
+                  </li>
+                  <li>
+                    <span class="bullet-mark">B</span>
+                    <span>Events persist in <code>~/.hippo/hippo.db</code> with monotonic sequence numbers; switching from Wi-Fi to 5G replays from <code>last_seen_seq</code>.</span>
+                  </li>
+                  <li>
+                    <span class="bullet-mark">C</span>
+                    <span>Tap any file link in streamed markdown replies to jump straight into the Code viewer tab.</span>
+                  </li>
+                </ul>
+              </div>
+              <div class="device-frame">
+                <div class="device-topbar">
+                  <span>hippo-app / Prompt</span>
+                  <span class="pill-badge">IDE Context Attached</span>
+                </div>
+                <pre><code><span class="t-comment">// Streaming JobEventEnvelope seq=14..17</span>
+<span class="t-out">[ide] active_file: crates/hippo-daemon/src/workspace.rs</span>
+<span class="t-out">[tool] read_file crates/hippo-daemon/src/workspace.rs</span>
+<span class="t-prompt">&gt;</span> Found symlink edge case in resolve_jailed_path().
+<span class="t-ok">[status] waiting_approval (approval_id: 9b24...)</span></code></pre>
+              </div>
+            </div>
+          </div>
+
+          <!-- Panel 3: Approve -->
+          <div id="wf-panel-approve" role="tabpanel" aria-labelledby="wf-tab-approve" hidden>
+            <div class="walkthrough-grid">
+              <div class="walkthrough-notes">
+                <h3>Read-Only, Ask Before Write, and Auto-Safe</h3>
+                <p>Choose execution autonomy per prompt. In <strong>Ask Before Write</strong> mode, the agent runs a read-only planning pass first, then pauses before any mutation until you approve on mobile.</p>
+                <ul class="walkthrough-bullets">
+                  <li>
+                    <span class="bullet-mark">A</span>
+                    <span>Optional biometric gate requires Face ID, Touch ID, or Android fingerprint before sending <code>ApprovalDecision</code>.</span>
+                  </li>
+                  <li>
+                    <span class="bullet-mark">B</span>
+                    <span>Inline edits in the Code tab enforce <code>base_sha256</code> optimistic concurrency and block overwrites on unsaved IDE buffers.</span>
+                  </li>
+                  <li>
+                    <span class="bullet-mark">C</span>
+                    <span>Tapping Cancel terminates the entire OS process group (<code>kill -TERM -pgid</code> or <code>taskkill /F /T</code>).</span>
+                  </li>
+                </ul>
+              </div>
+              <div class="device-frame">
+                <div class="device-topbar">
+                  <span>hippo-app / Approvals</span>
+                  <span class="pill-badge">Biometric Guard</span>
+                </div>
+                <div class="diff-preview">
+                  <span class="diff-ctx">--- a/crates/hippo-daemon/src/workspace.rs</span>
+                  <span class="diff-ctx">+++ b/crates/hippo-daemon/src/workspace.rs</span>
+                  <span class="diff-del">- if !must_exist &amp;&amp; meta.file_type().is_symlink() {</span>
+                  <span class="diff-add">+ if !must_exist &amp;&amp; is_last &amp;&amp; meta.file_type().is_symlink() {</span>
+                  <span class="diff-ctx">    return Err(WorkspaceError::new(PathForbidden, ...));</span>
+                  <span class="diff-ctx">  }</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Panel 4: Quotas -->
+          <div id="wf-panel-quotas" role="tabpanel" aria-labelledby="wf-tab-quotas" hidden>
+            <div class="walkthrough-grid">
+              <div class="walkthrough-notes">
+                <h3>Confidence-labeled quota visibility</h3>
+                <p>Stop losing rolling 5-hour or weekly usage windows when away from your desk. Every quota card labels where the reading came from.</p>
+                <ul class="walkthrough-bullets">
+                  <li>
+                    <span class="bullet-mark">Exact</span>
+                    <span>Antigravity 5-hour and weekly buckets via <code>agy -p "/usage" --output-format json</code> plus Codex session JSONL rate limits.</span>
+                  </li>
+                  <li>
+                    <span class="bullet-mark">Local</span>
+                    <span>Claude Code token and request counts parsed incrementally from <code>~/.claude/projects/*.jsonl</code>.</span>
+                  </li>
+                  <li>
+                    <span class="bullet-mark">Alerts</span>
+                    <span>Schedule reset notifications or pin the persistent 5-hour quota odometer inside your phone's notification shade.</span>
+                  </li>
+                </ul>
+              </div>
+              <div class="device-frame">
+                <div class="device-topbar">
+                  <span>hippo-app / Quotas</span>
+                  <span class="pill-badge">5h Reset in 01h 18m</span>
+                </div>
+                <div class="quota-bars">
+                  <div class="quota-row">
+                    <div class="quota-row-top">
+                      <strong>Antigravity (Gemini 5h)</strong>
+                      <span class="num">72% left · Exact</span>
+                    </div>
+                    <div class="quota-track" role="progressbar" aria-label="Antigravity Gemini 5-hour quota remaining" aria-valuenow="72" aria-valuemin="0" aria-valuemax="100">
+                      <div class="quota-fill" style="width: 72%;"></div>
+                    </div>
+                  </div>
+                  <div class="quota-row">
+                    <div class="quota-row-top">
+                      <strong>OpenAI Codex (Window)</strong>
+                      <span class="num">88% left · Exact</span>
+                    </div>
+                    <div class="quota-track" role="progressbar" aria-label="OpenAI Codex quota remaining" aria-valuenow="88" aria-valuemin="0" aria-valuemax="100">
+                      <div class="quota-fill" style="width: 88%;"></div>
+                    </div>
+                  </div>
+                  <div class="quota-row">
+                    <div class="quota-row-top">
+                      <strong>Claude Code (1h budget)</strong>
+                      <span class="num">14 / 50 reqs · Configured</span>
+                    </div>
+                    <div class="quota-track" role="progressbar" aria-label="Claude Code request budget used" aria-valuenow="28" aria-valuemin="0" aria-valuemax="100">
+                      <div class="quota-fill" style="width: 28%;"></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Optional Video Mount -->
+          <div id="video-demo-slot" class="video-stage">
+            <div>
+              <strong>Want to embed a recorded walkthrough video here?</strong>
+              <p>Add <code>demo.mp4</code> (and optional WebVTT captions) to <code>docs-site/assets/</code> and set <code>videoSrc: "assets/demo.mp4"</code> in <code>docs-site/assets/config.js</code>.</p>
+            </div>
+            <a class="btn btn-secondary" href="docs/contributing.html#video-setup">Video setup guide</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. Architecture & Connectivity Explorer -->
+    <section class="section" id="architecture" aria-labelledby="arch-heading">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-num">02 / Architecture</span>
+          <h2 id="arch-heading" class="section-title">One daemon at your desk, three ways to reach it off-LAN.</h2>
+          <p class="section-desc">
+            Switch between transport modes below to see how encrypted traffic reaches your workstation across cellular, coffee-shop Wi-Fi, or corporate NATs.
+          </p>
+        </div>
+
+        <div class="topology-grid" data-reveal>
+          <div class="arch-diagram" role="region" aria-label="System topology diagram">
+            <div class="arch-tier">
+              <div class="arch-node is-primary">
+                <div class="arch-node-head">
+                  <span class="arch-node-title">hippo-app (Flutter)</span>
+                  <span class="pill-badge">Android &amp; iOS</span>
+                </div>
+                <span class="arch-node-meta">Ed25519 keychain, X25519 handshake, 4 tabs (Quotas, Prompt, Code, Approvals)</span>
+              </div>
+            </div>
+
+            <div class="arch-bridge">
+              <span class="arch-bridge-label">E2EE WebSocket Frame (ChaCha20-Poly1305 + monotonic seq)</span>
+              <span class="arch-bridge-sub">Built-in Cloudflare Tunnel (default) | Tailscale / LAN Direct | Outbound Self-Hosted hippo-relay</span>
+            </div>
+
+            <div class="arch-tier">
+              <div class="arch-node is-primary">
+                <div class="arch-node-head">
+                  <span class="arch-node-title">hippo-daemon (Rust)</span>
+                  <span class="pill-badge">ws://0.0.0.0:7749</span>
+                </div>
+                <span class="arch-node-meta">SQLite WAL event log (~/.hippo/hippo.db), quota engine, workspace allowlist, OS user service</span>
+              </div>
+            </div>
+
+            <div class="arch-tier-3">
+              <div class="arch-node">
+                <span class="arch-node-title">Git Repositories</span>
+                <span class="arch-node-meta">Canonical path jail, git diff, base_sha256 write lock</span>
+              </div>
+              <div class="arch-node">
+                <span class="arch-node-title">AI CLI Runners</span>
+                <span class="arch-node-meta">agy, claude, codex subprocess &amp; pool manager</span>
+              </div>
+              <div class="arch-node">
+                <span class="arch-node-title">hippo-ext (IDE)</span>
+                <span class="arch-node-meta">Localhost bridge ws://127.0.0.1:7750/ide</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="transport-panel" data-tabs>
+            <h3>Off-LAN transport modes</h3>
+            <div class="tab-bar" role="tablist" aria-label="Connectivity options">
+              <button type="button" class="tab-btn" role="tab" id="net-tab-cf" data-panel="net-panel-cf" aria-selected="true" tabindex="0">Cloudflare</button>
+              <button type="button" class="tab-btn" role="tab" id="net-tab-ts" data-panel="net-panel-ts" aria-selected="false" tabindex="-1">Tailscale / LAN</button>
+              <button type="button" class="tab-btn" role="tab" id="net-tab-relay" data-panel="net-panel-relay" aria-selected="false" tabindex="-1">Relay</button>
+            </div>
+
+            <div id="net-panel-cf" role="tabpanel" aria-labelledby="net-tab-cf" tabindex="0">
+              <p>Enabled by default when <code>cloudflared</code> is installed. The daemon opens an ephemeral <code>trycloudflare.com</code> TLS tunnel pointing to port <code>7749</code> and embeds the <code>wss://</code> endpoint into <code>hippo pair</code> automatically.</p>
+<pre><code><span class="t-comment"># Disable quick tunnel if you prefer LAN or Tailscale only</span>
+$ hippo init --tunnel false</code></pre>
+            </div>
+
+            <div id="net-panel-ts" role="tabpanel" aria-labelledby="net-tab-ts" hidden>
+              <p>When running <code>hippo pair</code>, the daemon detects <code>tailscale ip -4</code> and local IPv4 addresses automatically. Pass a custom TLS reverse proxy (Caddy, Nginx, or Tailscale Serve) with <code>--direct-url</code>:</p>
+<pre><code>$ hippo pair --direct-url wss://desk.your-tailnet.ts.net/ws</code></pre>
+            </div>
+
+            <div id="net-panel-relay" role="tabpanel" aria-labelledby="net-tab-relay" hidden>
+              <p>Deploy stateless <code>hippo-relay</code> on any small VPS behind TLS. Both laptop and phone initiate outbound connections; the relay routes ciphertext envelopes by <code>host_id</code> and <code>client_id</code> with zero payload storage on disk.</p>
+<pre><code>$ cd crates/hippo-relay &amp;&amp; docker compose up -d
+$ hippo init --relay-url wss://relay.yourdomain.net/ws
+$ hippo pair --relay-url wss://relay.yourdomain.net/ws</code></pre>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. Capabilities & Intentional Boundaries -->
+    <section class="section section-surface" id="overview" aria-labelledby="overview-heading">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-num">03 / Capabilities</span>
+          <h2 id="overview-heading" class="section-title">Designed for mobile ergonomics, bounded by design.</h2>
+          <p class="section-desc">
+            Every feature in Hippo focuses on remote dispatch, review, and quota management rather than cramming desktop IDE chrome onto a phone screen.
+          </p>
+        </div>
+
+        <div class="overview-split">
+          <div class="capability-list" data-reveal>
+            <article class="capability-row">
+              <div class="capability-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/></svg>
+              </div>
+              <div class="capability-body">
+                <h3>Application-layer E2EE &amp; path jail</h3>
+                <p>Ed25519 device identities, X25519 ephemeral key exchange, ChaCha20-Poly1305 frames with monotonic sequence replay checks, and canonicalized repository path verification.</p>
+              </div>
+            </article>
+
+            <article class="capability-row">
+              <div class="capability-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17l6-6-6-6M12 19h8"/></svg>
+              </div>
+              <div class="capability-body">
+                <h3>Warm CLI adapters &amp; SQLite continuity</h3>
+                <p>Streams NDJSON and JSONL from Antigravity <code>agy</code>, Claude Code <code>claude</code>, and Codex <code>codex</code>. Threads persist in SQLite so you can switch, rename, resume, or replay mid-run.</p>
+              </div>
+            </article>
+
+            <article class="capability-row">
+              <div class="capability-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></svg>
+              </div>
+              <div class="capability-body">
+                <h3>Quota tracking &amp; reset notifications</h3>
+                <p>Reads live 5-hour and weekly Antigravity buckets, parses local Codex and Claude JSONL session logs, detects 429 rate limits, and triggers mobile reset alerts or live notification odometers.</p>
+              </div>
+            </article>
+
+            <article class="capability-row">
+              <div class="capability-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6M16 13H8M16 17H8"/></svg>
+              </div>
+              <div class="capability-body">
+                <h3>Code browser, git diff &amp; dirty-buffer protection</h3>
+                <p>Browse files (512 KB read cap), inspect unstaged diffs, and perform quick inline edits guarded by <code>base_sha256</code> optimistic concurrency and live IDE unsaved-buffer detection.</p>
+              </div>
+            </article>
+
+            <article class="capability-row">
+              <div class="capability-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+              </div>
+              <div class="capability-body">
+                <h3>Optional thin IDE bridge (hippo-ext)</h3>
+                <p>Compatible with VS Code, Antigravity, Cursor, and Windsurf. Streams active file, dirty flags, diagnostics, and active IDE models over authenticated <code>ws://127.0.0.1:7750/ide</code>.</p>
+              </div>
+            </article>
+
+            <article class="capability-row">
+              <div class="capability-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M12 18h.01"/></svg>
+              </div>
+              <div class="capability-body">
+                <h3>Focused Flutter client on an 8px scale</h3>
+                <p>Four tabs (Quotas, Prompt, Code, Approvals), White / Dark / Auto themes, four accent presets (Slate Teal, Monochrome, Cobalt, Amber), and offline-aware Direct/Relay switching.</p>
+              </div>
+            </article>
+          </div>
+
+          <aside class="scope-card" aria-label="Project boundaries and supported stack">
+            <div class="mascot-frame">
+              <img class="mascot-img" src="assets/hippo-mascot.jpg" alt="Hippo armored mascot illustration" width="64" height="64" />
+              <div>
+                <h3>Calm &amp; armored</h3>
+                <p>Personal-first single-workstation companion.</p>
+              </div>
+            </div>
+
+            <div>
+              <h4>Supported CLI adapters</h4>
+              <ul class="scope-list">
+                <li><strong>Antigravity CLI <code>agy</code></strong><span>Warm pooled stream-json + live <code>/usage</code> buckets</span></li>
+                <li><strong>Claude Code <code>claude</code></strong><span>Streaming NDJSON + <code>--resume</code> + local log usage</span></li>
+                <li><strong>OpenAI Codex <code>codex</code></strong><span>Sandboxed JSON execution + session rate limits</span></li>
+              </ul>
+            </div>
+
+            <div>
+              <h4>Intentional non-goals</h4>
+              <ul class="scope-list">
+                <li><strong>No multi-tenant SaaS</strong><span>Your workstation stays awake and executes locally.</span></li>
+                <li><strong>No mobile desktop-IDE clone</strong><span>No LSP autocomplete tabs or interactive phone debuggers.</span></li>
+                <li><strong>No fragile UI scraping</strong><span>Prompts run through CLI flags or documented IPC, never GUI automation.</span></li>
+              </ul>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. Installation Steps -->
+    <section class="section" id="install" aria-labelledby="install-heading">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-num">04 / Quick Start</span>
+          <h2 id="install-heading" class="section-title">Install the daemon, allowlist a repo, and scan the QR.</h2>
+          <p class="section-desc">
+            Prerequisites: <code>git</code> on your <code>PATH</code> and at least one signed-in CLI tool (<code>agy</code>, <code>claude</code>, or <code>codex</code>).
+          </p>
+        </div>
+
+        <ol class="steps-list" data-reveal>
+          <li class="step-row">
+            <span class="step-index">01</span>
+            <div class="step-body" data-tabs>
+              <h3>Install the host daemon (<code>hippo</code>)</h3>
+              <p>The installer scripts download the release binary (verifying SHA-256 checksums), initialize host Ed25519 keys, and register the OS background service automatically.</p>
+
+              <div class="tab-bar" role="tablist" aria-label="Daemon installation methods">
+                <button type="button" class="tab-btn" role="tab" id="inst-tab-unix" data-panel="inst-panel-unix" aria-selected="true" tabindex="0">Linux &amp; macOS</button>
+                <button type="button" class="tab-btn" role="tab" id="inst-tab-win" data-panel="inst-panel-win" aria-selected="false" tabindex="-1">Windows</button>
+                <button type="button" class="tab-btn" role="tab" id="inst-tab-deb" data-panel="inst-panel-deb" aria-selected="false" tabindex="-1">Debian / Ubuntu</button>
+                <button type="button" class="tab-btn" role="tab" id="inst-tab-src" data-panel="inst-panel-src" aria-selected="false" tabindex="-1">Build from source</button>
+              </div>
+
+              <div id="inst-panel-unix" role="tabpanel" aria-labelledby="inst-tab-unix" tabindex="0">
+<pre><code>curl -fsSL https://raw.githubusercontent.com/adhwaithAS/hippo/main/install.sh | bash</code></pre>
+              </div>
+              <div id="inst-panel-win" role="tabpanel" aria-labelledby="inst-tab-win" hidden>
+<pre><code>irm https://raw.githubusercontent.com/adhwaithAS/hippo/main/install.ps1 | iex</code></pre>
+              </div>
+              <div id="inst-panel-deb" role="tabpanel" aria-labelledby="inst-tab-deb" hidden>
+<pre><code>./scripts/build-deb.sh
+sudo dpkg -i dist/hippo_0.1.0_amd64.deb</code></pre>
+              </div>
+              <div id="inst-panel-src" role="tabpanel" aria-labelledby="inst-tab-src" hidden>
+<pre><code>cargo build --release --locked -p hippo-daemon
+./target/release/hippo init
+./target/release/hippo service install</code></pre>
+              </div>
+            </div>
+          </li>
+
+          <li class="step-row">
+            <span class="step-index">02</span>
+            <div class="step-body">
+              <h3>Allowlist a repository and pair your phone</h3>
+              <p>Register the local git repositories you want reachable from mobile, run <code>hippo doctor</code> to verify CLI paths, and print a QR code.</p>
+<pre><code>hippo workspace add /path/to/your/repo
+hippo doctor
+hippo pair</code></pre>
+            </div>
+          </li>
+
+          <li class="step-row">
+            <span class="step-index">03</span>
+            <div class="step-body">
+              <h3>Install the IDE extension (optional)</h3>
+              <p>Install <code>hippo-ext</code> in VS Code, Antigravity, Cursor, or Windsurf to stream active files, dirty-buffer flags, and diagnostics. Look for <code>Hippo: Connected</code> in the bottom-left status bar.</p>
+<pre><code>cd extension
+npm ci &amp;&amp; npm run package
+code --install-extension hippo-ext-0.1.0.vsix
+# or in Antigravity:
+antigravity --install-extension hippo-ext-0.1.0.vsix</code></pre>
+            </div>
+          </li>
+
+          <li class="step-row">
+            <span class="step-index">04</span>
+            <div class="step-body">
+              <h3>Launch the Flutter mobile app</h3>
+              <p>Requires Flutter with Dart SDK <code>^3.9.2</code>. Build to your phone and tap <strong>Scan Desktop QR</strong> or paste the <code>hippo://pair?d=...</code> URI.</p>
+<pre><code>cd mobile
+flutter pub get
+flutter run</code></pre>
+            </div>
+          </li>
+        </ol>
+      </div>
+    </section>
+
+    <!-- 6. Security Highlights -->
+    <section class="section section-surface" id="security" aria-labelledby="sec-heading">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-num">05 / Security</span>
+          <h2 id="sec-heading" class="section-title">Application-layer guarantees on untrusted networks.</h2>
+          <p class="section-desc">
+            Every connection assumes coffee-shop Wi-Fi, carrier networks, or relay nodes could be inspected. Authentication and path enforcement live in <code>hippo-proto</code> and <code>hippo-daemon</code>.
+          </p>
+        </div>
+
+        <div class="spec-grid" data-reveal>
+          <article class="spec-card">
+            <span class="spec-card-tag">01 / Identity</span>
+            <h3>Ed25519 + X25519</h3>
+            <p>Persistent device keypairs sign fresh ephemeral X25519 session keys over a domain-separated <code>hippo-handshake-v1</code> transcript with a 120s timestamp skew limit.</p>
+          </article>
+          <article class="spec-card">
+            <span class="spec-card-tag">02 / Frames</span>
+            <h3>ChaCha20-Poly1305</h3>
+            <p>Separate directional 256-bit HKDF-SHA256 keys, 56-byte AAD, and strictly increasing <code>u64</code> nonces reject replayed or out-of-order packets immediately.</p>
+          </article>
+          <article class="spec-card">
+            <span class="spec-card-tag">03 / Filesystem</span>
+            <h3>Canonical Path Jail</h3>
+            <p>Walks path components incrementally via <code>symlink_metadata</code>, blocking <code>..</code> traversal, null bytes, dangling symlinks, and external targets before disk access.</p>
+          </article>
+          <article class="spec-card">
+            <span class="spec-card-tag">04 / Control</span>
+            <h3>Instant Revocation</h3>
+            <p>Run <code>hippo devices revoke &lt;uuid&gt;</code> on your workstation to drop active sessions and reject future handshakes locally with zero cloud dependency.</p>
+          </article>
+        </div>
+
+        <a class="btn btn-secondary" href="docs/security.html">Read full security specification</a>
+      </div>
+    </section>
+
+    <!-- 7. Documentation Index -->
+    <section class="section" id="docs" aria-labelledby="docs-heading">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-num">06 / Reference</span>
+          <h2 id="docs-heading" class="section-title">Technical documentation.</h2>
+        </div>
+
+        <div class="docs-grid" data-reveal>
+          <a class="doc-tile" href="docs/cli.html">
+            <div class="doc-tile-text">
+              <span class="doc-tile-title">CLI Reference</span>
+              <span class="doc-tile-desc">Every subcommand, flag, service manager, and ~/.hippo state file.</span>
+            </div>
+            <svg class="doc-tile-arrow" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 5l7 7-7 7"/></svg>
+          </a>
+
+          <a class="doc-tile" href="docs/security.html">
+            <div class="doc-tile-text">
+              <span class="doc-tile-title">Security Model</span>
+              <span class="doc-tile-desc">Cryptographic transcript layout, pairing proofs, path jail, and CSWSH guard.</span>
+            </div>
+            <svg class="doc-tile-arrow" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 5l7 7-7 7"/></svg>
+          </a>
+
+          <a class="doc-tile" href="docs/protocol.html">
+            <div class="doc-tile-text">
+              <span class="doc-tile-title">Wire Protocol</span>
+              <span class="doc-tile-desc">Relay envelopes, ClientMessage/HostMessage RPCs, JobEvents, and IDE bridge.</span>
+            </div>
+            <svg class="doc-tile-arrow" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 5l7 7-7 7"/></svg>
+          </a>
+
+          <a class="doc-tile" href="docs/contributing.html">
+            <div class="doc-tile-text">
+              <span class="doc-tile-title">Contributing &amp; Media</span>
+              <span class="doc-tile-desc">Test suites across Rust/TS/Flutter, adding CLI adapters, and embedding demo videos.</span>
+            </div>
+            <svg class="doc-tile-arrow" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 5l7 7-7 7"/></svg>
+          </a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div class="footer-brand">
+          <a class="brand-link" href="index.html">
+            <img class="brand-avatar" src="assets/hippo-mascot.jpg" alt="Hippo emblem" width="32" height="32" />
+            <span>hippo</span>
+            <span class="brand-version">v0.1.0</span>
+          </a>
+          <p>Self-hosted mobile companion for local AI coding agents. MIT Licensed.</p>
+        </div>
+
+        <div class="footer-col">
+          <h2>Documentation</h2>
+          <ul>
+            <li><a href="docs/cli.html">CLI Reference</a></li>
+            <li><a href="docs/security.html">Security Model</a></li>
+            <li><a href="docs/protocol.html">Wire Protocol</a></li>
+            <li><a href="docs/contributing.html">Contributing</a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h2>Project</h2>
+          <ul>
+            <li><a href="https://github.com/adhwaithAS/hippo" target="_blank" rel="noopener noreferrer">GitHub Repository</a></li>
+            <li><a href="https://github.com/adhwaithAS/hippo/releases" target="_blank" rel="noopener noreferrer">Releases &amp; Binaries</a></li>
+            <li><a href="https://github.com/adhwaithAS/hippo/issues" target="_blank" rel="noopener noreferrer">Issue Tracker</a></li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="footer-bottom">
+        <p class="footer-meta">MIT License. Built on an 8px grid matching hippo-app.</p>
+        <div class="theme-segmented" role="group" aria-label="Color theme preference">
+          <button type="button" class="theme-seg-btn" data-theme-choice="system" aria-pressed="true" data-system-scheme-label>Auto</button>
+          <button type="button" class="theme-seg-btn" data-theme-choice="light" aria-pressed="false">Light</button>
+          <button type="button" class="theme-seg-btn" data-theme-choice="dark" aria-pressed="false">Dark</button>
+        </div>
+      </div>
+    </div>
+  </footer>
+
+  <script src="assets/config.js"></script>
+  <script src="assets/main.js"></script>
+</body>
+</html>

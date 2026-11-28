@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
+  <script>
+    try {
+      var s = localStorage.getItem('color-scheme');
+      if (s === 'light' || s === 'dark') {
+        document.querySelector('meta[name="color-scheme"]').setAttribute('content', s);
+      }
+    } catch (e) {}
+  </script>
+  <title>Contributing &amp; Media | Hippo</title>
+  <meta name="description" content="Contribute to Hippo: test commands across Rust, TypeScript, and Flutter, adding CLI adapters, building release packages, and embedding demo video." />
+  <link rel="canonical" href="https://adhwaithas.github.io/hippo/docs/contributing.html" />
+  <link rel="icon" type="image/svg+xml" href="../assets/favicon.svg" />
+  <link rel="preload" href="../assets/fonts/instrument-sans-400_700-normal.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="preload" href="../assets/fonts/jetbrains-mono-400_600-normal.woff2" as="font" type="font/woff2" crossorigin />
+  <meta property="og:type" content="article" />
+  <meta property="og:title" content="Contributing &amp; Media | Hippo" />
+  <meta property="og:description" content="Run cross-platform test suites, add new AdapterKind runners, build release artifacts, and embed walkthrough video." />
+  <meta property="og:image" content="https://adhwaithas.github.io/hippo/assets/og.png" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Contributing &amp; Media | Hippo" />
+  <meta name="twitter:description" content="Development setup, testing, and release packaging for Hippo." />
+  <meta name="twitter:image" content="https://adhwaithas.github.io/hippo/assets/og.png" />
+  <link rel="stylesheet" href="../assets/style.css" />
+</head>
+<body>
+  <a class="skip-link" href="#main-heading">Skip to content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand-link" href="../index.html">
+        <img class="brand-avatar" src="../assets/hippo-mascot.jpg" alt="Hippo armored mascot emblem" width="32" height="32" />
+        <span>hippo</span>
+        <span class="brand-version">v0.1.0</span>
+      </a>
+
+      <nav class="site-nav" aria-label="Primary">
+        <ul class="nav-list">
+          <li><a href="../index.html">Overview</a></li>
+          <li><a href="../index.html#walkthrough">Walkthrough</a></li>
+          <li><a href="../index.html#install">Install</a></li>
+          <li><a href="cli.html">CLI</a></li>
+          <li><a href="security.html">Security</a></li>
+          <li><a href="protocol.html">Protocol</a></li>
+          <li><a href="contributing.html" aria-current="page">Contributing</a></li>
+        </ul>
+
+        <div class="header-actions">
+          <button type="button" class="theme-toggle" data-theme-toggle>
+            <span class="state-to-light">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="4"/>
+                <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+              </svg>
+              <span class="visually-hidden">Switch to light theme</span>
+            </span>
+            <span class="state-to-dark">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
+              </svg>
+              <span class="visually-hidden">Switch to dark theme</span>
+            </span>
+          </button>
+
+          <a class="repo-link" href="https://github.com/adhwaithAS/hippo" target="_blank" rel="noopener noreferrer" aria-label="GitHub repository">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+              <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/>
+            </svg>
+            <span class="repo-link-label">GitHub</span>
+          </a>
+
+          <button type="button" class="menu-toggle" data-menu-toggle aria-expanded="false" aria-controls="mobile-menu" aria-label="Toggle navigation menu">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true">
+              <path d="M4 7h16M4 12h16M4 17h16"/>
+            </svg>
+          </button>
+        </div>
+      </nav>
+    </div>
+  </header>
+
+  <div id="mobile-menu" class="mobile-menu-drawer" hidden>
+    <nav aria-label="Mobile navigation">
+      <ul class="mobile-nav-list">
+        <li><a href="../index.html">Overview</a></li>
+        <li><a href="cli.html">CLI Reference</a></li>
+        <li><a href="security.html">Security Model</a></li>
+        <li><a href="protocol.html">Wire Protocol</a></li>
+        <li><a href="contributing.html" aria-current="page">Contributing</a></li>
+      </ul>
+    </nav>
+  </div>
+
+  <main id="main">
+    <div class="container doc-shell">
+      <aside class="doc-sidebar" aria-label="Documentation navigation">
+        <div class="sidebar-group desktop-toc">
+          <span class="sidebar-heading">Guides</span>
+          <ul class="sidebar-links">
+            <li><a href="cli.html">CLI Reference</a></li>
+            <li><a href="security.html">Security Model</a></li>
+            <li><a href="protocol.html">Wire Protocol</a></li>
+            <li><a href="contributing.html" aria-current="page">Contributing</a></li>
+          </ul>
+        </div>
+
+        <div class="sidebar-group desktop-toc">
+          <span class="sidebar-heading">On this page</span>
+          <ul class="sidebar-links">
+            <li><a href="#repo-layout" data-toc-link>Repository Layout</a></li>
+            <li><a href="#tests" data-toc-link>Running Test Suites</a></li>
+            <li><a href="#adapters" data-toc-link>Adding CLI Adapters</a></li>
+            <li><a href="#packaging" data-toc-link>Building Artifacts</a></li>
+            <li><a href="#video-setup" data-toc-link>Adding Demo Video</a></li>
+          </ul>
+        </div>
+
+        <details class="mobile-toc">
+          <summary>On this page</summary>
+          <ul>
+            <li><a href="#repo-layout">Repository Layout</a></li>
+            <li><a href="#tests">Running Test Suites</a></li>
+            <li><a href="#adapters">Adding CLI Adapters</a></li>
+            <li><a href="#packaging">Building Artifacts</a></li>
+            <li><a href="#video-setup">Adding Demo Video</a></li>
+          </ul>
+        </details>
+      </aside>
+
+      <article class="doc-article">
+        <header class="doc-header">
+          <span class="section-num">Development / Monorepo</span>
+          <h1 id="main-heading" tabindex="-1">Contributing &amp; Media</h1>
+          <p>Contributions across CLI adapters, mobile UX, Windows/macOS packaging, and protocol tests are welcome. Open an issue before starting large architectural changes so we can align on design.</p>
+        </header>
+
+        <h2 id="repo-layout">Repository Layout</h2>
+
+        <div tabindex="0" role="region" aria-labelledby="repo-cap" class="table-wrap table-stack">
+          <table>
+            <caption id="repo-cap">Monorepo workspace directory structure</caption>
+            <thead>
+              <tr>
+                <th scope="col">Path</th>
+                <th scope="col">Stack</th>
+                <th scope="col">Responsibility</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row"><code>crates/hippo-proto</code></th>
+                <td data-label="Stack">Rust</td>
+                <td data-label="Responsibility">Versioned RPC types, relay envelopes, pairing URI codec, and Ed25519/X25519/ChaCha20 crypto.</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>crates/hippo-daemon</code></th>
+                <td data-label="Stack">Rust</td>
+                <td data-label="Responsibility">Host daemon, CLI, path jail, git diff wrapper, runner adapters, quota manager, SQLite store, tunnel loop, IDE bridge.</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>crates/hippo-relay</code></th>
+                <td data-label="Stack">Rust</td>
+                <td data-label="Responsibility">Stateless Docker-ready WebSocket forwarder listening on <code>0.0.0.0:8443</code> with rate limiting and <code>/healthz</code>.</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>extension/</code></th>
+                <td data-label="Stack">TypeScript</td>
+                <td data-label="Responsibility">VS Code / Antigravity / Cursor / Windsurf bridge streaming active editor state to <code>127.0.0.1:7750</code>.</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>mobile/</code></th>
+                <td data-label="Stack">Flutter</td>
+                <td data-label="Responsibility">Android and iOS client built on an 8px spacing scale (<code>HippoSpacing</code>) with four tabs and theming.</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>docs-site/</code></th>
+                <td data-label="Stack">HTML / CSS / JS</td>
+                <td data-label="Responsibility">Zero-build static documentation site deployed via GitHub Actions Pages.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="tests">Running Test Suites</h2>
+        <p>GitHub Actions CI validates all three stacks across Linux, macOS, and Windows on every push and pull request:</p>
+<pre><code># 1. Rust workspace (hippo-proto, hippo-daemon, hippo-relay)
+cargo test --workspace
+
+# 2. VS Code / Antigravity extension
+cd extension &amp;&amp; npm ci &amp;&amp; npm run build &amp;&amp; npm test
+
+# 3. Flutter mobile application
+cd mobile &amp;&amp; flutter pub get &amp;&amp; flutter analyze &amp;&amp; flutter test</code></pre>
+
+        <h2 id="adapters">Adding a CLI Adapter</h2>
+        <p>To support a new AI coding CLI:</p>
+        <ol>
+          <li>Extend <code>AdapterKind</code> in <code>crates/hippo-daemon/src/runner.rs</code> with parsing, display label, and streaming JSON argument generation per <code>ExecutionPhase</code>.</li>
+          <li>Parse its streaming output lines into normalized <code>JobEvent</code> variants (<code>OutputChunk</code>, <code>ToolUse</code>, <code>ApprovalRequired</code>, <code>Completed</code>, <code>Error</code>).</li>
+          <li>Integrate usage or rate-limit detection into <code>QuotaManager</code> in <code>crates/hippo-daemon/src/quota.rs</code>, assigning an accurate <code>QuotaConfidence</code> level.</li>
+          <li>Add unit tests with deterministic JSONL fixtures before opening your PR.</li>
+        </ol>
+
+        <h2 id="packaging">Building Release Artifacts Locally</h2>
+        <div tabindex="0" role="region" aria-labelledby="pkg-cap" class="table-wrap table-stack">
+          <table>
+            <caption id="pkg-cap">Release build commands</caption>
+            <thead>
+              <tr>
+                <th scope="col">Artifact</th>
+                <th scope="col">Command</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">Host daemon binary</th>
+                <td data-label="Command"><code>cargo build --release -p hippo-daemon</code></td>
+              </tr>
+              <tr>
+                <th scope="row">Debian <code>.deb</code> package</th>
+                <td data-label="Command"><code>./scripts/build-deb.sh</code> (writes <code>dist/hippo_0.1.0_&lt;arch&gt;.deb</code>)</td>
+              </tr>
+              <tr>
+                <th scope="row">IDE extension <code>.vsix</code></th>
+                <td data-label="Command"><code>cd extension &amp;&amp; npm run package</code></td>
+              </tr>
+              <tr>
+                <th scope="row">Stateless relay container</th>
+                <td data-label="Command"><code>cd crates/hippo-relay &amp;&amp; docker compose build</code></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="video-setup">Embedding a Walkthrough Video</h2>
+        <p>The documentation site mounts a lazy-loaded, responsive HTML5 video player in the Walkthrough section automatically when configured in <code>docs-site/assets/config.js</code>:</p>
+<pre><code>window.HIPPO_DOCS_CONFIG = {
+  videoSrc: "assets/demo.mp4",
+  webmSrc: "assets/demo.webm",       // optional WebM source
+  posterSrc: "assets/demo-poster.jpg", // optional poster frame
+  captionsSrc: "assets/demo-en.vtt", // recommended WebVTT captions
+  videoTitle: "Hippo end-to-end mobile workflow walkthrough"
+};</code></pre>
+        <p>When both <code>videoSrc</code> and <code>webmSrc</code> remain <code>null</code>, no media network requests are made and visitors get the interactive 4-step walkthrough preview instead.</p>
+
+        <nav class="doc-pager" aria-label="Documentation pagination">
+          <a class="pager-link" href="protocol.html">
+            <span class="pager-dir">Previous</span>
+            <span class="pager-title">Wire Protocol</span>
+          </a>
+          <a class="pager-link is-next" href="../index.html">
+            <span class="pager-dir">Home</span>
+            <span class="pager-title">Overview &amp; Quick Start</span>
+          </a>
+        </nav>
+      </article>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div class="footer-brand">
+          <a class="brand-link" href="../index.html">
+            <img class="brand-avatar" src="../assets/hippo-mascot.jpg" alt="Hippo emblem" width="32" height="32" />
+            <span>hippo</span>
+            <span class="brand-version">v0.1.0</span>
+          </a>
+          <p>Self-hosted mobile companion for local AI coding agents. MIT Licensed.</p>
+        </div>
+
+        <div class="footer-col">
+          <h2>Documentation</h2>
+          <ul>
+            <li><a href="cli.html">CLI Reference</a></li>
+            <li><a href="security.html">Security Model</a></li>
+            <li><a href="protocol.html">Wire Protocol</a></li>
+            <li><a href="contributing.html">Contributing</a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h2>Project</h2>
+          <ul>
+            <li><a href="https://github.com/adhwaithAS/hippo" target="_blank" rel="noopener noreferrer">GitHub Repository</a></li>
+            <li><a href="https://github.com/adhwaithAS/hippo/releases" target="_blank" rel="noopener noreferrer">Releases &amp; Binaries</a></li>
+            <li><a href="https://github.com/adhwaithAS/hippo/issues" target="_blank" rel="noopener noreferrer">Issue Tracker</a></li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="footer-bottom">
+        <p class="footer-meta">MIT License. Built on an 8px grid matching hippo-app.</p>
+        <div class="theme-segmented" role="group" aria-label="Color theme preference">
+          <button type="button" class="theme-seg-btn" data-theme-choice="system" aria-pressed="true" data-system-scheme-label>Auto</button>
+          <button type="button" class="theme-seg-btn" data-theme-choice="light" aria-pressed="false">Light</button>
+          <button type="button" class="theme-seg-btn" data-theme-choice="dark" aria-pressed="false">Dark</button>
+        </div>
+      </div>
+    </div>
+  </footer>
+
+  <script src="../assets/main.js"></script>
+</body>
+</html>
