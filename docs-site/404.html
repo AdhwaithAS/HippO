@@ -1,93 +1,141 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="color-scheme" content="light dark" />
-  <script>
-    try {
-      var s = localStorage.getItem('color-scheme');
-      if (s === 'light' || s === 'dark') {
-        document.querySelector('meta[name="color-scheme"]').setAttribute('content', s);
-      }
-    } catch (e) {}
-  </script>
-  <title>Page Not Found (404) | Hippo</title>
-  <meta name="description" content="The requested Hippo documentation page could not be found. Return to the main documentation hub." />
-  <link rel="icon" type="image/svg+xml" href="assets/favicon.svg" />
-  <meta property="og:type" content="website" />
-  <meta property="og:title" content="Page Not Found (404) | Hippo" />
-  <meta property="og:description" content="Return to the Hippo documentation hub or explore the CLI, Security, and Protocol guides." />
-  <meta property="og:image" content="https://adhwaithas.github.io/hippo/assets/og.png" />
-  <meta name="twitter:card" content="summary_large_image" />
-  <link rel="stylesheet" href="assets/style.css" />
-</head>
-<body>
-  <a class="skip-link" href="#main-heading">Skip to content</a>
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <script>
+      try {
+        const s = localStorage.getItem("color-scheme");
+        if (s === "light" || s === "dark") {
+          document
+            .querySelector('meta[name="color-scheme"]')
+            .setAttribute("content", s);
+        }
+      } catch {}
+    </script>
+    <title>Page Not Found (404) | Hippo</title>
+    <meta
+      name="description"
+      content="The requested Hippo documentation page could not be found. Return to the main documentation hub."
+    >
+    <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+    <meta property="og:type" content="website">
+    <meta property="og:title" content="Page Not Found (404) | Hippo">
+    <meta
+      property="og:description"
+      content="Return to the Hippo documentation hub or explore the CLI, Security, and Protocol guides."
+    >
+    <meta
+      property="og:image"
+      content="https://adhwaithas.github.io/hippo/assets/og.png"
+    >
+    <meta name="twitter:card" content="summary_large_image">
+    <link rel="stylesheet" href="assets/style.css">
+  </head>
+  <body>
+    <a class="skip-link" href="#main-heading">Skip to content</a>
 
-  <header class="site-header">
-    <div class="container header-inner">
-      <a class="brand-link" href="index.html">
-        <img class="brand-avatar" src="assets/hippo-mascot.jpg" alt="Hippo armored mascot emblem" width="32" height="32" />
-        <span>hippo</span>
-        <span class="brand-version">v0.1.0</span>
-      </a>
+    <header class="site-header">
+      <div class="container header-inner">
+        <a class="brand-link" href="index.html">
+          <img
+            class="brand-avatar"
+            src="assets/hippo-mascot.jpg"
+            alt="Hippo armored mascot emblem"
+            width="32"
+            height="32"
+          >
+          <span>hippo</span>
+          <span class="brand-version">v0.1.0</span>
+        </a>
 
-      <nav class="site-nav" aria-label="Primary">
-        <ul class="nav-list">
-          <li><a href="index.html">Overview</a></li>
-          <li><a href="docs/cli.html">CLI</a></li>
-          <li><a href="docs/security.html">Security</a></li>
-          <li><a href="docs/protocol.html">Protocol</a></li>
-          <li><a href="docs/contributing.html">Contributing</a></li>
-        </ul>
-        <div class="header-actions">
-          <button type="button" class="theme-toggle" data-theme-toggle>
-            <span class="state-to-light">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <circle cx="12" cy="12" r="4"/>
-                <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
-              </svg>
-              <span class="visually-hidden">Switch to light theme</span>
-            </span>
-            <span class="state-to-dark">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
-              </svg>
-              <span class="visually-hidden">Switch to dark theme</span>
-            </span>
-          </button>
+        <nav class="site-nav" aria-label="Primary">
+          <ul class="nav-list">
+            <li><a href="index.html">Overview</a></li>
+            <li><a href="docs/cli.html">CLI</a></li>
+            <li><a href="docs/security.html">Security</a></li>
+            <li><a href="docs/protocol.html">Protocol</a></li>
+            <li><a href="docs/contributing.html">Contributing</a></li>
+          </ul>
+          <div class="header-actions">
+            <button type="button" class="theme-toggle" data-theme-toggle>
+              <span class="state-to-light">
+                <svg
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.75"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <circle cx="12" cy="12" r="4" />
+                  <path
+                    d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"
+                  />
+                </svg>
+                <span class="visually-hidden">Switch to light theme</span>
+              </span>
+              <span class="state-to-dark">
+                <svg
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.75"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+                </svg>
+                <span class="visually-hidden">Switch to dark theme</span>
+              </span>
+            </button>
+          </div>
+        </nav>
+      </div>
+    </header>
+
+    <main id="main">
+      <section class="hero">
+        <div class="container hero-copy">
+          <div class="hero-kicker">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span>ErrorCode::NotFound</span>
+          </div>
+          <h1 id="main-heading" tabindex="-1" class="hero-title">
+            Requested path is outside the docs root.
+          </h1>
+          <p class="hero-lead">
+            This route does not exist in the Hippo documentation site. Jump back
+            to the landing page or open a guide below.
+          </p>
+          <div class="hero-actions">
+            <a class="btn btn-primary" href="index.html">Back to overview</a>
+            <a class="btn btn-secondary" href="docs/cli.html"
+              >Open CLI reference</a
+            >
+            <a class="btn btn-ghost" href="docs/security.html"
+              >Read security model</a
+            >
+          </div>
         </div>
-      </nav>
-    </div>
-  </header>
+      </section>
+    </main>
 
-  <main id="main">
-    <section class="hero">
-      <div class="container hero-copy">
-        <div class="hero-kicker">
-          <span class="status-dot" aria-hidden="true"></span>
-          <span>ErrorCode::NotFound</span>
-        </div>
-        <h1 id="main-heading" tabindex="-1" class="hero-title">Requested path is outside the docs root.</h1>
-        <p class="hero-lead">This route does not exist in the Hippo documentation site. Jump back to the landing page or open a guide below.</p>
-        <div class="hero-actions">
-          <a class="btn btn-primary" href="index.html">Back to overview</a>
-          <a class="btn btn-secondary" href="docs/cli.html">Open CLI reference</a>
-          <a class="btn btn-ghost" href="docs/security.html">Read security model</a>
+    <footer class="site-footer">
+      <div class="container">
+        <div class="footer-bottom">
+          <p class="footer-meta">MIT License. Hippo Documentation.</p>
         </div>
       </div>
-    </section>
-  </main>
+    </footer>
 
-  <footer class="site-footer">
-    <div class="container">
-      <div class="footer-bottom">
-        <p class="footer-meta">MIT License. Hippo Documentation.</p>
-      </div>
-    </div>
-  </footer>
-
-  <script src="assets/main.js"></script>
-</body>
+    <script src="assets/main.js"></script>
+  </body>
 </html>

@@ -98,9 +98,10 @@ impl DaemonState {
             }
         }
         let paths = self.paths.clone();
-        let fresh = tokio::task::spawn_blocking(move || load_workspaces(&paths).unwrap_or_default())
-            .await
-            .unwrap_or_default();
+        let fresh =
+            tokio::task::spawn_blocking(move || load_workspaces(&paths).unwrap_or_default())
+                .await
+                .unwrap_or_default();
         *self.cached_workspaces.write().await = (mtime, fresh.clone());
         fresh
     }
@@ -672,7 +673,10 @@ async fn verify_and_accept_handshake(
         );
         reg.pending_pairing_secret = None;
         save_devices(&state.paths, &reg).map_err(|e| e.to_string())?;
-        info!("paired new device '{}' ({})", init.client_name, init.client_id);
+        info!(
+            "paired new device '{}' ({})",
+            init.client_name, init.client_id
+        );
         (ack, cipher)
     };
 
@@ -680,7 +684,11 @@ async fn verify_and_accept_handshake(
     if seen.len() >= MAX_REPLAY_CACHE {
         seen.pop_front();
     }
-    seen.push_back((init.client_id, init.client_nonce_b64.clone(), init.timestamp_unix));
+    seen.push_back((
+        init.client_id,
+        init.client_nonce_b64.clone(),
+        init.timestamp_unix,
+    ));
 
     Ok(res)
 }
@@ -851,7 +859,11 @@ async fn handle_rpc(state: &DaemonState, msg: ClientMessage) -> Vec<HostMessage>
                     job_id,
                     conversation_id: Some(conv_id),
                 }],
-                Err(e) => vec![err_msg(Some(request_id), ErrorCode::InvalidRequest, e.to_string())],
+                Err(e) => vec![err_msg(
+                    Some(request_id),
+                    ErrorCode::InvalidRequest,
+                    e.to_string(),
+                )],
             }
         }
         ClientMessage::ListConversations { workspace_id } => {
@@ -875,7 +887,11 @@ async fn handle_rpc(state: &DaemonState, msg: ClientMessage) -> Vec<HostMessage>
             match tokio::task::spawn_blocking(move || store.load_conversation(&cid)).await {
                 Ok(Ok(Some((workspace_id, adapter, turns)))) => {
                     if state.find_workspace(&workspace_id).await.is_none() {
-                        return vec![err_msg(None, ErrorCode::PathForbidden, "workspace not registered")];
+                        return vec![err_msg(
+                            None,
+                            ErrorCode::PathForbidden,
+                            "workspace not registered",
+                        )];
                     }
                     vec![HostMessage::ConversationLoaded {
                         conversation_id,
@@ -906,17 +922,22 @@ async fn handle_rpc(state: &DaemonState, msg: ClientMessage) -> Vec<HostMessage>
             })
             .await;
             match res {
-                Ok(Ok(Some((workspace_id, conversations)))) => vec![HostMessage::ConversationsList {
-                    workspace_id,
-                    conversations,
-                }],
+                Ok(Ok(Some((workspace_id, conversations)))) => {
+                    vec![HostMessage::ConversationsList {
+                        workspace_id,
+                        conversations,
+                    }]
+                }
                 Ok(Ok(None)) => vec![err_msg(None, ErrorCode::NotFound, "unknown conversation")],
                 Ok(Err(e)) => vec![err_msg(None, ErrorCode::Internal, e.to_string())],
                 Err(e) => vec![err_msg(None, ErrorCode::Internal, e.to_string())],
             }
         }
         ClientMessage::DeleteConversation { conversation_id } => {
-            state.runner.drop_conversation_process(&conversation_id).await;
+            state
+                .runner
+                .drop_conversation_process(&conversation_id)
+                .await;
             let store = state.store.clone();
             let res = tokio::task::spawn_blocking(move || {
                 let ws_opt = store.delete_conversation(&conversation_id)?;
@@ -930,10 +951,12 @@ async fn handle_rpc(state: &DaemonState, msg: ClientMessage) -> Vec<HostMessage>
             })
             .await;
             match res {
-                Ok(Ok(Some((workspace_id, conversations)))) => vec![HostMessage::ConversationsList {
-                    workspace_id,
-                    conversations,
-                }],
+                Ok(Ok(Some((workspace_id, conversations)))) => {
+                    vec![HostMessage::ConversationsList {
+                        workspace_id,
+                        conversations,
+                    }]
+                }
                 Ok(Ok(None)) => vec![err_msg(None, ErrorCode::NotFound, "unknown conversation")],
                 Ok(Err(e)) => vec![err_msg(None, ErrorCode::Internal, e.to_string())],
                 Err(e) => vec![err_msg(None, ErrorCode::Internal, e.to_string())],
@@ -1103,7 +1126,9 @@ mod tests {
             &client_keys,
             Some("wrong-secret".into()),
         );
-        assert!(verify_and_accept_handshake(&state, &bad_init).await.is_err());
+        assert!(verify_and_accept_handshake(&state, &bad_init)
+            .await
+            .is_err());
 
         let (init, pending) = start_client_handshake(
             cfg.host_id,
@@ -1197,7 +1222,9 @@ mod tests {
             &rotated_keys,
             None,
         );
-        assert!(verify_and_accept_handshake(&state, &no_proof_rot).await.is_err());
+        assert!(verify_and_accept_handshake(&state, &no_proof_rot)
+            .await
+            .is_err());
 
         {
             let mut reg = load_devices(&state.paths).unwrap();
@@ -1216,7 +1243,9 @@ mod tests {
             &rotated_keys,
             Some("rotate-ok".into()),
         );
-        let (rot_ack, _) = verify_and_accept_handshake(&state, &rot_init).await.unwrap();
+        let (rot_ack, _) = verify_and_accept_handshake(&state, &rot_init)
+            .await
+            .unwrap();
         assert!(finish_client_handshake(rot_pending, &rot_ack).is_ok());
     }
 }

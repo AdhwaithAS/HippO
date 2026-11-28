@@ -159,8 +159,9 @@ class SettingsSheet extends StatelessWidget {
                         Text(
                           'Select up to 2 AI tools to pin cleanly in your notification.',
                           style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
-                            color: Theme.of(ctx).colorScheme.onSurface
-                                .withValues(alpha: 0.65),
+                            color: Theme.of(
+                              ctx,
+                            ).colorScheme.onSurface.withValues(alpha: 0.65),
                           ),
                         ),
                       ],
@@ -236,201 +237,201 @@ class SettingsSheet extends StatelessWidget {
                       ),
                     ),
                   ),
-                Row(
-                  children: [
-                    Text(
-                      'Settings',
-                      style: theme.textTheme.titleLarge?.copyWith(
-                        fontWeight: FontWeight.w700,
+                  Row(
+                    children: [
+                      Text(
+                        'Settings',
+                        style: theme.textTheme.titleLarge?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const Spacer(),
+                      IconButton(
+                        icon: const Icon(Icons.close),
+                        tooltip: 'Close',
+                        onPressed: () => Navigator.of(context).pop(),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: HippoSpacing.s16),
+                  _sectionHeader(theme, 'APPEARANCE'),
+                  Card(
+                    child: Padding(
+                      padding: HippoSpacing.p16,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          SegmentedButton<ThemeMode>(
+                            segments: const [
+                              ButtonSegment(
+                                value: ThemeMode.light,
+                                icon: Icon(Icons.light_mode_outlined, size: 17),
+                                label: Text('White'),
+                              ),
+                              ButtonSegment(
+                                value: ThemeMode.dark,
+                                icon: Icon(Icons.dark_mode_outlined, size: 17),
+                                label: Text('Dark'),
+                              ),
+                              ButtonSegment(
+                                value: ThemeMode.system,
+                                icon: Icon(
+                                  Icons.brightness_auto_outlined,
+                                  size: 17,
+                                ),
+                                label: Text('Auto'),
+                              ),
+                            ],
+                            selected: {client.themeMode},
+                            onSelectionChanged: (sel) =>
+                                client.setThemeMode(sel.first),
+                          ),
+                          const SizedBox(height: HippoSpacing.s16),
+                          SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: Row(
+                              children: [
+                                for (final t in HippoAccentTheme.values) ...[
+                                  ChoiceChip(
+                                    selected: client.accentTheme == t,
+                                    avatar: CircleAvatar(
+                                      backgroundColor:
+                                          theme.brightness == Brightness.dark
+                                          ? t.darkAccent
+                                          : t.lightAccent,
+                                      radius: 7,
+                                    ),
+                                    label: Text(t.label),
+                                    onSelected: (_) => client.setAccentTheme(t),
+                                  ),
+                                  if (t != HippoAccentTheme.values.last)
+                                    const SizedBox(width: HippoSpacing.s8),
+                                ],
+                              ],
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                    const Spacer(),
-                    IconButton(
-                      icon: const Icon(Icons.close),
-                      tooltip: 'Close',
-                      onPressed: () => Navigator.of(context).pop(),
+                  ),
+                  const SizedBox(height: HippoSpacing.s24),
+                  _sectionHeader(theme, 'ALERTS & SECURITY'),
+                  Card(
+                    clipBehavior: Clip.antiAlias,
+                    child: Column(
+                      children: [
+                        SwitchListTile(
+                          secondary: const Icon(Icons.fingerprint),
+                          title: const Text('Biometric lock'),
+                          subtitle: const Text(
+                            'Confirm approvals with device lock',
+                          ),
+                          value: client.requireBiometricApproval,
+                          onChanged: client.setBiometricApproval,
+                        ),
+                        Divider(height: 1, color: theme.dividerColor),
+                        SwitchListTile(
+                          secondary: const Icon(Icons.speed_outlined),
+                          title: const Text('5h quota live notification'),
+                          subtitle: const Text(
+                            'Show 5h odometer in notification shade',
+                          ),
+                          value: client.persistentFiveHourNotificationEnabled,
+                          onChanged: client.setPersistentFiveHourNotification,
+                        ),
+                        if (client.persistentFiveHourNotificationEnabled) ...[
+                          Divider(height: 1, color: theme.dividerColor),
+                          ListTile(
+                            leading: const Icon(Icons.checklist_rounded),
+                            title: const Text('Notification tools (max 2)'),
+                            subtitle: Text(
+                              _notifToolsSummary(client),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            trailing: const Icon(Icons.chevron_right),
+                            onTap: () => _pickNotificationTools(context),
+                          ),
+                        ],
+                        Divider(height: 1, color: theme.dividerColor),
+                        SwitchListTile(
+                          secondary: const Icon(Icons.notifications_outlined),
+                          title: const Text('Quota reset notifications'),
+                          subtitle: const Text(
+                            'Alert when a quota window reopens',
+                          ),
+                          value: client.quotaResetAlertsEnabled,
+                          onChanged: client.setResetAlerts,
+                        ),
+                      ],
                     ),
-                  ],
-                ),
-                const SizedBox(height: HippoSpacing.s16),
-                _sectionHeader(theme, 'APPEARANCE'),
-                Card(
-                  child: Padding(
-                    padding: HippoSpacing.p16,
+                  ),
+                  const SizedBox(height: HippoSpacing.s24),
+                  _sectionHeader(theme, 'CONNECTION'),
+                  Card(
+                    clipBehavior: Clip.antiAlias,
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        SegmentedButton<ThemeMode>(
-                          segments: const [
-                            ButtonSegment(
-                              value: ThemeMode.light,
-                              icon: Icon(Icons.light_mode_outlined, size: 17),
-                              label: Text('White'),
-                            ),
-                            ButtonSegment(
-                              value: ThemeMode.dark,
-                              icon: Icon(Icons.dark_mode_outlined, size: 17),
-                              label: Text('Dark'),
-                            ),
-                            ButtonSegment(
-                              value: ThemeMode.system,
-                              icon: Icon(
-                                Icons.brightness_auto_outlined,
-                                size: 17,
+                        Padding(
+                          padding: HippoSpacing.p16,
+                          child: SegmentedButton<ConnectionMode>(
+                            segments: const [
+                              ButtonSegment(
+                                value: ConnectionMode.direct,
+                                icon: Icon(Icons.wifi_outlined, size: 17),
+                                label: Text('Direct'),
                               ),
-                              label: Text('Auto'),
-                            ),
-                          ],
-                          selected: {client.themeMode},
-                          onSelectionChanged: (sel) =>
-                              client.setThemeMode(sel.first),
-                        ),
-                        const SizedBox(height: HippoSpacing.s16),
-                        SingleChildScrollView(
-                          scrollDirection: Axis.horizontal,
-                          child: Row(
-                            children: [
-                              for (final t in HippoAccentTheme.values) ...[
-                                ChoiceChip(
-                                  selected: client.accentTheme == t,
-                                  avatar: CircleAvatar(
-                                    backgroundColor:
-                                        theme.brightness == Brightness.dark
-                                        ? t.darkAccent
-                                        : t.lightAccent,
-                                    radius: 7,
-                                  ),
-                                  label: Text(t.label),
-                                  onSelected: (_) => client.setAccentTheme(t),
-                                ),
-                                if (t != HippoAccentTheme.values.last)
-                                  const SizedBox(width: HippoSpacing.s8),
-                              ],
+                              ButtonSegment(
+                                value: ConnectionMode.relay,
+                                icon: Icon(Icons.cloud_outlined, size: 17),
+                                label: Text('Relay'),
+                              ),
                             ],
+                            selected: {client.mode},
+                            onSelectionChanged: (sel) =>
+                                client.switchMode(sel.first),
                           ),
                         ),
+                        if (host != null) ...[
+                          Divider(height: 1, color: theme.dividerColor),
+                          ListTile(
+                            leading: const Icon(Icons.dns_outlined),
+                            title: const Text('Remote & Relay URLs'),
+                            subtitle: Text(
+                              _endpointSummary(client),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            trailing: const Icon(Icons.chevron_right),
+                            onTap: () => _editEndpoints(context),
+                          ),
+                          Divider(height: 1, color: theme.dividerColor),
+                          ListTile(
+                            leading: Icon(
+                              Icons.link_off,
+                              color: theme.colorScheme.error,
+                            ),
+                            title: Text(
+                              'Unpair ${host.hostName}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(color: theme.colorScheme.error),
+                            ),
+                            trailing: Icon(
+                              Icons.chevron_right,
+                              color: theme.colorScheme.error,
+                            ),
+                            onTap: () => _confirmUnpair(context),
+                          ),
+                        ],
                       ],
                     ),
                   ),
-                ),
-                const SizedBox(height: HippoSpacing.s24),
-                _sectionHeader(theme, 'ALERTS & SECURITY'),
-                Card(
-                  clipBehavior: Clip.antiAlias,
-                  child: Column(
-                    children: [
-                      SwitchListTile(
-                        secondary: const Icon(Icons.fingerprint),
-                        title: const Text('Biometric lock'),
-                        subtitle: const Text(
-                          'Confirm approvals with device lock',
-                        ),
-                        value: client.requireBiometricApproval,
-                        onChanged: client.setBiometricApproval,
-                      ),
-                      Divider(height: 1, color: theme.dividerColor),
-                      SwitchListTile(
-                        secondary: const Icon(Icons.speed_outlined),
-                        title: const Text('5h quota live notification'),
-                        subtitle: const Text(
-                          'Show 5h odometer in notification shade',
-                        ),
-                        value: client.persistentFiveHourNotificationEnabled,
-                        onChanged: client.setPersistentFiveHourNotification,
-                      ),
-                      if (client.persistentFiveHourNotificationEnabled) ...[
-                        Divider(height: 1, color: theme.dividerColor),
-                        ListTile(
-                          leading: const Icon(Icons.checklist_rounded),
-                          title: const Text('Notification tools (max 2)'),
-                          subtitle: Text(
-                            _notifToolsSummary(client),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          trailing: const Icon(Icons.chevron_right),
-                          onTap: () => _pickNotificationTools(context),
-                        ),
-                      ],
-                      Divider(height: 1, color: theme.dividerColor),
-                      SwitchListTile(
-                        secondary: const Icon(Icons.notifications_outlined),
-                        title: const Text('Quota reset notifications'),
-                        subtitle: const Text(
-                          'Alert when a quota window reopens',
-                        ),
-                        value: client.quotaResetAlertsEnabled,
-                        onChanged: client.setResetAlerts,
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: HippoSpacing.s24),
-                _sectionHeader(theme, 'CONNECTION'),
-                Card(
-                  clipBehavior: Clip.antiAlias,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Padding(
-                        padding: HippoSpacing.p16,
-                        child: SegmentedButton<ConnectionMode>(
-                          segments: const [
-                            ButtonSegment(
-                              value: ConnectionMode.direct,
-                              icon: Icon(Icons.wifi_outlined, size: 17),
-                              label: Text('Direct'),
-                            ),
-                            ButtonSegment(
-                              value: ConnectionMode.relay,
-                              icon: Icon(Icons.cloud_outlined, size: 17),
-                              label: Text('Relay'),
-                            ),
-                          ],
-                          selected: {client.mode},
-                          onSelectionChanged: (sel) =>
-                              client.switchMode(sel.first),
-                        ),
-                      ),
-                      if (host != null) ...[
-                        Divider(height: 1, color: theme.dividerColor),
-                        ListTile(
-                          leading: const Icon(Icons.dns_outlined),
-                          title: const Text('Remote & Relay URLs'),
-                          subtitle: Text(
-                            _endpointSummary(client),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          trailing: const Icon(Icons.chevron_right),
-                          onTap: () => _editEndpoints(context),
-                        ),
-                        Divider(height: 1, color: theme.dividerColor),
-                        ListTile(
-                          leading: Icon(
-                            Icons.link_off,
-                            color: theme.colorScheme.error,
-                          ),
-                          title: Text(
-                            'Unpair ${host.hostName}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(color: theme.colorScheme.error),
-                          ),
-                          trailing: Icon(
-                            Icons.chevron_right,
-                            color: theme.colorScheme.error,
-                          ),
-                          onTap: () => _confirmUnpair(context),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
-        ),
         );
       },
     );

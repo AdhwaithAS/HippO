@@ -17,7 +17,7 @@ mkdir -p "$PKG_DIR/DEBIAN" "$PKG_DIR/usr/local/bin" dist
 cp "$BIN_PATH" "$PKG_DIR/usr/local/bin/hippo"
 chmod 755 "$PKG_DIR/usr/local/bin/hippo"
 
-cat > "$PKG_DIR/DEBIAN/control" <<EOF
+cat >"$PKG_DIR/DEBIAN/control" <<EOF
 Package: hippo
 Version: ${VERSION}
 Section: devel
@@ -30,7 +30,7 @@ Description: Hippo AI coding workstation host daemon
  quick code edits, and quota reset tracking for local AI coding CLIs.
 EOF
 
-cat > "$PKG_DIR/DEBIAN/postinst" <<'EOF'
+cat >"$PKG_DIR/DEBIAN/postinst" <<'EOF'
 #!/usr/bin/env bash
 set -e
 

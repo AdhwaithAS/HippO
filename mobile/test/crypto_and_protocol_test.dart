@@ -430,7 +430,10 @@ void main() {
       expect(alerts.lastFiveHourItems.length, 2);
       expect(alerts.lastFiveHourItems[0].label, 'Gemini');
       expect(alerts.lastFiveHourItems[1].label, 'Claude/GPT');
-      expect(alerts.lastFiveHourTitle, '5h Limits: Gemini 82% • Claude/GPT 100%');
+      expect(
+        alerts.lastFiveHourTitle,
+        '5h Limits: Gemini 82% • Claude/GPT 100%',
+      );
       expect(alerts.lastFiveHourBody, isNot(contains('Weekly')));
 
       // User can pick which 2 tools show in the 5h notification.
@@ -439,7 +442,10 @@ void main() {
       expect(alerts.lastFiveHourItems.length, 2);
       expect(alerts.lastFiveHourItems[0].label, 'OpenAI Codex');
       expect(alerts.lastFiveHourItems[1].label, 'Gemini');
-      expect(alerts.lastFiveHourTitle, '5h Limits: OpenAI Codex 60% • Gemini 82%');
+      expect(
+        alerts.lastFiveHourTitle,
+        '5h Limits: OpenAI Codex 60% • Gemini 82%',
+      );
 
       await client.setPersistentFiveHourNotification(false);
       expect(alerts.clearedFiveHour, isTrue);
@@ -545,184 +551,189 @@ void main() {
     expect(relResolved?.relPath, 'mobile/pubspec.yaml');
   });
 
-  testWidgets('renders markdown file link cleanly and switches to Code tab on tap', (
-    tester,
-  ) async {
-    final kv = InMemoryKvStore();
-    await kv.write(
-      'hippo_paired_host',
-      jsonEncode({
-        'version': 1,
-        'host_id': '11111111-1111-1111-1111-111111111111',
-        'host_name': 'dev-box',
-        'host_ed25519_pk': base64Encode(List<int>.filled(32, 7)),
-        'direct_urls': ['ws://127.0.0.1:7749/ws'],
-        'relay_url': null,
-        'pairing_secret': 'sec',
-        'expires_at_unix': 2000000000,
-      }),
-    );
+  testWidgets(
+    'renders markdown file link cleanly and switches to Code tab on tap',
+    (tester) async {
+      final kv = InMemoryKvStore();
+      await kv.write(
+        'hippo_paired_host',
+        jsonEncode({
+          'version': 1,
+          'host_id': '11111111-1111-1111-1111-111111111111',
+          'host_name': 'dev-box',
+          'host_ed25519_pk': base64Encode(List<int>.filled(32, 7)),
+          'direct_urls': ['ws://127.0.0.1:7749/ws'],
+          'relay_url': null,
+          'pairing_secret': 'sec',
+          'expires_at_unix': 2000000000,
+        }),
+      );
 
-    final client = HippoClient(
-      store: kv,
-      alerts: NoopAlerts(),
-      biometrics: AllowBiometrics(),
-    );
-    await client.init();
-    client.status = ConnectionStatus.connected;
-    client.workspaces = [
-      WorkspaceInfo(
-        id: 'ws1',
-        name: 'hippo',
-        rootPath: '/home/adhwaithas/Projects (c)/OpenSource/hippo',
-        ideConnected: false,
-      ),
-    ];
-    client.selectedWorkspaceId = 'ws1';
+      final client = HippoClient(
+        store: kv,
+        alerts: NoopAlerts(),
+        biometrics: AllowBiometrics(),
+      );
+      await client.init();
+      client.status = ConnectionStatus.connected;
+      client.workspaces = [
+        WorkspaceInfo(
+          id: 'ws1',
+          name: 'hippo',
+          rootPath: '/home/adhwaithas/Projects (c)/OpenSource/hippo',
+          ideConnected: false,
+        ),
+      ];
+      client.selectedWorkspaceId = 'ws1';
 
-    final turn1 = PromptTurn(
-      requestId: 'r1',
-      jobId: 'j1',
-      adapter: 'agy',
-      prompt: 'hi',
-      status: 'completed',
-    );
-    turn1.output.write(
-      'Hi! How can I help you with hippo or [main.rs](file:///home/adhwaithas/Projects%20(c)/OpenSource/hippo/crates/hippo-daemon/src/main.rs) today?',
-    );
-    client.promptHistory.add(turn1);
-
-    await tester.pumpWidget(HippoApp(client: client));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Prompt'));
-    await tester.pumpAndSettle();
-
-    expect(find.text('Back'), findsOneWidget);
-    expect(find.text('Default model'), findsOneWidget);
-    expect(find.text('Ask Before Write'), findsOneWidget);
-    expect(find.text('Chats'), findsNothing);
-    expect(find.text('New'), findsNothing);
-
-    expect(find.textContaining('file:///'), findsNothing);
-    expect(find.text('main.rs'), findsOneWidget);
-
-    await tester.tap(find.text('main.rs'));
-    await tester.pumpAndSettle();
-
-    final nav = tester.widget<NavigationBar>(find.byType(NavigationBar));
-    expect(nav.selectedIndex, 2);
-  });
-
-  testWidgets('hold or right swipe on previous chat opens edit and delete options', (
-    tester,
-  ) async {
-    final kv = InMemoryKvStore();
-    await kv.write(
-      'hippo_paired_host',
-      jsonEncode({
-        'version': 1,
-        'host_id': '11111111-1111-1111-1111-111111111111',
-        'host_name': 'dev-box',
-        'host_ed25519_pk': base64Encode(List<int>.filled(32, 7)),
-        'direct_urls': ['ws://127.0.0.1:7749/ws'],
-        'relay_url': null,
-        'pairing_secret': 'sec',
-        'expires_at_unix': 2000000000,
-      }),
-    );
-
-    final client = HippoClient(
-      store: kv,
-      alerts: NoopAlerts(),
-      biometrics: AllowBiometrics(),
-    );
-    await client.init();
-    client.status = ConnectionStatus.connected;
-    client.selectedWorkspaceId = 'ws1';
-    client.conversations = [
-      ConversationSummary(
-        id: 'c1',
-        workspaceId: 'ws1',
+      final turn1 = PromptTurn(
+        requestId: 'r1',
+        jobId: 'j1',
         adapter: 'agy',
-        title: 'Old chat name',
-        updatedAt: 0,
-        messageCount: 2,
-      ),
-    ];
+        prompt: 'hi',
+        status: 'completed',
+      );
+      turn1.output.write(
+        'Hi! How can I help you with hippo or [main.rs](file:///home/adhwaithas/Projects%20(c)/OpenSource/hippo/crates/hippo-daemon/src/main.rs) today?',
+      );
+      client.promptHistory.add(turn1);
 
-    await tester.pumpWidget(HippoApp(client: client));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Prompt'));
-    await tester.pumpAndSettle();
+      await tester.pumpWidget(HippoApp(client: client));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Prompt'));
+      await tester.pumpAndSettle();
 
-    // Long press opens Edit name / Delete chat actions.
-    await tester.longPress(find.text('Old chat name'));
-    await tester.pumpAndSettle();
-    expect(find.text('Edit name'), findsOneWidget);
-    expect(find.text('Delete chat'), findsOneWidget);
-    await tester.tapAt(const Offset(10, 10));
-    await tester.pumpAndSettle();
+      expect(find.text('Back'), findsOneWidget);
+      expect(find.text('Default model'), findsOneWidget);
+      expect(find.text('Ask Before Write'), findsOneWidget);
+      expect(find.text('Chats'), findsNothing);
+      expect(find.text('New'), findsNothing);
 
-    // Right swipe opens Rename Chat directly.
-    await tester.drag(find.text('Old chat name'), const Offset(300, 0));
-    await tester.pumpAndSettle();
-    expect(find.text('Rename Chat'), findsOneWidget);
-    await tester.enterText(find.byType(TextField).last, 'Renamed chat');
-    await tester.tap(find.text('Save'));
-    await tester.pumpAndSettle();
-    expect(client.conversations.first.title, 'Renamed chat');
-    expect(find.text('Renamed chat'), findsOneWidget);
+      expect(find.textContaining('file:///'), findsNothing);
+      expect(find.text('main.rs'), findsOneWidget);
 
-    // Left swipe opens Delete confirmation directly.
-    await tester.drag(find.text('Renamed chat'), const Offset(-300, 0));
-    await tester.pumpAndSettle();
-    expect(find.text('Delete chat?'), findsOneWidget);
-    await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
-    await tester.pumpAndSettle();
-    expect(client.conversations, isEmpty);
-  });
+      await tester.tap(find.text('main.rs'));
+      await tester.pumpAndSettle();
 
-  test('rejects invalid pairing bundle schemes/versions and expired bundles', () async {
-    final badSchemeJson = jsonEncode({
-      'version': 1,
-      'host_id': '11111111-1111-1111-1111-111111111111',
-      'host_name': 'dev-box',
-      'host_ed25519_pk': base64Encode(List<int>.filled(32, 7)),
-      'direct_urls': ['http://192.168.1.5:7749/ws'],
-      'relay_url': null,
-      'pairing_secret': 'sec',
-      'expires_at_unix': 2000000000,
-    });
-    expect(
-      () => PairingBundle.fromUri(
-        'hippo://pair?d=${base64Encode(utf8.encode(badSchemeJson))}',
-      ),
-      throwsFormatException,
-    );
+      final nav = tester.widget<NavigationBar>(find.byType(NavigationBar));
+      expect(nav.selectedIndex, 2);
+    },
+  );
 
-    final expiredJson = jsonEncode({
-      'version': 1,
-      'host_id': '11111111-1111-1111-1111-111111111111',
-      'host_name': 'dev-box',
-      'host_ed25519_pk': base64Encode(List<int>.filled(32, 7)),
-      'direct_urls': ['ws://192.168.1.5:7749/ws'],
-      'relay_url': null,
-      'pairing_secret': 'sec',
-      'expires_at_unix': 1000,
-    });
-    final client = HippoClient(
-      store: InMemoryKvStore(),
-      alerts: NoopAlerts(),
-      biometrics: AllowBiometrics(),
-    );
-    await client.init();
-    await expectLater(
-      () => client.pairFromUri(
-        'hippo://pair?d=${base64Encode(utf8.encode(expiredJson))}',
-      ),
-      throwsStateError,
-    );
-  });
+  testWidgets(
+    'hold or right swipe on previous chat opens edit and delete options',
+    (tester) async {
+      final kv = InMemoryKvStore();
+      await kv.write(
+        'hippo_paired_host',
+        jsonEncode({
+          'version': 1,
+          'host_id': '11111111-1111-1111-1111-111111111111',
+          'host_name': 'dev-box',
+          'host_ed25519_pk': base64Encode(List<int>.filled(32, 7)),
+          'direct_urls': ['ws://127.0.0.1:7749/ws'],
+          'relay_url': null,
+          'pairing_secret': 'sec',
+          'expires_at_unix': 2000000000,
+        }),
+      );
+
+      final client = HippoClient(
+        store: kv,
+        alerts: NoopAlerts(),
+        biometrics: AllowBiometrics(),
+      );
+      await client.init();
+      client.status = ConnectionStatus.connected;
+      client.selectedWorkspaceId = 'ws1';
+      client.conversations = [
+        ConversationSummary(
+          id: 'c1',
+          workspaceId: 'ws1',
+          adapter: 'agy',
+          title: 'Old chat name',
+          updatedAt: 0,
+          messageCount: 2,
+        ),
+      ];
+
+      await tester.pumpWidget(HippoApp(client: client));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Prompt'));
+      await tester.pumpAndSettle();
+
+      // Long press opens Edit name / Delete chat actions.
+      await tester.longPress(find.text('Old chat name'));
+      await tester.pumpAndSettle();
+      expect(find.text('Edit name'), findsOneWidget);
+      expect(find.text('Delete chat'), findsOneWidget);
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+
+      // Right swipe opens Rename Chat directly.
+      await tester.drag(find.text('Old chat name'), const Offset(300, 0));
+      await tester.pumpAndSettle();
+      expect(find.text('Rename Chat'), findsOneWidget);
+      await tester.enterText(find.byType(TextField).last, 'Renamed chat');
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      expect(client.conversations.first.title, 'Renamed chat');
+      expect(find.text('Renamed chat'), findsOneWidget);
+
+      // Left swipe opens Delete confirmation directly.
+      await tester.drag(find.text('Renamed chat'), const Offset(-300, 0));
+      await tester.pumpAndSettle();
+      expect(find.text('Delete chat?'), findsOneWidget);
+      await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
+      await tester.pumpAndSettle();
+      expect(client.conversations, isEmpty);
+    },
+  );
+
+  test(
+    'rejects invalid pairing bundle schemes/versions and expired bundles',
+    () async {
+      final badSchemeJson = jsonEncode({
+        'version': 1,
+        'host_id': '11111111-1111-1111-1111-111111111111',
+        'host_name': 'dev-box',
+        'host_ed25519_pk': base64Encode(List<int>.filled(32, 7)),
+        'direct_urls': ['http://192.168.1.5:7749/ws'],
+        'relay_url': null,
+        'pairing_secret': 'sec',
+        'expires_at_unix': 2000000000,
+      });
+      expect(
+        () => PairingBundle.fromUri(
+          'hippo://pair?d=${base64Encode(utf8.encode(badSchemeJson))}',
+        ),
+        throwsFormatException,
+      );
+
+      final expiredJson = jsonEncode({
+        'version': 1,
+        'host_id': '11111111-1111-1111-1111-111111111111',
+        'host_name': 'dev-box',
+        'host_ed25519_pk': base64Encode(List<int>.filled(32, 7)),
+        'direct_urls': ['ws://192.168.1.5:7749/ws'],
+        'relay_url': null,
+        'pairing_secret': 'sec',
+        'expires_at_unix': 1000,
+      });
+      final client = HippoClient(
+        store: InMemoryKvStore(),
+        alerts: NoopAlerts(),
+        biometrics: AllowBiometrics(),
+      );
+      await client.init();
+      await expectLater(
+        () => client.pairFromUri(
+          'hippo://pair?d=${base64Encode(utf8.encode(expiredJson))}',
+        ),
+        throwsStateError,
+      );
+    },
+  );
 
   test('relay client auth signs challenge nonce', () async {
     final kp = await generateOrLoadEd25519KeyPair(null);
@@ -760,10 +771,7 @@ void main() {
     });
     expect(turn.startedAt, isNotNull);
     expect(turn.completedAt, isNotNull);
-    expect(
-      turn.completedAt!.difference(turn.startedAt!).inMilliseconds,
-      14200,
-    );
+    expect(turn.completedAt!.difference(turn.startedAt!).inMilliseconds, 14200);
   });
 
   test(
@@ -872,235 +880,237 @@ void main() {
     },
   );
 
-  testWidgets('approvals empty icon, decreasing quota bar, landing controls, collapsible tools, timing, and queue UI', (
-    tester,
-  ) async {
-    final kv = InMemoryKvStore();
-    await kv.write(
-      'hippo_paired_host',
-      jsonEncode({
-        'version': 1,
-        'host_id': '11111111-1111-1111-1111-111111111111',
-        'host_name': 'dev-box',
-        'host_ed25519_pk': base64Encode(List<int>.filled(32, 7)),
-        'direct_urls': ['ws://127.0.0.1:7749/ws'],
-        'relay_url': null,
-        'pairing_secret': 'sec',
-        'expires_at_unix': 2000000000,
-      }),
-    );
+  testWidgets(
+    'approvals empty icon, decreasing quota bar, landing controls, collapsible tools, timing, and queue UI',
+    (tester) async {
+      final kv = InMemoryKvStore();
+      await kv.write(
+        'hippo_paired_host',
+        jsonEncode({
+          'version': 1,
+          'host_id': '11111111-1111-1111-1111-111111111111',
+          'host_name': 'dev-box',
+          'host_ed25519_pk': base64Encode(List<int>.filled(32, 7)),
+          'direct_urls': ['ws://127.0.0.1:7749/ws'],
+          'relay_url': null,
+          'pairing_secret': 'sec',
+          'expires_at_unix': 2000000000,
+        }),
+      );
 
-    final client = HippoClient(
-      store: kv,
-      alerts: NoopAlerts(),
-      biometrics: AllowBiometrics(),
-    );
-    await client.init();
-    client.status = ConnectionStatus.connected;
-    client.workspaces = [
-      WorkspaceInfo(
-        id: 'ws1',
-        name: 'hippo',
-        rootPath: '/tmp/hippo',
-        ideConnected: false,
-      ),
-    ];
-    client.selectedWorkspaceId = 'ws1';
-    client.adapters = [
-      AdapterInfo(
-        id: 'agy',
-        displayName: 'Antigravity',
-        available: true,
-        models: [
-          ModelOption(id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro'),
-          ModelOption(id: 'claude-sonnet-4', label: 'Claude Sonnet 4'),
+      final client = HippoClient(
+        store: kv,
+        alerts: NoopAlerts(),
+        biometrics: AllowBiometrics(),
+      );
+      await client.init();
+      client.status = ConnectionStatus.connected;
+      client.workspaces = [
+        WorkspaceInfo(
+          id: 'ws1',
+          name: 'hippo',
+          rootPath: '/tmp/hippo',
+          ideConnected: false,
+        ),
+      ];
+      client.selectedWorkspaceId = 'ws1';
+      client.adapters = [
+        AdapterInfo(
+          id: 'agy',
+          displayName: 'Antigravity',
+          available: true,
+          models: [
+            ModelOption(id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro'),
+            ModelOption(id: 'claude-sonnet-4', label: 'Claude Sonnet 4'),
+          ],
+        ),
+      ];
+      client.selectedAdapterId = 'agy';
+      client.quotas = [
+        QuotaStatus(
+          provider: 'agy',
+          displayName: 'Antigravity',
+          remainingPercent: 80,
+          usedRequestsWindow: 4,
+          estimatedTokensWindow: 1200,
+          resetAt: null,
+          confidence: 'exact',
+          sourceNote: '',
+        ),
+      ];
+      client.conversations = [
+        ConversationSummary(
+          id: 'c_run',
+          workspaceId: 'ws1',
+          adapter: 'agy',
+          title: 'Running background chat',
+          updatedAt: 0,
+          messageCount: 1,
+          activeStatus: 'running',
+        ),
+      ];
+
+      await tester.pumpWidget(HippoApp(client: client));
+      await tester.pump(const Duration(milliseconds: 500));
+
+      // Quota card shows Antigravity asset logo and decreasing widthFactor as percentage drops.
+      expect(
+        find.byWidgetPredicate(
+          (w) =>
+              w is Image &&
+              w.image is AssetImage &&
+              (w.image as AssetImage).assetName ==
+                  'assets/antigravity-logo.png',
+        ),
+        findsOneWidget,
+      );
+      var frac = tester.widget<FractionallySizedBox>(
+        find.byType(FractionallySizedBox).first,
+      );
+      expect(frac.widthFactor, closeTo(0.8, 0.01));
+
+      await client.handleServerMessageForTest({
+        'type': 'quotas_snapshot',
+        'quotas': [
+          {
+            'provider': 'agy',
+            'display_name': 'Antigravity',
+            'remaining_percent': 20.0,
+            'used_requests_window': 16,
+            'estimated_tokens_window': 4800,
+            'reset_at': null,
+            'confidence': 'exact',
+            'source_note': '',
+          },
         ],
-      ),
-    ];
-    client.selectedAdapterId = 'agy';
-    client.quotas = [
-      QuotaStatus(
-        provider: 'agy',
-        displayName: 'Antigravity',
-        remainingPercent: 80,
-        usedRequestsWindow: 4,
-        estimatedTokensWindow: 1200,
-        resetAt: null,
-        confidence: 'exact',
-        sourceNote: '',
-      ),
-    ];
-    client.conversations = [
-      ConversationSummary(
-        id: 'c_run',
-        workspaceId: 'ws1',
+      });
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      frac = tester.widget<FractionallySizedBox>(
+        find.byType(FractionallySizedBox).first,
+      );
+      expect(frac.widthFactor, closeTo(0.2, 0.01));
+
+      // Approvals tab empty state shows an icon alongside text.
+      await tester.tap(find.text('Approve'));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('No pending approvals.'), findsOneWidget);
+      expect(find.byIcon(Icons.verified_user_outlined), findsWidgets);
+
+      // Prompt landing: controls sit at the bottom above composer, running chat has badge.
+      await tester.tap(find.text('Prompt'));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(
+        find.byKey(const ValueKey('landing_composer_controls')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('landing_composer_controls')),
+          matching: find.text('Default model'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('landing_composer_controls')),
+          matching: find.text('Ask Before Write'),
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Back'), findsNothing);
+      expect(find.byKey(const ValueKey('conv_running_c_run')), findsOneWidget);
+      expect(find.text('Running'), findsOneWidget);
+
+      // Clear running summary and inspect completed turn first (tools collapsed + timing).
+      client.conversations = [];
+      final started = DateTime(2026, 11, 28, 10, 0, 0);
+      final finishedTurn = PromptTurn(
+        requestId: 'r_done',
+        jobId: 'j_done',
         adapter: 'agy',
-        title: 'Running background chat',
-        updatedAt: 0,
-        messageCount: 1,
-        activeStatus: 'running',
-      ),
-    ];
+        prompt: 'Check repo',
+        status: 'completed',
+        startedAt: started,
+        completedAt: started.add(const Duration(milliseconds: 14200)),
+      );
+      finishedTurn.tools.addAll(['read_file', 'run_command']);
+      finishedTurn.output.write('All checks green.');
+      client.promptHistory.add(finishedTurn);
+      client.chatNotifier.emit();
+      await tester.pumpAndSettle();
 
-    await tester.pumpWidget(HippoApp(client: client));
-    await tester.pump(const Duration(milliseconds: 500));
+      // Tools start collapsed, expand on tap, and hide again on second tap.
+      expect(find.text('Used 2 tools • run_command'), findsOneWidget);
+      expect(find.text('read_file'), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('tools_toggle_r_done')));
+      await tester.pumpAndSettle();
+      expect(find.text('read_file'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('tools_toggle_r_done')));
+      await tester.pumpAndSettle();
+      expect(find.text('read_file'), findsNothing);
 
-    // Quota card shows Antigravity asset logo and decreasing widthFactor as percentage drops.
-    expect(
-      find.byWidgetPredicate(
-        (w) =>
-            w is Image &&
-            w.image is AssetImage &&
-            (w.image as AssetImage).assetName == 'assets/antigravity-logo.png',
-      ),
-      findsOneWidget,
-    );
-    var frac = tester.widget<FractionallySizedBox>(
-      find.byType(FractionallySizedBox).first,
-    );
-    expect(frac.widthFactor, closeTo(0.8, 0.01));
+      // Completed turn displays prompted clock time and task duration.
+      expect(find.byKey(const ValueKey('turn_timing_r_done')), findsOneWidget);
+      expect(find.textContaining('Prompted '), findsOneWidget);
+      expect(find.text('Took 14.2s'), findsOneWidget);
 
-    await client.handleServerMessageForTest({
-      'type': 'quotas_snapshot',
-      'quotas': [
-        {
-          'provider': 'agy',
-          'display_name': 'Antigravity',
-          'remaining_percent': 20.0,
-          'used_requests_window': 16,
-          'estimated_tokens_window': 4800,
-          'reset_at': null,
-          'confidence': 'exact',
-          'source_note': '',
-        },
-      ],
-    });
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 500));
-    frac = tester.widget<FractionallySizedBox>(
-      find.byType(FractionallySizedBox).first,
-    );
-    expect(frac.widthFactor, closeTo(0.2, 0.01));
+      // Add active streaming turn + queued prompt and verify streaming indicator & queue UI.
+      final streamingTurn = PromptTurn(
+        requestId: 'r_stream',
+        jobId: 'j_stream',
+        adapter: 'agy',
+        prompt: 'Next task',
+        status: 'running',
+      );
+      streamingTurn.output.write('Partial streamed text...');
+      client.promptHistory.add(streamingTurn);
+      client.activeJobId = 'j_stream';
+      client.activeJobStatus = 'running';
+      final queuedItem = client.enqueuePrompt(
+        prompt: 'Queued follow-up',
+        mode: ApprovalMode.askBeforeWrite,
+        includeIdeContext: true,
+        model: 'claude-sonnet-4',
+      );
+      client.chatNotifier.emit();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+      await tester.pump(const Duration(milliseconds: 50));
 
-    // Approvals tab empty state shows an icon alongside text.
-    await tester.tap(find.text('Approve'));
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(find.text('No pending approvals.'), findsOneWidget);
-    expect(find.byIcon(Icons.verified_user_outlined), findsWidgets);
+      // Streaming animation remains visible even when partial text has arrived.
+      expect(
+        find.byKey(const ValueKey('turn_streaming_r_stream')),
+        findsOneWidget,
+      );
+      expect(find.text('Streaming response...'), findsOneWidget);
 
-    // Prompt landing: controls sit at the bottom above composer, running chat has badge.
-    await tester.tap(find.text('Prompt'));
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(
-      find.byKey(const ValueKey('landing_composer_controls')),
-      findsOneWidget,
-    );
-    expect(
-      find.descendant(
-        of: find.byKey(const ValueKey('landing_composer_controls')),
-        matching: find.text('Default model'),
-      ),
-      findsOneWidget,
-    );
-    expect(
-      find.descendant(
-        of: find.byKey(const ValueKey('landing_composer_controls')),
-        matching: find.text('Ask Before Write'),
-      ),
-      findsOneWidget,
-    );
-    expect(find.text('Back'), findsNothing);
-    expect(find.byKey(const ValueKey('conv_running_c_run')), findsOneWidget);
-    expect(find.text('Running'), findsOneWidget);
+      // Queued prompt displays per-prompt model selector, edit, and delete buttons.
+      expect(find.byKey(const ValueKey('prompt_queue_panel')), findsOneWidget);
+      expect(find.text('1. Queued follow-up'), findsOneWidget);
+      expect(
+        find.byKey(ValueKey('queue_model_${queuedItem.id}')),
+        findsOneWidget,
+      );
+      expect(find.text('Claude Sonnet 4'), findsOneWidget);
 
-    // Clear running summary and inspect completed turn first (tools collapsed + timing).
-    client.conversations = [];
-    final started = DateTime(2026, 11, 28, 10, 0, 0);
-    final finishedTurn = PromptTurn(
-      requestId: 'r_done',
-      jobId: 'j_done',
-      adapter: 'agy',
-      prompt: 'Check repo',
-      status: 'completed',
-      startedAt: started,
-      completedAt: started.add(const Duration(milliseconds: 14200)),
-    );
-    finishedTurn.tools.addAll(['read_file', 'run_command']);
-    finishedTurn.output.write('All checks green.');
-    client.promptHistory.add(finishedTurn);
-    client.chatNotifier.emit();
-    await tester.pumpAndSettle();
-
-    // Tools start collapsed, expand on tap, and hide again on second tap.
-    expect(find.text('Used 2 tools • run_command'), findsOneWidget);
-    expect(find.text('read_file'), findsNothing);
-    await tester.tap(find.byKey(const ValueKey('tools_toggle_r_done')));
-    await tester.pumpAndSettle();
-    expect(find.text('read_file'), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('tools_toggle_r_done')));
-    await tester.pumpAndSettle();
-    expect(find.text('read_file'), findsNothing);
-
-    // Completed turn displays prompted clock time and task duration.
-    expect(find.byKey(const ValueKey('turn_timing_r_done')), findsOneWidget);
-    expect(find.textContaining('Prompted '), findsOneWidget);
-    expect(find.text('Took 14.2s'), findsOneWidget);
-
-    // Add active streaming turn + queued prompt and verify streaming indicator & queue UI.
-    final streamingTurn = PromptTurn(
-      requestId: 'r_stream',
-      jobId: 'j_stream',
-      adapter: 'agy',
-      prompt: 'Next task',
-      status: 'running',
-    );
-    streamingTurn.output.write('Partial streamed text...');
-    client.promptHistory.add(streamingTurn);
-    client.activeJobId = 'j_stream';
-    client.activeJobStatus = 'running';
-    final queuedItem = client.enqueuePrompt(
-      prompt: 'Queued follow-up',
-      mode: ApprovalMode.askBeforeWrite,
-      includeIdeContext: true,
-      model: 'claude-sonnet-4',
-    );
-    client.chatNotifier.emit();
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 250));
-    await tester.pump(const Duration(milliseconds: 50));
-
-    // Streaming animation remains visible even when partial text has arrived.
-    expect(
-      find.byKey(const ValueKey('turn_streaming_r_stream')),
-      findsOneWidget,
-    );
-    expect(find.text('Streaming response...'), findsOneWidget);
-
-    // Queued prompt displays per-prompt model selector, edit, and delete buttons.
-    expect(find.byKey(const ValueKey('prompt_queue_panel')), findsOneWidget);
-    expect(find.text('1. Queued follow-up'), findsOneWidget);
-    expect(
-      find.byKey(ValueKey('queue_model_${queuedItem.id}')),
-      findsOneWidget,
-    );
-    expect(find.text('Claude Sonnet 4'), findsOneWidget);
-
-    Future<void> pumpFrames() async {
-      for (var k = 0; k < 5; k++) {
-        await tester.pump(const Duration(milliseconds: 100));
+      Future<void> pumpFrames() async {
+        for (var k = 0; k < 5; k++) {
+          await tester.pump(const Duration(milliseconds: 100));
+        }
       }
-    }
 
-    await tester.tap(find.byKey(ValueKey('queue_model_${queuedItem.id}')));
-    await pumpFrames();
-    expect(find.text('Model for queued prompt'), findsOneWidget);
-    await tester.tap(find.text('Gemini 2.5 Pro').last);
-    await pumpFrames();
-    expect(queuedItem.model, 'gemini-2.5-pro');
-    expect(client.selectedModel, isNull);
+      await tester.tap(find.byKey(ValueKey('queue_model_${queuedItem.id}')));
+      await pumpFrames();
+      expect(find.text('Model for queued prompt'), findsOneWidget);
+      await tester.tap(find.text('Gemini 2.5 Pro').last);
+      await pumpFrames();
+      expect(queuedItem.model, 'gemini-2.5-pro');
+      expect(client.selectedModel, isNull);
 
-    await tester.tap(find.byKey(ValueKey('queue_delete_${queuedItem.id}')));
-    await pumpFrames();
-    expect(client.promptQueue, isEmpty);
-  });
+      await tester.tap(find.byKey(ValueKey('queue_delete_${queuedItem.id}')));
+      await pumpFrames();
+      expect(client.promptQueue, isEmpty);
+    },
+  );
 }

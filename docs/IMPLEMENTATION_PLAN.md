@@ -31,6 +31,7 @@ hippo/
 ## 2. Phased Delivery Plan
 
 ### Phase 0: Discovery & Protocol Freeze
+
 **Goal**: Eliminate uncertainty around target CLI/quota interfaces and lock the wire protocol before writing feature code.
 
 - **Tasks**:
@@ -48,6 +49,7 @@ hippo/
 ---
 
 ### Phase 1: Security, Pairing & Cross-Network Transport
+
 **Goal**: Establish zero-trust encrypted connectivity between `hippo-app` (or CLI test client) and `hippo-daemon`, both directly and via `hippo-relay`.
 
 - **Tasks**:
@@ -67,6 +69,7 @@ hippo/
 ---
 
 ### Phase 2: Workspace Engine, CLI Agent Runner & Approval Gates
+
 **Goal**: Execute real prompts safely on allowlisted local repositories with diff/file inspection, approval pauses, and SQLite event replay.
 
 - **Tasks**:
@@ -89,6 +92,7 @@ hippo/
 ---
 
 ### Phase 3: Quota Tracking & Reset Notification Engine
+
 **Goal**: Provide accurate, transparent token/quota visibility and timely reset alerts across platforms.
 
 - **Tasks**:
@@ -105,6 +109,7 @@ hippo/
 ---
 
 ### Phase 4: Flutter Mobile App (`hippo-app`)
+
 **Goal**: Deliver a clean, fast Android/iOS client focused on remote prompting, diff review, quick edits, approvals, and quota tracking.
 
 - **Tasks**:
@@ -127,6 +132,7 @@ hippo/
 ---
 
 ### Phase 5: Thin IDE Extension Bridge (`hippo-ext`)
+
 **Goal**: Enrich `hippo-daemon` with live VS Code / Antigravity workspace state without making the IDE a single point of failure.
 
 - **Tasks**:
@@ -140,6 +146,7 @@ hippo/
 ---
 
 ### Phase 6: Packaging, Service Installers & Future Adapters
+
 **Goal**: Make cross-OS installation effortless and validate extensibility with a second AI adapter.
 
 - **Tasks**:

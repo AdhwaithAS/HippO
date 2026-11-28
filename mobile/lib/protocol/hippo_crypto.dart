@@ -4,8 +4,24 @@ import 'dart:typed_data';
 import 'package:cryptography/cryptography.dart';
 
 const List<int> _handshakeDomain = [
-  0x68, 0x69, 0x70, 0x70, 0x6f, 0x2d, 0x68, 0x61, 0x6e,
-  0x64, 0x73, 0x68, 0x61, 0x6b, 0x65, 0x2d, 0x76, 0x31,
+  0x68,
+  0x69,
+  0x70,
+  0x70,
+  0x6f,
+  0x2d,
+  0x68,
+  0x61,
+  0x6e,
+  0x64,
+  0x73,
+  0x68,
+  0x61,
+  0x6b,
+  0x65,
+  0x2d,
+  0x76,
+  0x31,
 ]; // "hippo-handshake-v1"
 final List<int> _pairProofDomain = utf8.encode('hippo-pair-proof-v1');
 final List<int> _relayClientDomain = utf8.encode('hippo-relay-client-v1');
@@ -42,15 +58,15 @@ class PairingBundle {
   });
 
   PairingBundle withoutPairingSecret() => PairingBundle(
-        version: version,
-        hostId: hostId,
-        hostName: hostName,
-        hostEd25519Pk: hostEd25519Pk,
-        directUrls: directUrls,
-        relayUrl: relayUrl,
-        pairingSecret: '',
-        expiresAtUnix: expiresAtUnix,
-      );
+    version: version,
+    hostId: hostId,
+    hostName: hostName,
+    hostEd25519Pk: hostEd25519Pk,
+    directUrls: directUrls,
+    relayUrl: relayUrl,
+    pairingSecret: '',
+    expiresAtUnix: expiresAtUnix,
+  );
 
   void validate() {
     if (version != 1) {
@@ -96,26 +112,26 @@ class PairingBundle {
   }
 
   Map<String, dynamic> toJson() => {
-        'version': version,
-        'host_id': hostId,
-        'host_name': hostName,
-        'host_ed25519_pk': hostEd25519Pk,
-        'direct_urls': directUrls,
-        'relay_url': relayUrl,
-        'pairing_secret': pairingSecret,
-        'expires_at_unix': expiresAtUnix,
-      };
+    'version': version,
+    'host_id': hostId,
+    'host_name': hostName,
+    'host_ed25519_pk': hostEd25519Pk,
+    'direct_urls': directUrls,
+    'relay_url': relayUrl,
+    'pairing_secret': pairingSecret,
+    'expires_at_unix': expiresAtUnix,
+  };
 
   factory PairingBundle.fromJson(Map<String, dynamic> map) => PairingBundle(
-        version: map['version'] as int,
-        hostId: map['host_id'] as String,
-        hostName: map['host_name'] as String,
-        hostEd25519Pk: map['host_ed25519_pk'] as String,
-        directUrls: (map['direct_urls'] as List).cast<String>(),
-        relayUrl: map['relay_url'] as String?,
-        pairingSecret: map['pairing_secret'] as String? ?? '',
-        expiresAtUnix: map['expires_at_unix'] as int,
-      );
+    version: map['version'] as int,
+    hostId: map['host_id'] as String,
+    hostName: map['host_name'] as String,
+    hostEd25519Pk: map['host_ed25519_pk'] as String,
+    directUrls: (map['direct_urls'] as List).cast<String>(),
+    relayUrl: map['relay_url'] as String?,
+    pairingSecret: map['pairing_secret'] as String? ?? '',
+    expiresAtUnix: map['expires_at_unix'] as int,
+  );
 }
 
 class EncryptedFrame {
@@ -125,14 +141,14 @@ class EncryptedFrame {
   EncryptedFrame({required this.seq, required this.ciphertextB64});
 
   Map<String, dynamic> toJson() => {
-        'seq': seq,
-        'ciphertext_b64': ciphertextB64,
-      };
+    'seq': seq,
+    'ciphertext_b64': ciphertextB64,
+  };
 
   factory EncryptedFrame.fromJson(Map<String, dynamic> map) => EncryptedFrame(
-        seq: map['seq'] as int,
-        ciphertextB64: map['ciphertext_b64'] as String,
-      );
+    seq: map['seq'] as int,
+    ciphertextB64: map['ciphertext_b64'] as String,
+  );
 }
 
 class SessionCipher {
@@ -144,13 +160,9 @@ class SessionCipher {
   int _sendSeq = 0;
   int _recvSeq = 0;
 
-  SessionCipher(
-    String hostId,
-    String clientId,
-    this._c2hKey,
-    this._h2cKey,
-  )   : _hostIdBytes = _uuidBytes(hostId),
-        _clientIdBytes = _uuidBytes(clientId);
+  SessionCipher(String hostId, String clientId, this._c2hKey, this._h2cKey)
+    : _hostIdBytes = _uuidBytes(hostId),
+      _clientIdBytes = _uuidBytes(clientId);
 
   Future<EncryptedFrame> encrypt(List<int> plaintext) async {
     _sendSeq += 1;
@@ -166,10 +178,7 @@ class SessionCipher {
     final combined = Uint8List(box.cipherText.length + box.mac.bytes.length)
       ..setAll(0, box.cipherText)
       ..setAll(box.cipherText.length, box.mac.bytes);
-    return EncryptedFrame(
-      seq: seq,
-      ciphertextB64: base64Encode(combined),
-    );
+    return EncryptedFrame(seq: seq, ciphertextB64: base64Encode(combined));
   }
 
   Future<List<int>> decrypt(EncryptedFrame frame) async {
@@ -298,10 +307,10 @@ Future<ClientHandshakeResult> startClientHandshake({
   String? pairingProofB64;
   if (pairingSecret != null && pairingSecret.isNotEmpty) {
     final hmac = Hmac.sha256();
-    final mac = await hmac.calculateMac(
-      <int>[..._pairProofDomain, ...transcript],
-      secretKey: SecretKey(utf8.encode(pairingSecret)),
-    );
+    final mac = await hmac.calculateMac(<int>[
+      ..._pairProofDomain,
+      ...transcript,
+    ], secretKey: SecretKey(utf8.encode(pairingSecret)));
     pairingProofB64 = base64Encode(mac.bytes);
   }
 
@@ -344,8 +353,9 @@ Future<SessionCipher> finishClientHandshake(
     throw StateError('HandshakeAck host/client mismatch');
   }
 
-  final hostEphBytes =
-      base64Decode(ackJson['host_ephemeral_x25519_pk'] as String);
+  final hostEphBytes = base64Decode(
+    ackJson['host_ephemeral_x25519_pk'] as String,
+  );
   final hostNonce = base64Decode(ackJson['host_nonce_b64'] as String);
   final sigBytes = base64Decode(ackJson['signature_b64'] as String);
 
@@ -417,11 +427,11 @@ List<int> _handshakeInitTranscript({
 }
 
 List<int> _u32be(int v) => <int>[
-      (v >> 24) & 0xff,
-      (v >> 16) & 0xff,
-      (v >> 8) & 0xff,
-      v & 0xff,
-    ];
+  (v >> 24) & 0xff,
+  (v >> 16) & 0xff,
+  (v >> 8) & 0xff,
+  v & 0xff,
+];
 
 List<int> _u64be(int v) {
   final hi = (v ~/ 0x100000000) & 0xffffffff;

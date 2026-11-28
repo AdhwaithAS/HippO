@@ -15,5 +15,5 @@ window.HIPPO_DOCS_CONFIG = {
   posterSrc: null,
   captionsSrc: null,
   videoTitle: "Hippo end-to-end mobile workflow walkthrough",
-  videoDuration: null
+  videoDuration: null,
 };

@@ -46,7 +46,7 @@ window.HIPPO_DOCS_CONFIG = {
   webmSrc: "assets/demo.webm",
   posterSrc: "assets/demo-poster.jpg",
   captionsSrc: "assets/demo-en.vtt",
-  videoTitle: "Hippo end-to-end mobile workflow walkthrough"
+  videoTitle: "Hippo end-to-end mobile workflow walkthrough",
 };
 ```
 

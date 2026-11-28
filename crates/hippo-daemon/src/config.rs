@@ -223,7 +223,10 @@ pub fn save_workspaces(paths: &HippoPaths, ws: &WorkspacesConfig) -> Result<()> 
 }
 
 pub fn write_lockfile(paths: &HippoPaths, lock: &DaemonLockfile) -> Result<()> {
-    write_restricted(&paths.daemon_lockfile(), &serde_json::to_string_pretty(lock)?)
+    write_restricted(
+        &paths.daemon_lockfile(),
+        &serde_json::to_string_pretty(lock)?,
+    )
 }
 
 fn save_toml_restricted<T: Serialize>(path: &Path, val: &T) -> Result<()> {
@@ -237,10 +240,7 @@ fn write_restricted(path: &Path, contents: &str) -> Result<()> {
         use std::io::Write;
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
         let parent = path.parent().unwrap_or_else(|| Path::new("."));
-        let file_name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("hippo");
+        let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("hippo");
         let tmp_path = parent.join(format!(".{file_name}.{}.tmp", Uuid::new_v4()));
         let mut f = fs::OpenOptions::new()
             .write(true)

@@ -181,10 +181,7 @@ class HippoClient extends ChangeNotifier {
   bool isConversationRunning(String conversationId) =>
       conversationRunningStatus(conversationId) != null;
 
-  void _setLocalConversationStatus(
-    String? conversationId,
-    String? nextStatus,
-  ) {
+  void _setLocalConversationStatus(String? conversationId, String? nextStatus) {
     if (conversationId == null || conversationId.isEmpty) return;
     var changed = false;
     conversations = [
@@ -223,10 +220,10 @@ class HippoClient extends ChangeNotifier {
     ResetAlertScheduler? alerts,
     BiometricGuard? biometrics,
     bool allowLoopback = false,
-  })  : _kv = store ?? SecureKeyValueStore(),
-        _alerts = alerts ?? LocalResetAlertScheduler(),
-        _biometrics = biometrics ?? LocalBiometricGuard(),
-        _allowLoopback = allowLoopback;
+  }) : _kv = store ?? SecureKeyValueStore(),
+       _alerts = alerts ?? LocalResetAlertScheduler(),
+       _biometrics = biometrics ?? LocalBiometricGuard(),
+       _allowLoopback = allowLoopback;
 
   @override
   void dispose() {
@@ -433,13 +430,16 @@ class HippoClient extends ChangeNotifier {
     if (host == null) return;
     final cleanedDirect = directUrls
         .map((u) => u.trim())
-        .where((u) =>
-            u.isNotEmpty &&
-            !isLoopbackUrl(u) &&
-            (u.startsWith('ws://') || u.startsWith('wss://')))
+        .where(
+          (u) =>
+              u.isNotEmpty &&
+              !isLoopbackUrl(u) &&
+              (u.startsWith('ws://') || u.startsWith('wss://')),
+        )
         .toList();
     final rawRelay = relayUrl?.trim();
-    final cleanedRelay = (rawRelay != null &&
+    final cleanedRelay =
+        (rawRelay != null &&
             rawRelay.isNotEmpty &&
             (rawRelay.startsWith('ws://') || rawRelay.startsWith('wss://')))
         ? rawRelay
@@ -517,8 +517,7 @@ class HippoClient extends ChangeNotifier {
 
     final nonLoopbackDirect = host.directUrls
         .where(
-          (u) =>
-              u.trim().isNotEmpty && (_allowLoopback || !isLoopbackUrl(u)),
+          (u) => u.trim().isNotEmpty && (_allowLoopback || !isLoopbackUrl(u)),
         )
         .toList();
     final hasRelay = host.relayUrl != null && host.relayUrl!.trim().isNotEmpty;
@@ -617,7 +616,9 @@ class HippoClient extends ChangeNotifier {
           _emitDomains(connection: true);
         },
         onDone: () {
-          debugPrint('HippoClient: socket closed (status=$status, msg=$statusMessage)');
+          debugPrint(
+            'HippoClient: socket closed (status=$status, msg=$statusMessage)',
+          );
           _handshakeTimer?.cancel();
           if (status == ConnectionStatus.connected ||
               status == ConnectionStatus.connecting) {
@@ -986,10 +987,10 @@ class HippoClient extends ChangeNotifier {
         activeJobStatus = turns.isNotEmpty ? turns.last.status : 'idle';
         activeJobId =
             (turns.isNotEmpty &&
-                    (turns.last.status == 'running' ||
-                        turns.last.status == 'waiting_approval'))
-                ? turns.last.jobId
-                : null;
+                (turns.last.status == 'running' ||
+                    turns.last.status == 'waiting_approval'))
+            ? turns.last.jobId
+            : null;
         _emitDomains(chat: true);
         break;
       case 'job_event_envelope':
@@ -1161,10 +1162,7 @@ class HippoClient extends ChangeNotifier {
     if (trimmed.isEmpty) return;
     conversations = [
       for (final conv in conversations)
-        if (conv.id == conversationId)
-          conv.copyWith(title: trimmed)
-        else
-          conv,
+        if (conv.id == conversationId) conv.copyWith(title: trimmed) else conv,
     ];
     _emitDomains(chat: true);
     await sendRpc({
@@ -1175,8 +1173,9 @@ class HippoClient extends ChangeNotifier {
   }
 
   Future<void> deleteConversation(String conversationId) async {
-    conversations =
-        conversations.where((conv) => conv.id != conversationId).toList();
+    conversations = conversations
+        .where((conv) => conv.id != conversationId)
+        .toList();
     if (activeConversationId == conversationId) {
       activeConversationId = null;
       activeJobId = null;
@@ -1226,11 +1225,7 @@ class HippoClient extends ChangeNotifier {
     return item;
   }
 
-  void updateQueuedPrompt(
-    String id, {
-    String? prompt,
-    ApprovalMode? mode,
-  }) {
+  void updateQueuedPrompt(String id, {String? prompt, ApprovalMode? mode}) {
     for (final item in promptQueue) {
       if (item.id == id) {
         if (prompt != null && prompt.trim().isNotEmpty) {
@@ -1266,7 +1261,9 @@ class HippoClient extends ChangeNotifier {
   void reorderQueuedPrompts(int oldIndex, int newIndex) {
     if (oldIndex < 0 || oldIndex >= promptQueue.length) return;
     if (newIndex > oldIndex) newIndex -= 1;
-    if (newIndex < 0 || newIndex >= promptQueue.length || newIndex == oldIndex) {
+    if (newIndex < 0 ||
+        newIndex >= promptQueue.length ||
+        newIndex == oldIndex) {
       return;
     }
     final moved = promptQueue.removeAt(oldIndex);

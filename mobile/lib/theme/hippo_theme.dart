@@ -115,10 +115,9 @@ class HippoTheme {
           return IconThemeData(color: muted, size: 22);
         }),
       ),
-      textTheme: ThemeData(brightness: brightness).textTheme.apply(
-            bodyColor: onBg,
-            displayColor: onBg,
-          ),
+      textTheme: ThemeData(
+        brightness: brightness,
+      ).textTheme.apply(bodyColor: onBg, displayColor: onBg),
     );
   }
 }

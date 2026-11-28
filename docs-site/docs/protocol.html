@@ -1,412 +1,801 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="color-scheme" content="light dark" />
-  <script>
-    try {
-      var s = localStorage.getItem('color-scheme');
-      if (s === 'light' || s === 'dark') {
-        document.querySelector('meta[name="color-scheme"]').setAttribute('content', s);
-      }
-    } catch (e) {}
-  </script>
-  <title>Wire Protocol (v1) | Hippo</title>
-  <meta name="description" content="Hippo v1 wire protocol: CLI adapter flags, RelayEnvelope routing, ClientMessage and HostMessage RPCs, JobEvents, and IDE bridge IPC." />
-  <link rel="canonical" href="https://adhwaithas.github.io/hippo/docs/protocol.html" />
-  <link rel="icon" type="image/svg+xml" href="../assets/favicon.svg" />
-  <link rel="preload" href="../assets/fonts/instrument-sans-400_700-normal.woff2" as="font" type="font/woff2" crossorigin />
-  <link rel="preload" href="../assets/fonts/jetbrains-mono-400_600-normal.woff2" as="font" type="font/woff2" crossorigin />
-  <meta property="og:type" content="article" />
-  <meta property="og:title" content="Wire Protocol (v1) | Hippo" />
-  <meta property="og:description" content="Relay envelopes, RPC schemas, streaming JobEvent types, and CLI runner discovery flags." />
-  <meta property="og:image" content="https://adhwaithas.github.io/hippo/assets/og.png" />
-  <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="Wire Protocol (v1) | Hippo" />
-  <meta name="twitter:description" content="Complete v1 RPC schema and transport framing in crates/hippo-proto." />
-  <meta name="twitter:image" content="https://adhwaithas.github.io/hippo/assets/og.png" />
-  <link rel="stylesheet" href="../assets/style.css" />
-</head>
-<body>
-  <a class="skip-link" href="#main-heading">Skip to content</a>
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <script>
+      try {
+        const s = localStorage.getItem("color-scheme");
+        if (s === "light" || s === "dark") {
+          document
+            .querySelector('meta[name="color-scheme"]')
+            .setAttribute("content", s);
+        }
+      } catch {}
+    </script>
+    <title>Wire Protocol (v1) | Hippo</title>
+    <meta
+      name="description"
+      content="Hippo v1 wire protocol: CLI adapter flags, RelayEnvelope routing, ClientMessage and HostMessage RPCs, JobEvents, and IDE bridge IPC."
+    >
+    <link
+      rel="canonical"
+      href="https://adhwaithas.github.io/hippo/docs/protocol.html"
+    >
+    <link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+    <link
+      rel="preload"
+      href="../assets/fonts/instrument-sans-400_700-normal.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    >
+    <link
+      rel="preload"
+      href="../assets/fonts/jetbrains-mono-400_600-normal.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    >
+    <meta property="og:type" content="article">
+    <meta property="og:title" content="Wire Protocol (v1) | Hippo">
+    <meta
+      property="og:description"
+      content="Relay envelopes, RPC schemas, streaming JobEvent types, and CLI runner discovery flags."
+    >
+    <meta
+      property="og:image"
+      content="https://adhwaithas.github.io/hippo/assets/og.png"
+    >
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="Wire Protocol (v1) | Hippo">
+    <meta
+      name="twitter:description"
+      content="Complete v1 RPC schema and transport framing in crates/hippo-proto."
+    >
+    <meta
+      name="twitter:image"
+      content="https://adhwaithas.github.io/hippo/assets/og.png"
+    >
+    <link rel="stylesheet" href="../assets/style.css">
+  </head>
+  <body>
+    <a class="skip-link" href="#main-heading">Skip to content</a>
 
-  <header class="site-header">
-    <div class="container header-inner">
-      <a class="brand-link" href="../index.html">
-        <img class="brand-avatar" src="../assets/hippo-mascot.jpg" alt="Hippo armored mascot emblem" width="32" height="32" />
-        <span>hippo</span>
-        <span class="brand-version">v0.1.0</span>
-      </a>
+    <header class="site-header">
+      <div class="container header-inner">
+        <a class="brand-link" href="../index.html">
+          <img
+            class="brand-avatar"
+            src="../assets/hippo-mascot.jpg"
+            alt="Hippo armored mascot emblem"
+            width="32"
+            height="32"
+          >
+          <span>hippo</span>
+          <span class="brand-version">v0.1.0</span>
+        </a>
 
-      <nav class="site-nav" aria-label="Primary">
-        <ul class="nav-list">
-          <li><a href="../index.html">Overview</a></li>
-          <li><a href="../index.html#walkthrough">Walkthrough</a></li>
-          <li><a href="../index.html#install">Install</a></li>
-          <li><a href="cli.html">CLI</a></li>
-          <li><a href="security.html">Security</a></li>
-          <li><a href="protocol.html" aria-current="page">Protocol</a></li>
-          <li><a href="contributing.html">Contributing</a></li>
-        </ul>
-
-        <div class="header-actions">
-          <button type="button" class="theme-toggle" data-theme-toggle>
-            <span class="state-to-light">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <circle cx="12" cy="12" r="4"/>
-                <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
-              </svg>
-              <span class="visually-hidden">Switch to light theme</span>
-            </span>
-            <span class="state-to-dark">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
-              </svg>
-              <span class="visually-hidden">Switch to dark theme</span>
-            </span>
-          </button>
-
-          <a class="repo-link" href="https://github.com/adhwaithAS/hippo" target="_blank" rel="noopener noreferrer" aria-label="GitHub repository">
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-              <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/>
-            </svg>
-            <span class="repo-link-label">GitHub</span>
-          </a>
-
-          <button type="button" class="menu-toggle" data-menu-toggle aria-expanded="false" aria-controls="mobile-menu" aria-label="Toggle navigation menu">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true">
-              <path d="M4 7h16M4 12h16M4 17h16"/>
-            </svg>
-          </button>
-        </div>
-      </nav>
-    </div>
-  </header>
-
-  <div id="mobile-menu" class="mobile-menu-drawer" hidden>
-    <nav aria-label="Mobile navigation">
-      <ul class="mobile-nav-list">
-        <li><a href="../index.html">Overview</a></li>
-        <li><a href="cli.html">CLI Reference</a></li>
-        <li><a href="security.html">Security Model</a></li>
-        <li><a href="protocol.html" aria-current="page">Wire Protocol</a></li>
-        <li><a href="contributing.html">Contributing</a></li>
-      </ul>
-    </nav>
-  </div>
-
-  <main id="main">
-    <div class="container doc-shell">
-      <aside class="doc-sidebar" aria-label="Documentation navigation">
-        <div class="sidebar-group desktop-toc">
-          <span class="sidebar-heading">Guides</span>
-          <ul class="sidebar-links">
-            <li><a href="cli.html">CLI Reference</a></li>
-            <li><a href="security.html">Security Model</a></li>
-            <li><a href="protocol.html" aria-current="page">Wire Protocol</a></li>
+        <nav class="site-nav" aria-label="Primary">
+          <ul class="nav-list">
+            <li><a href="../index.html">Overview</a></li>
+            <li><a href="../index.html#walkthrough">Walkthrough</a></li>
+            <li><a href="../index.html#install">Install</a></li>
+            <li><a href="cli.html">CLI</a></li>
+            <li><a href="security.html">Security</a></li>
+            <li><a href="protocol.html" aria-current="page">Protocol</a></li>
             <li><a href="contributing.html">Contributing</a></li>
           </ul>
-        </div>
 
-        <div class="sidebar-group desktop-toc">
-          <span class="sidebar-heading">On this page</span>
-          <ul class="sidebar-links">
-            <li><a href="#cli-adapters" data-toc-link>CLI Discovery &amp; Flags</a></li>
-            <li><a href="#relay-envelopes" data-toc-link>Relay Envelopes</a></li>
-            <li><a href="#client-rpc" data-toc-link>ClientMessage RPCs</a></li>
-            <li><a href="#host-rpc" data-toc-link>HostMessage Events</a></li>
-            <li><a href="#job-events" data-toc-link>JobEvent &amp; Status</a></li>
-            <li><a href="#ide-ipc" data-toc-link>IDE Bridge IPC</a></li>
-          </ul>
-        </div>
+          <div class="header-actions">
+            <button type="button" class="theme-toggle" data-theme-toggle>
+              <span class="state-to-light">
+                <svg
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.75"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <circle cx="12" cy="12" r="4" />
+                  <path
+                    d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"
+                  />
+                </svg>
+                <span class="visually-hidden">Switch to light theme</span>
+              </span>
+              <span class="state-to-dark">
+                <svg
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.75"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+                </svg>
+                <span class="visually-hidden">Switch to dark theme</span>
+              </span>
+            </button>
 
-        <details class="mobile-toc">
-          <summary>On this page</summary>
-          <ul>
-            <li><a href="#cli-adapters">CLI Discovery &amp; Flags</a></li>
-            <li><a href="#relay-envelopes">Relay Envelopes</a></li>
-            <li><a href="#client-rpc">ClientMessage RPCs</a></li>
-            <li><a href="#host-rpc">HostMessage Events</a></li>
-            <li><a href="#job-events">JobEvent &amp; Status</a></li>
-            <li><a href="#ide-ipc">IDE Bridge IPC</a></li>
-          </ul>
-        </details>
-      </aside>
+            <a
+              class="repo-link"
+              href="https://github.com/adhwaithAS/hippo"
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="GitHub repository"
+            >
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 16 16"
+                fill="currentColor"
+                aria-hidden="true"
+              >
+                <path
+                  d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z"
+                />
+              </svg>
+              <span class="repo-link-label">GitHub</span>
+            </a>
 
-      <article class="doc-article">
-        <header class="doc-header">
-          <span class="section-num">Protocol / crates/hippo-proto</span>
-          <h1 id="main-heading" tabindex="-1">Wire Protocol (v1)</h1>
-          <p>All shared message types, relay envelopes, and error codes are defined in <code>crates/hippo-proto/src/messages.rs</code> and mirrored by the Dart client in <code>mobile/lib/protocol/hippo_messages.dart</code>.</p>
-        </header>
+            <button
+              type="button"
+              class="menu-toggle"
+              data-menu-toggle
+              aria-expanded="false"
+              aria-controls="mobile-menu"
+              aria-label="Toggle navigation menu"
+            >
+              <svg
+                width="20"
+                height="20"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.75"
+                stroke-linecap="round"
+                aria-hidden="true"
+              >
+                <path d="M4 7h16M4 12h16M4 17h16" />
+              </svg>
+            </button>
+          </div>
+        </nav>
+      </div>
+    </header>
 
-        <h2 id="cli-adapters">CLI Discovery &amp; Runner Flags</h2>
-        <p><code>hippo-daemon</code> executes AI CLI tools via subprocess streaming JSON rather than scraping terminal ANSI text. Each adapter maps <code>ApprovalMode</code> (<code>read_only</code>, <code>ask_before_write</code>, <code>auto_safe</code>) to native CLI flags:</p>
+    <div id="mobile-menu" class="mobile-menu-drawer" hidden>
+      <nav aria-label="Mobile navigation">
+        <ul class="mobile-nav-list">
+          <li><a href="../index.html">Overview</a></li>
+          <li><a href="cli.html">CLI Reference</a></li>
+          <li><a href="security.html">Security Model</a></li>
+          <li><a href="protocol.html" aria-current="page">Wire Protocol</a></li>
+          <li><a href="contributing.html">Contributing</a></li>
+        </ul>
+      </nav>
+    </div>
 
-        <div tabindex="0" role="region" aria-labelledby="cli-flags-cap" class="table-wrap table-stack">
-          <table>
-            <caption id="cli-flags-cap">CLI execution flags per adapter</caption>
-            <thead>
-              <tr>
-                <th scope="col">Adapter</th>
-                <th scope="col">Plan / Read-Only</th>
-                <th scope="col">Auto-Safe / Approved</th>
-                <th scope="col">Continuity</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <th scope="row">Antigravity (<code>agy</code>)</th>
-                <td data-label="Plan"><code>--output-format stream-json --mode plan</code></td>
-                <td data-label="Auto-Safe"><code>--dangerously-skip-permissions --sandbox</code> (AutoSafe)</td>
-                <td data-label="Continuity">Warm pool via <code>--input-format stream-json --conversation &lt;id&gt;</code></td>
-              </tr>
-              <tr>
-                <th scope="row">Claude Code (<code>claude</code>)</th>
-                <td data-label="Plan"><code>--output-format stream-json --verbose --include-partial-messages --permission-mode plan</code></td>
-                <td data-label="Auto-Safe"><code>--permission-mode acceptEdits</code> or <code>bypassPermissions</code></td>
-                <td data-label="Continuity"><code>--resume &lt;conversation_id&gt;</code></td>
-              </tr>
-              <tr>
-                <th scope="row">OpenAI Codex (<code>codex</code>)</th>
-                <td data-label="Plan"><code>exec --json --sandbox read-only</code></td>
-                <td data-label="Auto-Safe"><code>exec --json --sandbox workspace-write</code></td>
-                <td data-label="Continuity">Stateless per execution</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+    <main id="main">
+      <div class="container doc-shell">
+        <aside class="doc-sidebar" aria-label="Documentation navigation">
+          <div class="sidebar-group desktop-toc">
+            <span class="sidebar-heading">Guides</span>
+            <ul class="sidebar-links">
+              <li><a href="cli.html">CLI Reference</a></li>
+              <li><a href="security.html">Security Model</a></li>
+              <li>
+                <a href="protocol.html" aria-current="page">Wire Protocol</a>
+              </li>
+              <li><a href="contributing.html">Contributing</a></li>
+            </ul>
+          </div>
 
-        <h2 id="relay-envelopes">Relay Envelopes (<code>RelayEnvelope</code>)</h2>
-        <p>When communicating through <code>hippo-relay</code>, peers authenticate using a signed challenge nonce (<code>hippo-relay-host-v1</code> or <code>hippo-relay-client-v1</code>) and then exchange <code>Route</code> envelopes:</p>
-<pre><code>{
+          <div class="sidebar-group desktop-toc">
+            <span class="sidebar-heading">On this page</span>
+            <ul class="sidebar-links">
+              <li>
+                <a href="#cli-adapters" data-toc-link
+                  >CLI Discovery &amp; Flags</a
+                >
+              </li>
+              <li>
+                <a href="#relay-envelopes" data-toc-link>Relay Envelopes</a>
+              </li>
+              <li>
+                <a href="#client-rpc" data-toc-link>ClientMessage RPCs</a>
+              </li>
+              <li><a href="#host-rpc" data-toc-link>HostMessage Events</a></li>
+              <li>
+                <a href="#job-events" data-toc-link>JobEvent &amp; Status</a>
+              </li>
+              <li><a href="#ide-ipc" data-toc-link>IDE Bridge IPC</a></li>
+            </ul>
+          </div>
+
+          <details class="mobile-toc">
+            <summary>On this page</summary>
+            <ul>
+              <li><a href="#cli-adapters">CLI Discovery &amp; Flags</a></li>
+              <li><a href="#relay-envelopes">Relay Envelopes</a></li>
+              <li><a href="#client-rpc">ClientMessage RPCs</a></li>
+              <li><a href="#host-rpc">HostMessage Events</a></li>
+              <li><a href="#job-events">JobEvent &amp; Status</a></li>
+              <li><a href="#ide-ipc">IDE Bridge IPC</a></li>
+            </ul>
+          </details>
+        </aside>
+
+        <article class="doc-article">
+          <header class="doc-header">
+            <span class="section-num">Protocol / crates/hippo-proto</span>
+            <h1 id="main-heading" tabindex="-1">Wire Protocol (v1)</h1>
+            <p>
+              All shared message types, relay envelopes, and error codes are
+              defined in <code>crates/hippo-proto/src/messages.rs</code> and
+              mirrored by the Dart client in
+              <code>mobile/lib/protocol/hippo_messages.dart</code>.
+            </p>
+          </header>
+
+          <h2 id="cli-adapters">CLI Discovery &amp; Runner Flags</h2>
+          <p>
+            <code>hippo-daemon</code> executes AI CLI tools via subprocess
+            streaming JSON rather than scraping terminal ANSI text. Each adapter
+            maps <code>ApprovalMode</code> (<code>read_only</code>,
+            <code>ask_before_write</code>, <code>auto_safe</code>) to native CLI
+            flags:
+          </p>
+
+          <div
+            tabindex="0"
+            role="region"
+            aria-labelledby="cli-flags-cap"
+            class="table-wrap table-stack"
+          >
+            <table>
+              <caption id="cli-flags-cap">
+                CLI execution flags per adapter
+              </caption>
+              <thead>
+                <tr>
+                  <th scope="col">Adapter</th>
+                  <th scope="col">Plan / Read-Only</th>
+                  <th scope="col">Auto-Safe / Approved</th>
+                  <th scope="col">Continuity</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row">Antigravity (<code>agy</code>)</th>
+                  <td data-label="Plan">
+                    <code>--output-format stream-json --mode plan</code>
+                  </td>
+                  <td data-label="Auto-Safe">
+                    <code>--dangerously-skip-permissions --sandbox</code>
+                    (AutoSafe)
+                  </td>
+                  <td data-label="Continuity">
+                    Warm pool via
+                    <code
+                      >--input-format stream-json --conversation
+                      &lt;id&gt;</code
+                    >
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row">Claude Code (<code>claude</code>)</th>
+                  <td data-label="Plan">
+                    <code
+                      >--output-format stream-json --verbose
+                      --include-partial-messages --permission-mode plan</code
+                    >
+                  </td>
+                  <td data-label="Auto-Safe">
+                    <code>--permission-mode acceptEdits</code> or
+                    <code>bypassPermissions</code>
+                  </td>
+                  <td data-label="Continuity">
+                    <code>--resume &lt;conversation_id&gt;</code>
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row">OpenAI Codex (<code>codex</code>)</th>
+                  <td data-label="Plan">
+                    <code>exec --json --sandbox read-only</code>
+                  </td>
+                  <td data-label="Auto-Safe">
+                    <code>exec --json --sandbox workspace-write</code>
+                  </td>
+                  <td data-label="Continuity">Stateless per execution</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <h2 id="relay-envelopes">
+            Relay Envelopes (<code>RelayEnvelope</code>)
+          </h2>
+          <p>
+            When communicating through <code>hippo-relay</code>, peers
+            authenticate using a signed challenge nonce (<code
+              >hippo-relay-host-v1</code
+            >
+            or <code>hippo-relay-client-v1</code>) and then exchange
+            <code>Route</code> envelopes:
+          </p>
+          <pre><code>{
   "type": "route",
   "host_id": "&lt;uuid&gt;",
   "client_id": "&lt;uuid&gt;",
   "kind": "handshake_init | handshake_ack | encrypted_frame",
   "payload_json": "{\"seq\":1,\"ciphertext_b64\":\"...\"}"
 }</code></pre>
-        <p>The relay also handles <code>challenge</code>, <code>register_host</code>, <code>register_client</code>, and <code>peer_offline</code> control frames without ever inspecting encrypted inner payloads.</p>
+          <p>
+            The relay also handles <code>challenge</code>,
+            <code>register_host</code>, <code>register_client</code>, and
+            <code>peer_offline</code> control frames without ever inspecting
+            encrypted inner payloads.
+          </p>
 
-        <h2 id="client-rpc">Client to Host RPCs (<code>ClientMessage</code>)</h2>
-        <p>Every variant is tagged with <code>"type"</code> in snake_case inside the decrypted AEAD frame:</p>
+          <h2 id="client-rpc">
+            Client to Host RPCs (<code>ClientMessage</code>)
+          </h2>
+          <p>
+            Every variant is tagged with <code>"type"</code> in snake_case
+            inside the decrypted AEAD frame:
+          </p>
 
-        <div tabindex="0" role="region" aria-labelledby="client-msg-cap" class="table-wrap table-stack">
-          <table>
-            <caption id="client-msg-cap">ClientMessage variants</caption>
-            <thead>
-              <tr>
-                <th scope="col">Type</th>
-                <th scope="col">Fields</th>
-                <th scope="col">Purpose</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <th scope="row"><code>ping</code></th>
-                <td data-label="Fields">None</td>
-                <td data-label="Purpose">Heartbeat check; triggers <code>Pong</code>.</td>
-              </tr>
-              <tr>
-                <th scope="row"><code>list_workspaces</code></th>
-                <td data-label="Fields">None</td>
-                <td data-label="Purpose">Returns allowlisted repositories and IDE link status.</td>
-              </tr>
-              <tr>
-                <th scope="row"><code>list_adapters</code></th>
-                <td data-label="Fields">None</td>
-                <td data-label="Purpose">Returns installed CLI adapters and selectable model options.</td>
-              </tr>
-              <tr>
-                <th scope="row"><code>get_tree</code></th>
-                <td data-label="Fields"><code>workspace_id</code>, <code>path</code></td>
-                <td data-label="Purpose">Lists entries inside a directory (excluding <code>.git</code>, <code>target</code>, <code>node_modules</code>).</td>
-              </tr>
-              <tr>
-                <th scope="row"><code>read_file</code></th>
-                <td data-label="Fields"><code>workspace_id</code>, <code>path</code></td>
-                <td data-label="Purpose">Reads UTF-8 file up to 512 KB, returning SHA-256 and <code>dirty_in_ide</code>.</td>
-              </tr>
-              <tr>
-                <th scope="row"><code>write_file</code></th>
-                <td data-label="Fields"><code>workspace_id</code>, <code>path</code>, <code>content</code>, <code>base_sha256</code>, <code>force_dirty</code></td>
-                <td data-label="Purpose">Writes file with optimistic SHA-256 and dirty-buffer concurrency checks.</td>
-              </tr>
-              <tr>
-                <th scope="row"><code>get_diff</code></th>
-                <td data-label="Fields"><code>workspace_id</code></td>
-                <td data-label="Purpose">Returns unstaged <code>git diff</code> (up to 1 MB).</td>
-              </tr>
-              <tr>
-                <th scope="row"><code>run_prompt</code></th>
-                <td data-label="Fields"><code>request_id</code>, <code>workspace_id</code>, <code>adapter</code>, <code>model</code>, <code>conversation_id</code>, <code>prompt</code>, <code>mode</code>, <code>include_ide_context</code></td>
-                <td data-label="Purpose">Starts an agent task and streams sequenced <code>JobEventEnvelope</code> updates.</td>
-              </tr>
-              <tr>
-                <th scope="row"><code>list_conversations</code> / <code>load_conversation</code></th>
-                <td data-label="Fields"><code>workspace_id</code> or <code>conversation_id</code></td>
-                <td data-label="Purpose">Lists or loads saved conversation turns from SQLite.</td>
-              </tr>
-              <tr>
-                <th scope="row"><code>rename_conversation</code> / <code>delete_conversation</code></th>
-                <td data-label="Fields"><code>conversation_id</code>, optional <code>title</code></td>
-                <td data-label="Purpose">Manages conversation history stored on host.</td>
-              </tr>
-              <tr>
-                <th scope="row"><code>resume_job</code> / <code>cancel_job</code></th>
-                <td data-label="Fields"><code>job_id</code>, optional <code>last_seen_seq</code></td>
-                <td data-label="Purpose">Replays missed events from SQLite or tears down the process tree.</td>
-              </tr>
-              <tr>
-                <th scope="row"><code>approval_decision</code></th>
-                <td data-label="Fields"><code>approval_id</code>, <code>approved</code>, <code>reason</code></td>
-                <td data-label="Purpose">Approves or rejects a pending mutation request.</td>
-              </tr>
-              <tr>
-                <th scope="row"><code>reset_session</code></th>
-                <td data-label="Fields"><code>workspace_id</code>, <code>adapter</code></td>
-                <td data-label="Purpose">Clears pooled persistent runner processes for an adapter/workspace pair.</td>
-              </tr>
-              <tr>
-                <th scope="row"><code>get_quotas</code> / <code>set_quota_budget</code></th>
-                <td data-label="Fields"><code>provider</code>, <code>max_requests</code>, <code>window_hours</code></td>
-                <td data-label="Purpose">Reads current quota buckets or updates custom request budgets.</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+          <div
+            tabindex="0"
+            role="region"
+            aria-labelledby="client-msg-cap"
+            class="table-wrap table-stack"
+          >
+            <table>
+              <caption id="client-msg-cap">
+                ClientMessage variants
+              </caption>
+              <thead>
+                <tr>
+                  <th scope="col">Type</th>
+                  <th scope="col">Fields</th>
+                  <th scope="col">Purpose</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row"><code>ping</code></th>
+                  <td data-label="Fields">None</td>
+                  <td data-label="Purpose">
+                    Heartbeat check; triggers <code>Pong</code>.
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>list_workspaces</code></th>
+                  <td data-label="Fields">None</td>
+                  <td data-label="Purpose">
+                    Returns allowlisted repositories and IDE link status.
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>list_adapters</code></th>
+                  <td data-label="Fields">None</td>
+                  <td data-label="Purpose">
+                    Returns installed CLI adapters and selectable model options.
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>get_tree</code></th>
+                  <td data-label="Fields">
+                    <code>workspace_id</code>, <code>path</code>
+                  </td>
+                  <td data-label="Purpose">
+                    Lists entries inside a directory (excluding
+                    <code>.git</code>, <code>target</code>,
+                    <code>node_modules</code>).
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>read_file</code></th>
+                  <td data-label="Fields">
+                    <code>workspace_id</code>, <code>path</code>
+                  </td>
+                  <td data-label="Purpose">
+                    Reads UTF-8 file up to 512 KB, returning SHA-256 and
+                    <code>dirty_in_ide</code>.
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>write_file</code></th>
+                  <td data-label="Fields">
+                    <code>workspace_id</code>, <code>path</code>,
+                    <code>content</code>, <code>base_sha256</code>,
+                    <code>force_dirty</code>
+                  </td>
+                  <td data-label="Purpose">
+                    Writes file with optimistic SHA-256 and dirty-buffer
+                    concurrency checks.
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>get_diff</code></th>
+                  <td data-label="Fields"><code>workspace_id</code></td>
+                  <td data-label="Purpose">
+                    Returns unstaged <code>git diff</code> (up to 1 MB).
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>run_prompt</code></th>
+                  <td data-label="Fields">
+                    <code>request_id</code>, <code>workspace_id</code>,
+                    <code>adapter</code>, <code>model</code>,
+                    <code>conversation_id</code>, <code>prompt</code>,
+                    <code>mode</code>, <code>include_ide_context</code>
+                  </td>
+                  <td data-label="Purpose">
+                    Starts an agent task and streams sequenced
+                    <code>JobEventEnvelope</code> updates.
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row">
+                    <code>list_conversations</code> /
+                    <code>load_conversation</code>
+                  </th>
+                  <td data-label="Fields">
+                    <code>workspace_id</code> or <code>conversation_id</code>
+                  </td>
+                  <td data-label="Purpose">
+                    Lists or loads saved conversation turns from SQLite.
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row">
+                    <code>rename_conversation</code> /
+                    <code>delete_conversation</code>
+                  </th>
+                  <td data-label="Fields">
+                    <code>conversation_id</code>, optional <code>title</code>
+                  </td>
+                  <td data-label="Purpose">
+                    Manages conversation history stored on host.
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row">
+                    <code>resume_job</code> / <code>cancel_job</code>
+                  </th>
+                  <td data-label="Fields">
+                    <code>job_id</code>, optional <code>last_seen_seq</code>
+                  </td>
+                  <td data-label="Purpose">
+                    Replays missed events from SQLite or tears down the process
+                    tree.
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>approval_decision</code></th>
+                  <td data-label="Fields">
+                    <code>approval_id</code>, <code>approved</code>,
+                    <code>reason</code>
+                  </td>
+                  <td data-label="Purpose">
+                    Approves or rejects a pending mutation request.
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>reset_session</code></th>
+                  <td data-label="Fields">
+                    <code>workspace_id</code>, <code>adapter</code>
+                  </td>
+                  <td data-label="Purpose">
+                    Clears pooled persistent runner processes for an
+                    adapter/workspace pair.
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row">
+                    <code>get_quotas</code> / <code>set_quota_budget</code>
+                  </th>
+                  <td data-label="Fields">
+                    <code>provider</code>, <code>max_requests</code>,
+                    <code>window_hours</code>
+                  </td>
+                  <td data-label="Purpose">
+                    Reads current quota buckets or updates custom request
+                    budgets.
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
 
-        <h2 id="host-rpc">Host to Client Messages (<code>HostMessage</code>)</h2>
-        <ul>
-          <li><code>Pong { server_time }</code></li>
-          <li><code>WorkspacesList { workspaces }</code> &amp; <code>AdaptersList { adapters }</code></li>
-          <li><code>TreeListing { workspace_id, path, entries }</code></li>
-          <li><code>FileContent { workspace_id, path, content, sha256, dirty_in_ide, truncated }</code></li>
-          <li><code>FileWriteResult { workspace_id, path, new_sha256 }</code></li>
-          <li><code>DiffResult { workspace_id, diff }</code></li>
-          <li><code>JobAccepted { request_id, job_id, conversation_id }</code></li>
-          <li><code>ConversationsList</code>, <code>ConversationLoaded</code>, &amp; <code>SessionReset</code></li>
-          <li><code>JobEventEnvelope { job_id, seq, timestamp, event }</code></li>
-          <li><code>QuotasSnapshot { quotas }</code> &amp; <code>IdeContextSnapshot { workspace_id, context }</code></li>
-          <li><code>Error { request_id, code, message }</code> where <code>code</code> is one of <code>unauthorized</code>, <code>not_found</code>, <code>path_forbidden</code>, <code>dirty_buffer_conflict</code>, <code>hash_mismatch</code>, <code>adapter_unavailable</code>, <code>invalid_request</code>, or <code>internal</code>.</li>
-        </ul>
-
-        <h2 id="job-events">Job Events &amp; Quota Confidence</h2>
-        <p>Inside <code>JobEventEnvelope</code>, <code>event</code> carries one of six typed payloads tagged by <code>"kind"</code>:</p>
-
-        <div tabindex="0" role="region" aria-labelledby="job-events-cap" class="table-wrap table-stack">
-          <table>
-            <caption id="job-events-cap">JobEvent variants</caption>
-            <thead>
-              <tr>
-                <th scope="col">Kind</th>
-                <th scope="col">Payload</th>
-                <th scope="col">Description</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <th scope="row"><code>output_chunk</code></th>
-                <td data-label="Payload"><code>text</code>, <code>is_stderr</code></td>
-                <td data-label="Description">Coalesced streaming output chunk from stdout or stderr.</td>
-              </tr>
-              <tr>
-                <th scope="row"><code>tool_use</code></th>
-                <td data-label="Payload"><code>tool_name</code>, <code>summary</code></td>
-                <td data-label="Description">Structured tool invocation emitted by the CLI runner.</td>
-              </tr>
-              <tr>
-                <th scope="row"><code>approval_required</code></th>
-                <td data-label="Payload"><code>approval_id</code>, <code>title</code>, <code>command_or_diff</code></td>
-                <td data-label="Description">Pauses execution until mobile returns <code>ApprovalDecision</code>.</td>
-              </tr>
-              <tr>
-                <th scope="row"><code>status_changed</code></th>
-                <td data-label="Payload"><code>status</code></td>
-                <td data-label="Description">One of <code>running</code>, <code>waiting_approval</code>, <code>completed</code>, <code>cancelled</code>, or <code>failed</code>.</td>
-              </tr>
-              <tr>
-                <th scope="row"><code>completed</code></th>
-                <td data-label="Payload"><code>exit_code</code>, <code>input_tokens</code>, <code>output_tokens</code></td>
-                <td data-label="Description">Final completion status and token usage counters when reported.</td>
-              </tr>
-              <tr>
-                <th scope="row"><code>error</code></th>
-                <td data-label="Payload"><code>message</code></td>
-                <td data-label="Description">Runtime error or rate-limit message from the CLI process.</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-
-        <p>Each <code>QuotaStatus</code> entry also includes a <code>QuotaConfidence</code> enum value: <code>exact</code>, <code>observed</code>, <code>configured</code>, <code>local_usage</code>, or <code>ide_bridge</code>.</p>
-
-        <h2 id="ide-ipc">Local IDE Bridge (<code>ws://127.0.0.1:7750/ide</code>)</h2>
-        <p><code>hippo-ext</code> authenticates using <code>~/.hippo/daemon.json</code>'s <code>local_token</code> and exchanges three message types:</p>
-        <ul>
-          <li><code>auth { local_token }</code> (extension to daemon, must arrive within 3 seconds).</li>
-          <li><code>context_update { context }</code> (extension to daemon: editor name, workspace root, active file, dirty files, diagnostics summary, and active IDE AI tools).</li>
-          <li><code>file_updated_by_mobile { workspace_root, path }</code> (daemon to extension: prompts the editor to display a non-intrusive status alert or reload).</li>
-        </ul>
-
-        <nav class="doc-pager" aria-label="Documentation pagination">
-          <a class="pager-link" href="security.html">
-            <span class="pager-dir">Previous</span>
-            <span class="pager-title">Security Model</span>
-          </a>
-          <a class="pager-link is-next" href="contributing.html">
-            <span class="pager-dir">Next</span>
-            <span class="pager-title">Contributing</span>
-          </a>
-        </nav>
-      </article>
-    </div>
-  </main>
-
-  <footer class="site-footer">
-    <div class="container">
-      <div class="footer-grid">
-        <div class="footer-brand">
-          <a class="brand-link" href="../index.html">
-            <img class="brand-avatar" src="../assets/hippo-mascot.jpg" alt="Hippo emblem" width="32" height="32" />
-            <span>hippo</span>
-            <span class="brand-version">v0.1.0</span>
-          </a>
-          <p>Self-hosted mobile companion for local AI coding agents. MIT Licensed.</p>
-        </div>
-
-        <div class="footer-col">
-          <h2>Documentation</h2>
+          <h2 id="host-rpc">
+            Host to Client Messages (<code>HostMessage</code>)
+          </h2>
           <ul>
-            <li><a href="cli.html">CLI Reference</a></li>
-            <li><a href="security.html">Security Model</a></li>
-            <li><a href="protocol.html">Wire Protocol</a></li>
-            <li><a href="contributing.html">Contributing</a></li>
+            <li><code>Pong { server_time }</code></li>
+            <li>
+              <code>WorkspacesList { workspaces }</code> &amp;
+              <code>AdaptersList { adapters }</code>
+            </li>
+            <li><code>TreeListing { workspace_id, path, entries }</code></li>
+            <li>
+              <code
+                >FileContent { workspace_id, path, content, sha256,
+                dirty_in_ide, truncated }</code
+              >
+            </li>
+            <li>
+              <code>FileWriteResult { workspace_id, path, new_sha256 }</code>
+            </li>
+            <li><code>DiffResult { workspace_id, diff }</code></li>
+            <li>
+              <code>JobAccepted { request_id, job_id, conversation_id }</code>
+            </li>
+            <li>
+              <code>ConversationsList</code>, <code>ConversationLoaded</code>,
+              &amp; <code>SessionReset</code>
+            </li>
+            <li>
+              <code>JobEventEnvelope { job_id, seq, timestamp, event }</code>
+            </li>
+            <li>
+              <code>QuotasSnapshot { quotas }</code> &amp;
+              <code>IdeContextSnapshot { workspace_id, context }</code>
+            </li>
+            <li>
+              <code>Error { request_id, code, message }</code> where
+              <code>code</code> is one of <code>unauthorized</code>,
+              <code>not_found</code>, <code>path_forbidden</code>,
+              <code>dirty_buffer_conflict</code>, <code>hash_mismatch</code>,
+              <code>adapter_unavailable</code>, <code>invalid_request</code>, or
+              <code>internal</code>.
+            </li>
           </ul>
+
+          <h2 id="job-events">Job Events &amp; Quota Confidence</h2>
+          <p>
+            Inside <code>JobEventEnvelope</code>, <code>event</code> carries one
+            of six typed payloads tagged by <code>"kind"</code>:
+          </p>
+
+          <div
+            tabindex="0"
+            role="region"
+            aria-labelledby="job-events-cap"
+            class="table-wrap table-stack"
+          >
+            <table>
+              <caption id="job-events-cap">
+                JobEvent variants
+              </caption>
+              <thead>
+                <tr>
+                  <th scope="col">Kind</th>
+                  <th scope="col">Payload</th>
+                  <th scope="col">Description</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row"><code>output_chunk</code></th>
+                  <td data-label="Payload">
+                    <code>text</code>, <code>is_stderr</code>
+                  </td>
+                  <td data-label="Description">
+                    Coalesced streaming output chunk from stdout or stderr.
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>tool_use</code></th>
+                  <td data-label="Payload">
+                    <code>tool_name</code>, <code>summary</code>
+                  </td>
+                  <td data-label="Description">
+                    Structured tool invocation emitted by the CLI runner.
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>approval_required</code></th>
+                  <td data-label="Payload">
+                    <code>approval_id</code>, <code>title</code>,
+                    <code>command_or_diff</code>
+                  </td>
+                  <td data-label="Description">
+                    Pauses execution until mobile returns
+                    <code>ApprovalDecision</code>.
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>status_changed</code></th>
+                  <td data-label="Payload"><code>status</code></td>
+                  <td data-label="Description">
+                    One of <code>running</code>, <code>waiting_approval</code>,
+                    <code>completed</code>, <code>cancelled</code>, or
+                    <code>failed</code>.
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>completed</code></th>
+                  <td data-label="Payload">
+                    <code>exit_code</code>, <code>input_tokens</code>,
+                    <code>output_tokens</code>
+                  </td>
+                  <td data-label="Description">
+                    Final completion status and token usage counters when
+                    reported.
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>error</code></th>
+                  <td data-label="Payload"><code>message</code></td>
+                  <td data-label="Description">
+                    Runtime error or rate-limit message from the CLI process.
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <p>
+            Each <code>QuotaStatus</code> entry also includes a
+            <code>QuotaConfidence</code> enum value: <code>exact</code>,
+            <code>observed</code>, <code>configured</code>,
+            <code>local_usage</code>, or <code>ide_bridge</code>.
+          </p>
+
+          <h2 id="ide-ipc">
+            Local IDE Bridge (<code>ws://127.0.0.1:7750/ide</code>)
+          </h2>
+          <p>
+            <code>hippo-ext</code> authenticates using
+            <code>~/.hippo/daemon.json</code>'s <code>local_token</code> and
+            exchanges three message types:
+          </p>
+          <ul>
+            <li>
+              <code>auth { local_token }</code> (extension to daemon, must
+              arrive within 3 seconds).
+            </li>
+            <li>
+              <code>context_update { context }</code> (extension to daemon:
+              editor name, workspace root, active file, dirty files, diagnostics
+              summary, and active IDE AI tools).
+            </li>
+            <li>
+              <code>file_updated_by_mobile { workspace_root, path }</code>
+              (daemon to extension: prompts the editor to display a
+              non-intrusive status alert or reload).
+            </li>
+          </ul>
+
+          <nav class="doc-pager" aria-label="Documentation pagination">
+            <a class="pager-link" href="security.html">
+              <span class="pager-dir">Previous</span>
+              <span class="pager-title">Security Model</span>
+            </a>
+            <a class="pager-link is-next" href="contributing.html">
+              <span class="pager-dir">Next</span>
+              <span class="pager-title">Contributing</span>
+            </a>
+          </nav>
+        </article>
+      </div>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container">
+        <div class="footer-grid">
+          <div class="footer-brand">
+            <a class="brand-link" href="../index.html">
+              <img
+                class="brand-avatar"
+                src="../assets/hippo-mascot.jpg"
+                alt="Hippo emblem"
+                width="32"
+                height="32"
+              >
+              <span>hippo</span>
+              <span class="brand-version">v0.1.0</span>
+            </a>
+            <p>
+              Self-hosted mobile companion for local AI coding agents. MIT
+              Licensed.
+            </p>
+          </div>
+
+          <div class="footer-col">
+            <h2>Documentation</h2>
+            <ul>
+              <li><a href="cli.html">CLI Reference</a></li>
+              <li><a href="security.html">Security Model</a></li>
+              <li><a href="protocol.html">Wire Protocol</a></li>
+              <li><a href="contributing.html">Contributing</a></li>
+            </ul>
+          </div>
+
+          <div class="footer-col">
+            <h2>Project</h2>
+            <ul>
+              <li>
+                <a
+                  href="https://github.com/adhwaithAS/hippo"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  >GitHub Repository</a
+                >
+              </li>
+              <li>
+                <a
+                  href="https://github.com/adhwaithAS/hippo/releases"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  >Releases &amp; Binaries</a
+                >
+              </li>
+              <li>
+                <a
+                  href="https://github.com/adhwaithAS/hippo/issues"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  >Issue Tracker</a
+                >
+              </li>
+            </ul>
+          </div>
         </div>
 
-        <div class="footer-col">
-          <h2>Project</h2>
-          <ul>
-            <li><a href="https://github.com/adhwaithAS/hippo" target="_blank" rel="noopener noreferrer">GitHub Repository</a></li>
-            <li><a href="https://github.com/adhwaithAS/hippo/releases" target="_blank" rel="noopener noreferrer">Releases &amp; Binaries</a></li>
-            <li><a href="https://github.com/adhwaithAS/hippo/issues" target="_blank" rel="noopener noreferrer">Issue Tracker</a></li>
-          </ul>
+        <div class="footer-bottom">
+          <p class="footer-meta">
+            MIT License. Built on an 8px grid matching hippo-app.
+          </p>
+          <div
+            class="theme-segmented"
+            role="group"
+            aria-label="Color theme preference"
+          >
+            <button
+              type="button"
+              class="theme-seg-btn"
+              data-theme-choice="system"
+              aria-pressed="true"
+              data-system-scheme-label
+            >
+              Auto
+            </button>
+            <button
+              type="button"
+              class="theme-seg-btn"
+              data-theme-choice="light"
+              aria-pressed="false"
+            >
+              Light
+            </button>
+            <button
+              type="button"
+              class="theme-seg-btn"
+              data-theme-choice="dark"
+              aria-pressed="false"
+            >
+              Dark
+            </button>
+          </div>
         </div>
       </div>
+    </footer>
 
-      <div class="footer-bottom">
-        <p class="footer-meta">MIT License. Built on an 8px grid matching hippo-app.</p>
-        <div class="theme-segmented" role="group" aria-label="Color theme preference">
-          <button type="button" class="theme-seg-btn" data-theme-choice="system" aria-pressed="true" data-system-scheme-label>Auto</button>
-          <button type="button" class="theme-seg-btn" data-theme-choice="light" aria-pressed="false">Light</button>
-          <button type="button" class="theme-seg-btn" data-theme-choice="dark" aria-pressed="false">Dark</button>
-        </div>
-      </div>
-    </div>
-  </footer>
-
-  <script src="../assets/main.js"></script>
-</body>
+    <script src="../assets/main.js"></script>
+  </body>
 </html>

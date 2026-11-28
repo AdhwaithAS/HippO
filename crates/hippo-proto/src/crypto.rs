@@ -127,7 +127,9 @@ impl PairingBundle {
             .trim()
             .strip_prefix("hippo://pair?d=")
             .ok_or(CryptoError::InvalidBase64)?;
-        let raw = B64.decode(encoded).map_err(|_| CryptoError::InvalidBase64)?;
+        let raw = B64
+            .decode(encoded)
+            .map_err(|_| CryptoError::InvalidBase64)?;
         let bundle: Self =
             serde_json::from_slice(&raw).map_err(|_| CryptoError::InvalidPairingBundle)?;
         bundle.validate()?;
@@ -330,7 +332,10 @@ pub fn start_client_handshake(
     (init, pending)
 }
 
-pub fn verify_pairing_proof(init: &HandshakeInit, pairing_secret: &str) -> Result<bool, CryptoError> {
+pub fn verify_pairing_proof(
+    init: &HandshakeInit,
+    pairing_secret: &str,
+) -> Result<bool, CryptoError> {
     let Some(ref proof_b64) = init.pairing_proof_b64 else {
         return Ok(false);
     };
@@ -395,11 +400,8 @@ pub fn accept_client_handshake(
     let mut host_nonce = [0u8; 16];
     OsRng.fill_bytes(&mut host_nonce);
 
-    let ack_transcript = handshake_ack_transcript(
-        &transcript,
-        host_ephemeral_pk.as_bytes(),
-        &host_nonce,
-    );
+    let ack_transcript =
+        handshake_ack_transcript(&transcript, host_ephemeral_pk.as_bytes(), &host_nonce);
     let host_sig = host_keys.sign(&ack_transcript);
 
     let client_eph_pk = X25519PublicKey::from(client_eph_bytes);
@@ -448,11 +450,7 @@ pub fn finish_client_handshake(
         &pending.client_nonce,
         pending.timestamp_unix,
     );
-    let ack_transcript = handshake_ack_transcript(
-        &init_transcript,
-        &host_eph_bytes,
-        &host_nonce,
-    );
+    let ack_transcript = handshake_ack_transcript(&init_transcript, &host_eph_bytes, &host_nonce);
     pending
         .host_ed25519_pk
         .verify(&ack_transcript, &sig)
@@ -487,7 +485,9 @@ pub fn verify_relay_host_auth(
     sig_b64: &str,
 ) -> Result<[u8; 32], CryptoError> {
     let vk = decode_verifying_key(host_pk_b64)?;
-    let sig_bytes = B64.decode(sig_b64).map_err(|_| CryptoError::InvalidBase64)?;
+    let sig_bytes = B64
+        .decode(sig_b64)
+        .map_err(|_| CryptoError::InvalidBase64)?;
     let sig = Signature::from_slice(&sig_bytes).map_err(|_| CryptoError::InvalidSignature)?;
     let msg = relay_host_auth_msg(host_id, nonce);
     vk.verify(&msg, &sig)
@@ -514,7 +514,9 @@ pub fn verify_relay_client_auth(
     sig_b64: &str,
 ) -> Result<[u8; 32], CryptoError> {
     let vk = decode_verifying_key(client_pk_b64)?;
-    let sig_bytes = B64.decode(sig_b64).map_err(|_| CryptoError::InvalidBase64)?;
+    let sig_bytes = B64
+        .decode(sig_b64)
+        .map_err(|_| CryptoError::InvalidBase64)?;
     let sig = Signature::from_slice(&sig_bytes).map_err(|_| CryptoError::InvalidSignature)?;
     let msg = relay_client_auth_msg(host_id, client_id, nonce);
     vk.verify(&msg, &sig)
@@ -592,8 +594,7 @@ fn handshake_init_transcript(
     timestamp_unix: i64,
 ) -> Vec<u8> {
     let name_bytes = client_name.as_bytes();
-    let mut out =
-        Vec::with_capacity(HANDSHAKE_DOMAIN.len() + 124 + name_bytes.len());
+    let mut out = Vec::with_capacity(HANDSHAKE_DOMAIN.len() + 124 + name_bytes.len());
     out.extend_from_slice(HANDSHAKE_DOMAIN);
     out.extend_from_slice(host_id.as_bytes());
     out.extend_from_slice(client_id.as_bytes());
@@ -712,16 +713,26 @@ mod tests {
 
         let hsig = sign_relay_host_auth(host_id, &host_keys, &nonce_b64).unwrap();
         assert!(verify_relay_host_auth(host_id, &host_keys.public_b64(), &nonce, &hsig).is_ok());
-        assert!(verify_relay_host_auth(Uuid::new_v4(), &host_keys.public_b64(), &nonce, &hsig).is_err());
+        assert!(
+            verify_relay_host_auth(Uuid::new_v4(), &host_keys.public_b64(), &nonce, &hsig).is_err()
+        );
 
         let csig = sign_relay_client_auth(host_id, client_id, &client_keys, &nonce_b64).unwrap();
-        assert!(
-            verify_relay_client_auth(host_id, client_id, &client_keys.public_b64(), &nonce, &csig)
-                .is_ok()
-        );
-        assert!(
-            verify_relay_client_auth(host_id, Uuid::new_v4(), &client_keys.public_b64(), &nonce, &csig)
-                .is_err()
-        );
+        assert!(verify_relay_client_auth(
+            host_id,
+            client_id,
+            &client_keys.public_b64(),
+            &nonce,
+            &csig
+        )
+        .is_ok());
+        assert!(verify_relay_client_auth(
+            host_id,
+            Uuid::new_v4(),
+            &client_keys.public_b64(),
+            &nonce,
+            &csig
+        )
+        .is_err());
     }
 }

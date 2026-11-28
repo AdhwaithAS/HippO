@@ -15,10 +15,10 @@ else
   OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
   ARCH="$(uname -m)"
   case "$OS/$ARCH" in
-    linux/x86_64)   ASSET="hippo-linux-x86_64.tar.gz" ;;
-    linux/aarch64)  ASSET="hippo-linux-aarch64.tar.gz" ;;
-    darwin/arm64)   ASSET="hippo-macos-aarch64.tar.gz" ;;
-    darwin/x86_64)  ASSET="hippo-macos-x86_64.tar.gz" ;;
+    linux/x86_64) ASSET="hippo-linux-x86_64.tar.gz" ;;
+    linux/aarch64) ASSET="hippo-linux-aarch64.tar.gz" ;;
+    darwin/arm64) ASSET="hippo-macos-aarch64.tar.gz" ;;
+    darwin/x86_64) ASSET="hippo-macos-x86_64.tar.gz" ;;
     *)
       echo "Unsupported platform: $OS/$ARCH" >&2
       exit 1

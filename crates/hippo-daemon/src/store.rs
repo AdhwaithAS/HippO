@@ -1,8 +1,6 @@
 use anyhow::Result;
 use chrono::{DateTime, Utc};
-use hippo_proto::{
-    ConversationSummary, ConversationTurn, JobEvent, JobEventEnvelope, JobStatus,
-};
+use hippo_proto::{ConversationSummary, ConversationTurn, JobEvent, JobEventEnvelope, JobStatus};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::{
     collections::HashMap,
@@ -117,9 +115,8 @@ impl Store {
 
     pub fn touch_conversation(&self, conversation_id: &str) -> Result<()> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare_cached(
-            "UPDATE conversations SET updated_at = ?1 WHERE id = ?2",
-        )?;
+        let mut stmt =
+            conn.prepare_cached("UPDATE conversations SET updated_at = ?1 WHERE id = ?2")?;
         stmt.execute(params![Utc::now().to_rfc3339(), conversation_id])?;
         Ok(())
     }
@@ -213,9 +210,8 @@ impl Store {
         conversation_id: &str,
     ) -> Result<Option<(String, String, Vec<ConversationTurn>)>> {
         let conn = self.conn.lock().unwrap();
-        let mut meta_stmt = conn.prepare_cached(
-            "SELECT workspace_id, adapter FROM conversations WHERE id = ?1",
-        )?;
+        let mut meta_stmt =
+            conn.prepare_cached("SELECT workspace_id, adapter FROM conversations WHERE id = ?1")?;
         let meta: Option<(String, String)> = meta_stmt
             .query_row(params![conversation_id], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()?;
@@ -308,9 +304,8 @@ impl Store {
         title: &str,
     ) -> Result<Option<String>> {
         let conn = self.conn.lock().unwrap();
-        let mut ws_stmt = conn.prepare_cached(
-            "SELECT workspace_id FROM conversations WHERE id = ?1",
-        )?;
+        let mut ws_stmt =
+            conn.prepare_cached("SELECT workspace_id FROM conversations WHERE id = ?1")?;
         let ws_id: Option<String> = ws_stmt
             .query_row(params![conversation_id], |r| r.get(0))
             .optional()?;
@@ -318,18 +313,16 @@ impl Store {
             return Ok(None);
         };
         let cleaned = make_chat_title(title);
-        let mut upd = conn.prepare_cached(
-            "UPDATE conversations SET title = ?1, updated_at = ?2 WHERE id = ?3",
-        )?;
+        let mut upd = conn
+            .prepare_cached("UPDATE conversations SET title = ?1, updated_at = ?2 WHERE id = ?3")?;
         upd.execute(params![cleaned, Utc::now().to_rfc3339(), conversation_id])?;
         Ok(Some(ws))
     }
 
     pub fn delete_conversation(&self, conversation_id: &str) -> Result<Option<String>> {
         let conn = self.conn.lock().unwrap();
-        let mut ws_stmt = conn.prepare_cached(
-            "SELECT workspace_id FROM conversations WHERE id = ?1",
-        )?;
+        let mut ws_stmt =
+            conn.prepare_cached("SELECT workspace_id FROM conversations WHERE id = ?1")?;
         let ws_id: Option<String> = ws_stmt
             .query_row(params![conversation_id], |r| r.get(0))
             .optional()?;
@@ -531,10 +524,9 @@ impl Store {
             "SELECT COALESCE(SUM(requests), 0), COALESCE(SUM(tokens), 0)
              FROM quota_usage WHERE provider = ?1 AND recorded_at >= ?2",
         )?;
-        let row: (i64, i64) =
-            stmt.query_row(params![provider, since.to_rfc3339()], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })?;
+        let row: (i64, i64) = stmt.query_row(params![provider, since.to_rfc3339()], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
         Ok((row.0 as u64, row.1 as u64))
     }
 
@@ -595,7 +587,13 @@ mod tests {
 
         let job_id = Uuid::new_v4();
         store
-            .create_job(job_id, "ws1", "agy", &cid, "Refactor transport layer cleanly")
+            .create_job(
+                job_id,
+                "ws1",
+                "agy",
+                &cid,
+                "Refactor transport layer cleanly",
+            )
             .unwrap();
         store
             .append_event(
@@ -610,7 +608,9 @@ mod tests {
         assert_eq!(active_list.len(), 1);
         assert_eq!(active_list[0].active_status.as_deref(), Some("running"));
 
-        store.update_job_status(job_id, JobStatus::Completed).unwrap();
+        store
+            .update_job_status(job_id, JobStatus::Completed)
+            .unwrap();
 
         let list = store.list_conversations("ws1").unwrap();
         assert_eq!(list.len(), 1);
@@ -635,7 +635,10 @@ mod tests {
         );
 
         assert_eq!(
-            store.rename_conversation(&cid, "Renamed chat title").unwrap().as_deref(),
+            store
+                .rename_conversation(&cid, "Renamed chat title")
+                .unwrap()
+                .as_deref(),
             Some("ws1")
         );
         let renamed_list = store.list_conversations("ws1").unwrap();

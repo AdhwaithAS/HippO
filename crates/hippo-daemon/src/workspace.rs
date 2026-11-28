@@ -202,7 +202,10 @@ pub fn read_file_checked(
     if meta.len() > MAX_HASH_BYTES {
         return Err(WorkspaceError::new(
             ErrorCode::InvalidRequest,
-            format!("file exceeds {} MB mobile read limit", MAX_HASH_BYTES / (1024 * 1024)),
+            format!(
+                "file exceeds {} MB mobile read limit",
+                MAX_HASH_BYTES / (1024 * 1024)
+            ),
         ));
     }
 
@@ -244,7 +247,10 @@ pub fn read_file_checked(
 
     // Trim back to a valid UTF-8 codepoint boundary when truncated mid-character.
     if truncated {
-        while !preview.is_empty() && std::str::from_utf8(&preview).is_err() && preview.len() > MAX_READ_BYTES.saturating_sub(4) {
+        while !preview.is_empty()
+            && std::str::from_utf8(&preview).is_err()
+            && preview.len() > MAX_READ_BYTES.saturating_sub(4)
+        {
             preview.pop();
         }
     }
@@ -266,7 +272,10 @@ pub fn write_file_optimistic(
     if content.len() > MAX_WRITE_BYTES {
         return Err(WorkspaceError::new(
             ErrorCode::InvalidRequest,
-            format!("write payload exceeds {} MB limit", MAX_WRITE_BYTES / (1024 * 1024)),
+            format!(
+                "write payload exceeds {} MB limit",
+                MAX_WRITE_BYTES / (1024 * 1024)
+            ),
         ));
     }
     if dirty_in_ide && !force_dirty {
@@ -439,8 +448,8 @@ mod tests {
         let link_path = dir.path().join("dangling");
         std::os::unix::fs::symlink(&outside_target, &link_path).unwrap();
 
-        let err = write_file_optimistic(dir.path(), "dangling", "evil", "", false, false)
-            .unwrap_err();
+        let err =
+            write_file_optimistic(dir.path(), "dangling", "evil", "", false, false).unwrap_err();
         assert_eq!(err.code, ErrorCode::PathForbidden);
         assert!(!outside_target.exists());
     }

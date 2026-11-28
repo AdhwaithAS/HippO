@@ -17,6 +17,7 @@
 ## 2. Transport & E2EE Framing
 
 ### Relay Envelope (Plaintext routing metadata only)
+
 When traversing `hippo-relay`, WebSocket text/binary frames wrap an opaque payload:
 
 ```json
@@ -32,6 +33,7 @@ When traversing `hippo-relay`, WebSocket text/binary frames wrap an opaque paylo
 `hippo-relay` only inspects `host_id` and `client_id` to forward frames. All RPC payloads inside `data` frames are end-to-end encrypted.
 
 ### Handshake (`HandshakeInit` -> `HandshakeAck`)
+
 1. Client initiates with `client_id`, `client_ed25519_pk`, `client_ephemeral_x25519_pk`, `client_nonce`, and an Ed25519 signature over `("hippo-handshake-v1" || host_id || client_ephemeral_x25519_pk || client_nonce)`.
 2. Host verifies `client_id` is in the paired & non-revoked device registry, verifies the signature, generates `host_ephemeral_x25519_pk` and `host_nonce`, and replies with `HandshakeAck` signed by `host_ed25519_sk`.
 3. Both sides derive two directional 32-byte keys via `HKDF-SHA256`:

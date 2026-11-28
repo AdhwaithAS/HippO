@@ -2,16 +2,16 @@ enum ApprovalMode { readOnly, askBeforeWrite, autoSafe }
 
 extension ApprovalModeWire on ApprovalMode {
   String get wireValue => switch (this) {
-        ApprovalMode.readOnly => 'read_only',
-        ApprovalMode.askBeforeWrite => 'ask_before_write',
-        ApprovalMode.autoSafe => 'auto_safe',
-      };
+    ApprovalMode.readOnly => 'read_only',
+    ApprovalMode.askBeforeWrite => 'ask_before_write',
+    ApprovalMode.autoSafe => 'auto_safe',
+  };
 
   String get label => switch (this) {
-        ApprovalMode.readOnly => 'Read-Only',
-        ApprovalMode.askBeforeWrite => 'Ask Before Write',
-        ApprovalMode.autoSafe => 'Auto-Safe',
-      };
+    ApprovalMode.readOnly => 'Read-Only',
+    ApprovalMode.askBeforeWrite => 'Ask Before Write',
+    ApprovalMode.autoSafe => 'Auto-Safe',
+  };
 }
 
 class WorkspaceInfo {
@@ -28,11 +28,11 @@ class WorkspaceInfo {
   });
 
   factory WorkspaceInfo.fromJson(Map<String, dynamic> map) => WorkspaceInfo(
-        id: map['id'] as String,
-        name: map['name'] as String,
-        rootPath: map['root_path'] as String,
-        ideConnected: map['ide_connected'] as bool? ?? false,
-      );
+    id: map['id'] as String,
+    name: map['name'] as String,
+    rootPath: map['root_path'] as String,
+    ideConnected: map['ide_connected'] as bool? ?? false,
+  );
 }
 
 class ModelOption {
@@ -47,10 +47,7 @@ class ModelOption {
     }
     final map = raw as Map<String, dynamic>;
     final id = map['id'] as String;
-    return ModelOption(
-      id: id,
-      label: map['label'] as String? ?? id,
-    );
+    return ModelOption(id: id, label: map['label'] as String? ?? id);
   }
 }
 
@@ -68,14 +65,15 @@ class AdapterInfo {
   });
 
   factory AdapterInfo.fromJson(Map<String, dynamic> map) => AdapterInfo(
-        id: map['id'] as String,
-        displayName: map['display_name'] as String,
-        available: map['available'] as bool? ?? false,
-        models: (map['models'] as List?)
-                ?.map((e) => ModelOption.fromJson(e))
-                .toList() ??
-            const [],
-      );
+    id: map['id'] as String,
+    displayName: map['display_name'] as String,
+    available: map['available'] as bool? ?? false,
+    models:
+        (map['models'] as List?)
+            ?.map((e) => ModelOption.fromJson(e))
+            .toList() ??
+        const [],
+  );
 }
 
 class TreeEntry {
@@ -92,11 +90,11 @@ class TreeEntry {
   });
 
   factory TreeEntry.fromJson(Map<String, dynamic> map) => TreeEntry(
-        name: map['name'] as String,
-        path: map['path'] as String,
-        isDir: map['is_dir'] as bool? ?? false,
-        sizeBytes: map['size_bytes'] as int? ?? 0,
-      );
+    name: map['name'] as String,
+    path: map['path'] as String,
+    isDir: map['is_dir'] as bool? ?? false,
+    sizeBytes: map['size_bytes'] as int? ?? 0,
+  );
 }
 
 class QuotaStatus {
@@ -121,17 +119,17 @@ class QuotaStatus {
   });
 
   factory QuotaStatus.fromJson(Map<String, dynamic> map) => QuotaStatus(
-        provider: map['provider'] as String,
-        displayName: map['display_name'] as String,
-        remainingPercent: (map['remaining_percent'] as num?)?.toDouble(),
-        usedRequestsWindow: map['used_requests_window'] as int? ?? 0,
-        estimatedTokensWindow: map['estimated_tokens_window'] as int? ?? 0,
-        resetAt: map['reset_at'] != null
-            ? DateTime.parse(map['reset_at'] as String).toLocal()
-            : null,
-        confidence: map['confidence'] as String? ?? 'estimated',
-        sourceNote: map['source_note'] as String? ?? '',
-      );
+    provider: map['provider'] as String,
+    displayName: map['display_name'] as String,
+    remainingPercent: (map['remaining_percent'] as num?)?.toDouble(),
+    usedRequestsWindow: map['used_requests_window'] as int? ?? 0,
+    estimatedTokensWindow: map['estimated_tokens_window'] as int? ?? 0,
+    resetAt: map['reset_at'] != null
+        ? DateTime.parse(map['reset_at'] as String).toLocal()
+        : null,
+    confidence: map['confidence'] as String? ?? 'estimated',
+    sourceNote: map['source_note'] as String? ?? '',
+  );
 }
 
 class PendingApproval {
@@ -192,17 +190,17 @@ class ConversationSummary {
     String? title,
     String? activeStatus,
     bool clearActiveStatus = false,
-  }) =>
-      ConversationSummary(
-        id: id,
-        workspaceId: workspaceId,
-        adapter: adapter,
-        title: title ?? this.title,
-        updatedAt: updatedAt,
-        messageCount: messageCount,
-        activeStatus:
-            clearActiveStatus ? null : (activeStatus ?? this.activeStatus),
-      );
+  }) => ConversationSummary(
+    id: id,
+    workspaceId: workspaceId,
+    adapter: adapter,
+    title: title ?? this.title,
+    updatedAt: updatedAt,
+    messageCount: messageCount,
+    activeStatus: clearActiveStatus
+        ? null
+        : (activeStatus ?? this.activeStatus),
+  );
 
   factory ConversationSummary.fromJson(Map<String, dynamic> j) =>
       ConversationSummary(
@@ -261,15 +259,14 @@ class ConversationTurn {
     this.completedAt,
   });
 
-  factory ConversationTurn.fromJson(Map<String, dynamic> j) =>
-      ConversationTurn(
-        jobId: j['job_id'] as String,
-        adapter: j['adapter'] as String,
-        prompt: j['prompt'] as String,
-        output: j['output'] as String? ?? '',
-        tools: (j['tools'] as List? ?? []).cast<String>(),
-        status: j['status'] as String? ?? 'completed',
-        startedAt: _dateTimeOrNull(j['started_at']),
-        completedAt: _dateTimeOrNull(j['completed_at']),
-      );
+  factory ConversationTurn.fromJson(Map<String, dynamic> j) => ConversationTurn(
+    jobId: j['job_id'] as String,
+    adapter: j['adapter'] as String,
+    prompt: j['prompt'] as String,
+    output: j['output'] as String? ?? '',
+    tools: (j['tools'] as List? ?? []).cast<String>(),
+    status: j['status'] as String? ?? 'completed',
+    startedAt: _dateTimeOrNull(j['started_at']),
+    completedAt: _dateTimeOrNull(j['completed_at']),
+  );
 }

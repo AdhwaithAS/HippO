@@ -1,15 +1,15 @@
-import * as fs from 'fs';
-import * as os from 'os';
-import * as path from 'path';
-import * as vscode from 'vscode';
-import WebSocket from 'ws';
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import * as vscode from "vscode";
+import { type RawData, WebSocket } from "ws";
 import {
   detectIdeAiTools,
-  IdeContext,
+  type IdeContext,
   nextBackoffMs,
   parseLockfile,
   toRelativePosix,
-} from './bridge_logic';
+} from "./bridge_logic";
 
 let socket: WebSocket | null = null;
 let reconnectTimer: NodeJS.Timeout | null = null;
@@ -19,7 +19,7 @@ let backoffMs = 1000;
 let statusBar: vscode.StatusBarItem;
 let disposed = false;
 
-let cachedAiTools: IdeContext['ai_tools'] | null = null;
+let cachedAiTools: IdeContext["ai_tools"] | null = null;
 const lastSentPayloads = new Map<string, string>();
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -27,14 +27,17 @@ export function activate(context: vscode.ExtensionContext): void {
   cachedAiTools = null;
   lastSentPayloads.clear();
 
-  statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
-  statusBar.command = 'hippo.reconnect';
+  statusBar = vscode.window.createStatusBarItem(
+    vscode.StatusBarAlignment.Left,
+    50,
+  );
+  statusBar.command = "hippo.reconnect";
   setStatus(false);
   statusBar.show();
   context.subscriptions.push(statusBar);
 
   context.subscriptions.push(
-    vscode.commands.registerCommand('hippo.reconnect', () => {
+    vscode.commands.registerCommand("hippo.reconnect", () => {
       backoffMs = 1000;
       void connectToDaemon();
     }),
@@ -45,16 +48,20 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.extensions.onDidChange(() => {
       cachedAiTools = null;
       scheduleContextPush();
-    })
+    }),
   );
 
-  const lm = (vscode as unknown as { lm?: { onDidChangeChatModels?: (cb: () => void) => vscode.Disposable } }).lm;
+  const lm = (
+    vscode as unknown as {
+      lm?: { onDidChangeChatModels?: (cb: () => void) => vscode.Disposable };
+    }
+  ).lm;
   if (lm?.onDidChangeChatModels) {
     context.subscriptions.push(
       lm.onDidChangeChatModels(() => {
         cachedAiTools = null;
         scheduleContextPush();
-      })
+      }),
     );
   }
 
@@ -78,21 +85,21 @@ export function deactivate(): void {
 
 function setStatus(connected: boolean): void {
   if (connected) {
-    statusBar.text = '$(radio-tower) Hippo: Connected';
-    statusBar.tooltip = 'Connected to hippo-daemon';
+    statusBar.text = "$(radio-tower) Hippo: Connected";
+    statusBar.tooltip = "Connected to hippo-daemon";
   } else {
-    statusBar.text = '$(debug-disconnect) Hippo: Offline';
-    statusBar.tooltip = 'Click to reconnect to hippo-daemon';
+    statusBar.text = "$(debug-disconnect) Hippo: Offline";
+    statusBar.tooltip = "Click to reconnect to hippo-daemon";
   }
 }
 
 function watchLockfile(): void {
   if (lockWatcher) return;
-  const hippoDir = path.join(os.homedir(), '.hippo');
+  const hippoDir = path.join(os.homedir(), ".hippo");
   try {
     if (!fs.existsSync(hippoDir)) return;
     lockWatcher = fs.watch(hippoDir, (_eventType, filename) => {
-      if (disposed || filename !== 'daemon.json') return;
+      if (disposed || filename !== "daemon.json") return;
       if (!socket || socket.readyState !== WebSocket.OPEN) {
         backoffMs = 1000;
         void connectToDaemon();
@@ -116,10 +123,10 @@ async function connectToDaemon(): Promise<void> {
   }
   lastSentPayloads.clear();
 
-  const lockPath = path.join(os.homedir(), '.hippo', 'daemon.json');
+  const lockPath = path.join(os.homedir(), ".hippo", "daemon.json");
   let lockRaw: string | null = null;
   try {
-    lockRaw = await fs.promises.readFile(lockPath, 'utf8');
+    lockRaw = await fs.promises.readFile(lockPath, "utf8");
   } catch {
     lockRaw = null;
   }
@@ -133,31 +140,37 @@ async function connectToDaemon(): Promise<void> {
   const ws = new WebSocket(`ws://127.0.0.1:${lock.ide_bridge_port}/ide`);
   socket = ws;
 
-  ws.on('open', () => {
+  ws.on("open", () => {
     backoffMs = 1000;
     setStatus(true);
-    ws.send(JSON.stringify({ type: 'auth', local_token: lock.local_token }));
+    ws.send(JSON.stringify({ type: "auth", local_token: lock.local_token }));
     void pushContextNow();
   });
 
-  ws.on('message', (raw: WebSocket.RawData) => {
+  ws.on("message", (raw: RawData) => {
     try {
       const msg = JSON.parse(raw.toString());
-      if (msg.type === 'file_updated_by_mobile' && typeof msg.path === 'string') {
-        vscode.window.setStatusBarMessage(`Hippo mobile updated ${msg.path}`, 4000);
+      if (
+        msg.type === "file_updated_by_mobile" &&
+        typeof msg.path === "string"
+      ) {
+        vscode.window.setStatusBarMessage(
+          `Hippo mobile updated ${msg.path}`,
+          4000,
+        );
       }
     } catch {
       // Ignore malformed daemon notification.
     }
   });
 
-  ws.on('close', () => {
+  ws.on("close", () => {
     setStatus(false);
     lastSentPayloads.clear();
     scheduleReconnect();
   });
 
-  ws.on('error', () => {
+  ws.on("error", () => {
     setStatus(false);
   });
 }
@@ -178,7 +191,7 @@ function scheduleContextPush(): void {
   }, 250);
 }
 
-async function gatherAiTools(): Promise<IdeContext['ai_tools']> {
+async function gatherAiTools(): Promise<IdeContext["ai_tools"]> {
   if (cachedAiTools !== null) {
     return cachedAiTools;
   }
@@ -188,16 +201,22 @@ async function gatherAiTools(): Promise<IdeContext['ai_tools']> {
 
   const lmModels: Array<{ vendor: string; family: string; name: string }> = [];
   try {
-    const lm = (vscode as unknown as {
-      lm?: { selectChatModels?: (sel: Record<string, unknown>) => Promise<Array<{ vendor: string; family: string; name: string }>> };
-    }).lm;
+    const lm = (
+      vscode as unknown as {
+        lm?: {
+          selectChatModels?: (
+            sel: Record<string, unknown>,
+          ) => Promise<Array<{ vendor: string; family: string; name: string }>>;
+        };
+      }
+    ).lm;
     if (lm?.selectChatModels) {
       const models = await lm.selectChatModels({});
       for (const m of models) {
         lmModels.push({
-          vendor: m.vendor ?? '',
-          family: m.family ?? '',
-          name: m.name ?? '',
+          vendor: m.vendor ?? "",
+          family: m.family ?? "",
+          name: m.name ?? "",
         });
       }
     }
@@ -205,7 +224,11 @@ async function gatherAiTools(): Promise<IdeContext['ai_tools']> {
     // Host editor does not expose vscode.lm.
   }
 
-  cachedAiTools = detectIdeAiTools(vscode.env.appName || 'VS Code', activeIds, lmModels);
+  cachedAiTools = detectIdeAiTools(
+    vscode.env.appName || "VS Code",
+    activeIds,
+    lmModels,
+  );
   return cachedAiTools;
 }
 
@@ -215,19 +238,22 @@ async function pushContextNow(): Promise<void> {
   if (!folders || folders.length === 0) return;
 
   const aiTools = await gatherAiTools();
-  const editorName = vscode.env.appName || 'VS Code';
+  const editorName = vscode.env.appName || "VS Code";
   const activeUri = vscode.window.activeTextEditor?.document.uri;
-  const activeFsPath = activeUri && activeUri.scheme === 'file' ? activeUri.fsPath : null;
+  const activeFsPath =
+    activeUri && activeUri.scheme === "file" ? activeUri.fsPath : null;
 
   // Snapshot dirty documents and diagnostics once across all workspace folders.
   const dirtyDocs = vscode.workspace.textDocuments
-    .filter((doc) => doc.isDirty && doc.uri.scheme === 'file')
+    .filter((doc) => doc.isDirty && doc.uri.scheme === "file")
     .map((doc) => doc.uri.fsPath);
   const allDiags = vscode.languages.getDiagnostics();
 
   for (const folder of folders) {
     const root = folder.uri.fsPath;
-    const activeFile = activeFsPath ? toRelativePosix(root, activeFsPath) : null;
+    const activeFile = activeFsPath
+      ? toRelativePosix(root, activeFsPath)
+      : null;
 
     const dirtyFiles: string[] = [];
     for (const fsPath of dirtyDocs) {
@@ -237,13 +263,16 @@ async function pushContextNow(): Promise<void> {
 
     const diagnosticsSummary: string[] = [];
     for (const [uri, diags] of allDiags) {
-      if (uri.scheme !== 'file') continue;
+      if (uri.scheme !== "file") continue;
       const rel = toRelativePosix(root, uri.fsPath);
       if (rel === null) continue;
       for (const d of diags) {
         if (d.severity > vscode.DiagnosticSeverity.Warning) continue;
-        const sev = d.severity === vscode.DiagnosticSeverity.Error ? 'ERR' : 'WARN';
-        diagnosticsSummary.push(`${sev} ${rel}:${d.range.start.line + 1} ${d.message}`);
+        const sev =
+          d.severity === vscode.DiagnosticSeverity.Error ? "ERR" : "WARN";
+        diagnosticsSummary.push(
+          `${sev} ${rel}:${d.range.start.line + 1} ${d.message}`,
+        );
         if (diagnosticsSummary.length >= 20) break;
       }
       if (diagnosticsSummary.length >= 20) break;
@@ -258,7 +287,7 @@ async function pushContextNow(): Promise<void> {
       ai_tools: aiTools,
     };
 
-    const payload = JSON.stringify({ type: 'context_update', context });
+    const payload = JSON.stringify({ type: "context_update", context });
     if (lastSentPayloads.get(root) === payload) {
       continue;
     }

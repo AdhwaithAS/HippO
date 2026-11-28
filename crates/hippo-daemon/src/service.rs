@@ -163,7 +163,10 @@ pub fn install_user_service(state_dir: &str) -> Result<PathBuf> {
             if loaded {
                 println!("Loaded launchd agent: dev.hippo.daemon");
             } else {
-                println!("Plist written. Activate with: launchctl load -w {}", path.display());
+                println!(
+                    "Plist written. Activate with: launchctl load -w {}",
+                    path.display()
+                );
             }
         }
         TargetOs::Windows => {
@@ -227,7 +230,8 @@ mod tests {
         let linux = render_service_definition(TargetOs::Linux, "/usr/bin/hippo", "/home/u/.hippo");
         assert!(linux.contains("ExecStart=\"/usr/bin/hippo\""));
 
-        let mac = render_service_definition(TargetOs::MacOs, "/usr/local/bin/hippo", "/Users/u/.hippo");
+        let mac =
+            render_service_definition(TargetOs::MacOs, "/usr/local/bin/hippo", "/Users/u/.hippo");
         assert!(mac.contains("<string>dev.hippo.daemon</string>"));
 
         let win = render_service_definition(TargetOs::Windows, "C:\\hippo.exe", "C:\\.hippo");
@@ -241,11 +245,8 @@ mod tests {
         );
         assert!(win_evil.contains("''; calc.exe; `$env:PATH"));
 
-        let mac_evil = render_service_definition(
-            TargetOs::MacOs,
-            "/usr/bin/hippo",
-            "/tmp/a&b<evil>",
-        );
+        let mac_evil =
+            render_service_definition(TargetOs::MacOs, "/usr/bin/hippo", "/tmp/a&b<evil>");
         assert!(mac_evil.contains("/tmp/a&amp;b&lt;evil&gt;"));
     }
 }

@@ -114,9 +114,9 @@ class _HomeShellState extends State<HomeShell> {
     if (target.startsWith('http://') || target.startsWith('https://')) {
       await Clipboard.setData(ClipboardData(text: target));
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Copied link: $target')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Copied link: $target')));
       return;
     }
 
@@ -129,9 +129,7 @@ class _HomeShellState extends State<HomeShell> {
       });
     } else {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('File is outside registered workspaces'),
-        ),
+        const SnackBar(content: Text('File is outside registered workspaces')),
       );
     }
   }
@@ -168,7 +166,9 @@ class _HomeShellState extends State<HomeShell> {
                 ),
                 if (isConnected) ...[
                   const SizedBox(width: HippoSpacing.s16),
-                  Expanded(child: Center(child: _WorkspaceChip(client: c))),
+                  Expanded(
+                    child: Center(child: _WorkspaceChip(client: c)),
+                  ),
                 ] else
                   const Spacer(),
               ],
@@ -369,7 +369,9 @@ class _DisconnectedPage extends StatelessWidget {
                       fontFamily: 'monospace',
                       fontWeight: FontWeight.w700,
                       letterSpacing: 0.8,
-                      color: theme.colorScheme.onSurface.withValues(alpha: 0.65),
+                      color: theme.colorScheme.onSurface.withValues(
+                        alpha: 0.65,
+                      ),
                     ),
                   ),
                 ),
@@ -408,9 +410,7 @@ class _DisconnectedPage extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: theme.textTheme.bodySmall?.copyWith(
                       fontFamily: 'monospace',
-                      color: theme.colorScheme.onSurface.withValues(
-                        alpha: 0.7,
-                      ),
+                      color: theme.colorScheme.onSurface.withValues(alpha: 0.7),
                     ),
                   ),
                 ),
@@ -832,10 +832,7 @@ class _QuotaTabState extends State<_QuotaTab> {
         ],
         if (showLabel && q.resetAt != null) ...[
           const SizedBox(height: HippoSpacing.s8),
-          _CountdownText(
-            resetAt: q.resetAt!,
-            style: theme.textTheme.bodySmall,
-          ),
+          _CountdownText(resetAt: q.resetAt!, style: theme.textTheme.bodySmall),
         ],
         if (hasUsage) ...[
           const SizedBox(height: HippoSpacing.s8),
@@ -858,99 +855,102 @@ class _QuotaTabState extends State<_QuotaTab> {
       builder: (context, _) {
         final theme = Theme.of(context);
         final quotas = c.quotas;
-    return RefreshIndicator(
-      onRefresh: () => c.sendRpc({'type': 'get_quotas'}),
-      child: ListView(
-        padding: HippoSpacing.p16,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        return RefreshIndicator(
+          onRefresh: () => c.sendRpc({'type': 'get_quotas'}),
+          child: ListView(
+            padding: HippoSpacing.p16,
             children: [
-              Text(
-                'Active Tools & Quotas',
-                style: theme.textTheme.labelLarge?.copyWith(
-                  color: theme.colorScheme.onSurface.withValues(alpha: 0.7),
-                ),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    'Active Tools & Quotas',
+                    style: theme.textTheme.labelLarge?.copyWith(
+                      color: theme.colorScheme.onSurface.withValues(alpha: 0.7),
+                    ),
+                  ),
+                  TextButton.icon(
+                    onPressed: c.status == ConnectionStatus.connected
+                        ? _openSetLimitSheet
+                        : null,
+                    icon: const Icon(Icons.add, size: 18),
+                    label: const Text('Set Limit'),
+                  ),
+                ],
               ),
-              TextButton.icon(
-                onPressed: c.status == ConnectionStatus.connected
-                    ? _openSetLimitSheet
-                    : null,
-                icon: const Icon(Icons.add, size: 18),
-                label: const Text('Set Limit'),
-              ),
+              const SizedBox(height: HippoSpacing.s8),
+              if (c.status != ConnectionStatus.connected)
+                Card(
+                  child: Padding(
+                    padding: HippoSpacing.p24,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Not connected',
+                          style: theme.textTheme.titleMedium,
+                        ),
+                        const SizedBox(height: HippoSpacing.s8),
+                        Text(
+                          'Connect to your workstation to view real session limits, usage logs, and active IDE tools.',
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: theme.colorScheme.onSurface.withValues(
+                              alpha: 0.7,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: HippoSpacing.s16),
+                        FilledButton(
+                          onPressed: c.status == ConnectionStatus.connecting
+                              ? null
+                              : () => c.connect(),
+                          child: Text(
+                            c.status == ConnectionStatus.connecting
+                                ? 'Connecting...'
+                                : 'Connect Host',
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+              else if (quotas.isEmpty)
+                Card(
+                  child: Padding(
+                    padding: HippoSpacing.p24,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'No quota data available',
+                          style: theme.textTheme.titleMedium,
+                        ),
+                        const SizedBox(height: HippoSpacing.s8),
+                        Text(
+                          'No active rate limits, local session usage, or custom limits were found on your host.',
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: theme.colorScheme.onSurface.withValues(
+                              alpha: 0.7,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: HippoSpacing.s16),
+                        OutlinedButton(
+                          onPressed: _openSetLimitSheet,
+                          child: const Text('Set Custom Limit'),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+              else
+                for (final group in _groupQuotas(quotas)) ...[
+                  _buildQuotaCard(theme, group),
+                  const SizedBox(height: HippoSpacing.s16),
+                ],
             ],
           ),
-          const SizedBox(height: HippoSpacing.s8),
-          if (c.status != ConnectionStatus.connected)
-            Card(
-              child: Padding(
-                padding: HippoSpacing.p24,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('Not connected', style: theme.textTheme.titleMedium),
-                    const SizedBox(height: HippoSpacing.s8),
-                    Text(
-                      'Connect to your workstation to view real session limits, usage logs, and active IDE tools.',
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        color: theme.colorScheme.onSurface.withValues(
-                          alpha: 0.7,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: HippoSpacing.s16),
-                    FilledButton(
-                      onPressed: c.status == ConnectionStatus.connecting
-                          ? null
-                          : () => c.connect(),
-                      child: Text(
-                        c.status == ConnectionStatus.connecting
-                            ? 'Connecting...'
-                            : 'Connect Host',
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            )
-          else if (quotas.isEmpty)
-            Card(
-              child: Padding(
-                padding: HippoSpacing.p24,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'No quota data available',
-                      style: theme.textTheme.titleMedium,
-                    ),
-                    const SizedBox(height: HippoSpacing.s8),
-                    Text(
-                      'No active rate limits, local session usage, or custom limits were found on your host.',
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        color: theme.colorScheme.onSurface.withValues(
-                          alpha: 0.7,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: HippoSpacing.s16),
-                    OutlinedButton(
-                      onPressed: _openSetLimitSheet,
-                      child: const Text('Set Custom Limit'),
-                    ),
-                  ],
-                ),
-              ),
-            )
-          else
-            for (final group in _groupQuotas(quotas)) ...[
-              _buildQuotaCard(theme, group),
-              const SizedBox(height: HippoSpacing.s16),
-            ],
-        ],
-      ),
-    );
+        );
       },
     );
   }
@@ -1170,7 +1170,9 @@ class _PromptTabState extends State<_PromptTab> {
                                           status: runningStatus,
                                         ),
                                         if (active)
-                                          const SizedBox(width: HippoSpacing.s8),
+                                          const SizedBox(
+                                            width: HippoSpacing.s8,
+                                          ),
                                       ],
                                       if (active) const Icon(Icons.check),
                                     ],
@@ -1220,9 +1222,7 @@ class _PromptTabState extends State<_PromptTab> {
 
   void _pickModelForQueuedPrompt(QueuedPrompt item) {
     final c = widget.client;
-    final adapter = c.adapters
-        .where((a) => a.id == item.adapterId)
-        .firstOrNull;
+    final adapter = c.adapters.where((a) => a.id == item.adapterId).firstOrNull;
     final availableModels = adapter?.models ?? const <ModelOption>[];
 
     showModalBottomSheet(
@@ -1261,9 +1261,7 @@ class _PromptTabState extends State<_PromptTab> {
                   leading: const Icon(Icons.memory_outlined),
                   title: Text(m.label),
                   subtitle: m.id != m.label ? Text(m.id) : null,
-                  trailing: item.model == m.id
-                      ? const Icon(Icons.check)
-                      : null,
+                  trailing: item.model == m.id ? const Icon(Icons.check) : null,
                   onTap: () {
                     c.updateQueuedPromptModel(item.id, m.id);
                     Navigator.of(ctx).pop();
@@ -1279,9 +1277,7 @@ class _PromptTabState extends State<_PromptTab> {
   Future<void> _editQueuedPrompt(QueuedPrompt item) async {
     final c = widget.client;
     final ctrl = TextEditingController(text: item.prompt);
-    final adapter = c.adapters
-        .where((a) => a.id == item.adapterId)
-        .firstOrNull;
+    final adapter = c.adapters.where((a) => a.id == item.adapterId).firstOrNull;
     final availableModels = adapter?.models ?? const <ModelOption>[];
     var chosenModel = item.model;
     var chosenMode = item.mode;
@@ -1306,7 +1302,8 @@ class _PromptTabState extends State<_PromptTab> {
                 ),
                 const SizedBox(height: HippoSpacing.s16),
                 DropdownButtonFormField<String?>(
-                  initialValue: availableModels.any((m) => m.id == chosenModel) ||
+                  initialValue:
+                      availableModels.any((m) => m.id == chosenModel) ||
                           chosenModel == null
                       ? chosenModel
                       : null,
@@ -1569,7 +1566,11 @@ class _PromptTabState extends State<_PromptTab> {
         color: theme.colorScheme.primary.withValues(alpha: 0.12),
         child: Row(
           children: [
-            Icon(Icons.edit_outlined, size: 18, color: theme.colorScheme.primary),
+            Icon(
+              Icons.edit_outlined,
+              size: 18,
+              color: theme.colorScheme.primary,
+            ),
             const SizedBox(width: HippoSpacing.s8),
             Text(
               'Edit',
@@ -1596,7 +1597,11 @@ class _PromptTabState extends State<_PromptTab> {
               ),
             ),
             const SizedBox(width: HippoSpacing.s8),
-            Icon(Icons.delete_outline, size: 18, color: theme.colorScheme.error),
+            Icon(
+              Icons.delete_outline,
+              size: 18,
+              color: theme.colorScheme.error,
+            ),
           ],
         ),
       ),
@@ -1969,9 +1974,7 @@ class _PromptTabState extends State<_PromptTab> {
                                     alpha: 0.05,
                                   ),
                                   borderRadius: BorderRadius.circular(14),
-                                  border: Border.all(
-                                    color: theme.dividerColor,
-                                  ),
+                                  border: Border.all(color: theme.dividerColor),
                                 ),
                                 child: Row(
                                   mainAxisSize: MainAxisSize.min,
@@ -2227,7 +2230,8 @@ class _PromptTabState extends State<_PromptTab> {
                                         key: ValueKey(
                                           'turn_streaming_${turn.requestId}',
                                         ),
-                                        label: 'Thinking & streaming response...',
+                                        label:
+                                            'Thinking & streaming response...',
                                       )
                                     else
                                       Text(
@@ -2404,10 +2408,7 @@ class _MarkdownMessageBody extends StatefulWidget {
   final String text;
   final ValueChanged<String> onLinkTap;
 
-  const _MarkdownMessageBody({
-    required this.text,
-    required this.onLinkTap,
-  });
+  const _MarkdownMessageBody({required this.text, required this.onLinkTap});
 
   @override
   State<_MarkdownMessageBody> createState() => _MarkdownMessageBodyState();
@@ -2445,8 +2446,9 @@ class _MarkdownMessageBodyState extends State<_MarkdownMessageBody> {
         raw.length >= _cachedText.length &&
         raw.startsWith(_cachedText)) {
       final tail = raw.substring(_stableOffset);
-      final (tailStableOffset, tailStable, tailBlocks) =
-          _parseIncremental(tail);
+      final (tailStableOffset, tailStable, tailBlocks) = _parseIncremental(
+        tail,
+      );
       if (tailStableOffset > 0) {
         _stableBlocks = [..._stableBlocks, ...tailStable];
         _stableOffset += tailStableOffset;
@@ -2462,7 +2464,7 @@ class _MarkdownMessageBodyState extends State<_MarkdownMessageBody> {
   }
 
   (int stableOffset, List<_MdBlock> stableBlocks, List<_MdBlock> allBlocks)
-      _parseIncremental(String raw) {
+  _parseIncremental(String raw) {
     final lines = raw.split('\n');
     final blocks = <_MdBlock>[];
     final blockEndOffsets = <int>[];
@@ -2578,8 +2580,9 @@ class _MarkdownMessageBodyState extends State<_MarkdownMessageBody> {
           for (var i = 0; i < blocks.length; i++) ...[
             if (i > 0)
               SizedBox(
-                height:
-                    blocks[i].isListItem && blocks[i - 1].isListItem ? 4 : 10,
+                height: blocks[i].isListItem && blocks[i - 1].isListItem
+                    ? 4
+                    : 10,
               ),
             _MdBlockView(
               key: ValueKey('blk_$i'),
@@ -2881,14 +2884,13 @@ class _MdBlockViewState extends State<_MdBlockView> {
     }
 
     if (b.kind == _MdBlockKind.heading) {
-      final style = (b.headingLevel == 1
-              ? theme.textTheme.titleMedium
-              : theme.textTheme.titleSmall)
-          ?.copyWith(fontWeight: FontWeight.w700, height: 1.4) ??
+      final style =
+          (b.headingLevel == 1
+                  ? theme.textTheme.titleMedium
+                  : theme.textTheme.titleSmall)
+              ?.copyWith(fontWeight: FontWeight.w700, height: 1.4) ??
           bodyStyle.copyWith(fontWeight: FontWeight.w700);
-      return Text.rich(
-        TextSpan(children: _getOrParseInline(style, theme)),
-      );
+      return Text.rich(TextSpan(children: _getOrParseInline(style, theme)));
     }
 
     if (b.kind == _MdBlockKind.listItem) {
@@ -2911,9 +2913,7 @@ class _MdBlockViewState extends State<_MdBlockView> {
       );
     }
 
-    return Text.rich(
-      TextSpan(children: _getOrParseInline(bodyStyle, theme)),
-    );
+    return Text.rich(TextSpan(children: _getOrParseInline(bodyStyle, theme)));
   }
 }
 
@@ -3406,153 +3406,153 @@ class _CodeTabState extends State<_CodeTab> {
           _editCtrl.text = file.content;
         }
 
-    return Padding(
-      padding: HippoSpacing.p16,
-      child: Column(
-        children: [
-          Row(
+        return Padding(
+          padding: HippoSpacing.p16,
+          child: Column(
             children: [
-              OutlinedButton.icon(
-                icon: const Icon(Icons.folder_outlined, size: 18),
-                label: Text(
-                  c.currentTreePath.isEmpty ? 'Root' : c.currentTreePath,
-                ),
-                onPressed: () {
-                  widget.onShowDiffChanged(false);
-                  c.openFile = null;
-                  _loadedSha = null;
-                  c.loadTree('');
-                },
-              ),
-              const Spacer(),
-              SegmentedButton<bool>(
-                showSelectedIcon: false,
-                segments: const [
-                  ButtonSegment(value: false, label: Text('Files')),
-                  ButtonSegment(value: true, label: Text('Diff')),
-                ],
-                selected: {widget.showDiff},
-                onSelectionChanged: (s) {
-                  widget.onShowDiffChanged(s.first);
-                  if (s.first) c.loadDiff();
-                },
-              ),
-            ],
-          ),
-          const SizedBox(height: HippoSpacing.s16),
-          if (widget.showDiff)
-            Expanded(
-              child: Container(
-                width: double.infinity,
-                padding: HippoSpacing.p16,
-                decoration: BoxDecoration(
-                  color: theme.colorScheme.surface,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: theme.dividerColor),
-                ),
-                child: SingleChildScrollView(
-                  child: SelectableText(
-                    (c.currentDiff == null || c.currentDiff!.isEmpty)
-                        ? 'Clean working tree.'
-                        : c.currentDiff!,
-                    style: const TextStyle(
-                      fontFamily: 'monospace',
-                      fontSize: 12,
-                    ),
-                  ),
-                ),
-              ),
-            )
-          else if (file != null)
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
+              Row(
                 children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          file.path,
-                          style: theme.textTheme.titleSmall,
-                          overflow: TextOverflow.ellipsis,
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.folder_outlined, size: 18),
+                    label: Text(
+                      c.currentTreePath.isEmpty ? 'Root' : c.currentTreePath,
+                    ),
+                    onPressed: () {
+                      widget.onShowDiffChanged(false);
+                      c.openFile = null;
+                      _loadedSha = null;
+                      c.loadTree('');
+                    },
+                  ),
+                  const Spacer(),
+                  SegmentedButton<bool>(
+                    showSelectedIcon: false,
+                    segments: const [
+                      ButtonSegment(value: false, label: Text('Files')),
+                      ButtonSegment(value: true, label: Text('Diff')),
+                    ],
+                    selected: {widget.showDiff},
+                    onSelectionChanged: (s) {
+                      widget.onShowDiffChanged(s.first);
+                      if (s.first) c.loadDiff();
+                    },
+                  ),
+                ],
+              ),
+              const SizedBox(height: HippoSpacing.s16),
+              if (widget.showDiff)
+                Expanded(
+                  child: Container(
+                    width: double.infinity,
+                    padding: HippoSpacing.p16,
+                    decoration: BoxDecoration(
+                      color: theme.colorScheme.surface,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: theme.dividerColor),
+                    ),
+                    child: SingleChildScrollView(
+                      child: SelectableText(
+                        (c.currentDiff == null || c.currentDiff!.isEmpty)
+                            ? 'Clean working tree.'
+                            : c.currentDiff!,
+                        style: const TextStyle(
+                          fontFamily: 'monospace',
+                          fontSize: 12,
                         ),
                       ),
-                      if (file.dirtyInIde) ...[
-                        const Chip(label: Text('Unsaved in IDE')),
-                        const SizedBox(width: HippoSpacing.s8),
-                      ],
-                      IconButton(
-                        icon: const Icon(Icons.save_outlined),
-                        tooltip: 'Save edit',
-                        onPressed: () => c.saveOpenFile(_editCtrl.text),
+                    ),
+                  ),
+                )
+              else if (file != null)
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              file.path,
+                              style: theme.textTheme.titleSmall,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          if (file.dirtyInIde) ...[
+                            const Chip(label: Text('Unsaved in IDE')),
+                            const SizedBox(width: HippoSpacing.s8),
+                          ],
+                          IconButton(
+                            icon: const Icon(Icons.save_outlined),
+                            tooltip: 'Save edit',
+                            onPressed: () => c.saveOpenFile(_editCtrl.text),
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.close),
+                            onPressed: () {
+                              c.openFile = null;
+                              _loadedSha = null;
+                              setState(() {});
+                            },
+                          ),
+                        ],
                       ),
-                      IconButton(
-                        icon: const Icon(Icons.close),
-                        onPressed: () {
-                          c.openFile = null;
-                          _loadedSha = null;
-                          setState(() {});
-                        },
+                      const SizedBox(height: HippoSpacing.s8),
+                      Expanded(
+                        child: TextField(
+                          controller: _editCtrl,
+                          maxLines: null,
+                          expands: true,
+                          style: const TextStyle(
+                            fontFamily: 'monospace',
+                            fontSize: 12,
+                            height: 1.45,
+                          ),
+                        ),
                       ),
                     ],
                   ),
-                  const SizedBox(height: HippoSpacing.s8),
-                  Expanded(
-                    child: TextField(
-                      controller: _editCtrl,
-                      maxLines: null,
-                      expands: true,
-                      style: const TextStyle(
-                        fontFamily: 'monospace',
-                        fontSize: 12,
-                        height: 1.45,
-                      ),
+                )
+              else
+                Expanded(
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: theme.colorScheme.surface,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: theme.dividerColor),
+                    ),
+                    child: ListView.separated(
+                      itemCount: c.currentEntries.length,
+                      separatorBuilder: (_, _) =>
+                          Divider(height: 1, color: theme.dividerColor),
+                      itemBuilder: (context, i) {
+                        final entry = c.currentEntries[i];
+                        return ListTile(
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: HippoSpacing.s16,
+                            vertical: 0,
+                          ),
+                          leading: Icon(
+                            entry.isDir
+                                ? Icons.folder_outlined
+                                : Icons.description_outlined,
+                            size: 20,
+                          ),
+                          title: Text(entry.name),
+                          onTap: () {
+                            if (entry.isDir) {
+                              c.loadTree(entry.path);
+                            } else {
+                              c.readFile(entry.path);
+                            }
+                          },
+                        );
+                      },
                     ),
                   ),
-                ],
-              ),
-            )
-          else
-            Expanded(
-              child: Container(
-                decoration: BoxDecoration(
-                  color: theme.colorScheme.surface,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: theme.dividerColor),
                 ),
-                child: ListView.separated(
-                  itemCount: c.currentEntries.length,
-                  separatorBuilder: (_, _) =>
-                      Divider(height: 1, color: theme.dividerColor),
-                  itemBuilder: (context, i) {
-                    final entry = c.currentEntries[i];
-                    return ListTile(
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: HippoSpacing.s16,
-                        vertical: 0,
-                      ),
-                      leading: Icon(
-                        entry.isDir
-                            ? Icons.folder_outlined
-                            : Icons.description_outlined,
-                        size: 20,
-                      ),
-                      title: Text(entry.name),
-                      onTap: () {
-                        if (entry.isDir) {
-                          c.loadTree(entry.path);
-                        } else {
-                          c.readFile(entry.path);
-                        }
-                      },
-                    );
-                  },
-                ),
-              ),
-            ),
-        ],
-      ),
-    );
+            ],
+          ),
+        );
       },
     );
   }
@@ -3602,9 +3602,7 @@ class _ApprovalsTab extends StatelessWidget {
                     'Tool runs or file edits needing your approval will appear here.',
                     textAlign: TextAlign.center,
                     style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.colorScheme.onSurface.withValues(
-                        alpha: 0.6,
-                      ),
+                      color: theme.colorScheme.onSurface.withValues(alpha: 0.6),
                     ),
                   ),
                 ],
@@ -3631,7 +3629,10 @@ class _ApprovalsTab extends StatelessWidget {
                     const SizedBox(height: HippoSpacing.s8),
                     SelectableText(
                       item.commandOrDiff,
-                      style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+                      style: const TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 12,
+                      ),
                     ),
                     const SizedBox(height: HippoSpacing.s16),
                     Row(

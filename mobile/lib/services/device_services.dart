@@ -92,7 +92,8 @@ class LocalResetAlertScheduler implements ResetAlertScheduler {
           const AndroidNotificationChannel(
             _liveChannelId,
             '5h Quota Live Status',
-            description: 'Persistent notification showing 5-hour AI tool limits',
+            description:
+                'Persistent notification showing 5-hour AI tool limits',
             importance: Importance.low,
             playSound: false,
             enableVibration: false,

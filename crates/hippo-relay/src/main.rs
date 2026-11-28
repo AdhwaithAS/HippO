@@ -32,7 +32,10 @@ use tracing::{info, warn};
 use uuid::Uuid;
 
 #[derive(Parser, Debug)]
-#[command(name = "hippo-relay", about = "Stateless E2EE WebSocket relay for Hippo")]
+#[command(
+    name = "hippo-relay",
+    about = "Stateless E2EE WebSocket relay for Hippo"
+)]
 struct Args {
     #[arg(long, env = "HIPPO_RELAY_BIND", default_value = "0.0.0.0:8443")]
     bind: SocketAddr,
@@ -72,8 +75,15 @@ impl RelayState {
 #[derive(Clone, Copy)]
 enum ConnRole {
     Unauthenticated,
-    Host { conn_id: u64, host_id: Uuid },
-    Client { conn_id: u64, host_id: Uuid, client_id: Uuid },
+    Host {
+        conn_id: u64,
+        host_id: Uuid,
+    },
+    Client {
+        conn_id: u64,
+        host_id: Uuid,
+        client_id: Uuid,
+    },
 }
 
 /// Lightweight routing view used to forward `Route` frames without re-serializing `payload_json`.
@@ -158,7 +168,11 @@ async fn ws_handler(
     State(state): State<Arc<RelayState>>,
 ) -> impl IntoResponse {
     let Ok(permit) = state.conn_sem.clone().try_acquire_owned() else {
-        return (StatusCode::SERVICE_UNAVAILABLE, "relay connection limit reached").into_response();
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "relay connection limit reached",
+        )
+            .into_response();
     };
     ws.max_message_size(4 * 1024 * 1024)
         .on_upgrade(move |socket| async move {
@@ -250,9 +264,12 @@ async fn handle_socket(socket: WebSocket, state: Arc<RelayState>) {
                     signature_b64,
                 },
             ) => {
-                let Ok(pk_bytes) =
-                    verify_relay_host_auth(host_id, &host_ed25519_pk, &challenge_nonce, &signature_b64)
-                else {
+                let Ok(pk_bytes) = verify_relay_host_auth(
+                    host_id,
+                    &host_ed25519_pk,
+                    &challenge_nonce,
+                    &signature_b64,
+                ) else {
                     warn!("rejected RegisterHost auth for {}", host_id);
                     break;
                 };
@@ -290,13 +307,19 @@ async fn handle_socket(socket: WebSocket, state: Arc<RelayState>) {
                     &challenge_nonce,
                     &signature_b64,
                 ) else {
-                    warn!("rejected RegisterClient auth for ({}, {})", host_id, client_id);
+                    warn!(
+                        "rejected RegisterClient auth for ({}, {})",
+                        host_id, client_id
+                    );
                     break;
                 };
                 let mut clients = state.clients.write().await;
                 if let Some(existing) = clients.get(&(host_id, client_id)) {
                     if existing.pk_bytes != pk_bytes {
-                        warn!("rejected RegisterClient key mismatch for ({}, {})", host_id, client_id);
+                        warn!(
+                            "rejected RegisterClient key mismatch for ({}, {})",
+                            host_id, client_id
+                        );
                         break;
                     }
                 }
@@ -339,12 +362,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<RelayState>) {
                 },
                 InboundHeader::Route { host_id, client_id },
             ) if reg_host == host_id && reg_client == client_id => {
-                let target = state
-                    .hosts
-                    .read()
-                    .await
-                    .get(&host_id)
-                    .map(|p| p.tx.clone());
+                let target = state.hosts.read().await.get(&host_id).map(|p| p.tx.clone());
                 if let Some(host_tx) = target {
                     if host_tx.try_send(text).is_err() {
                         send_offline(&tx, host_id, Some(client_id));
@@ -406,12 +424,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<RelayState>) {
                 }
             }
             if removed {
-                if let Some(host_tx) = state
-                    .hosts
-                    .read()
-                    .await
-                    .get(&host_id)
-                    .map(|p| p.tx.clone())
+                if let Some(host_tx) = state.hosts.read().await.get(&host_id).map(|p| p.tx.clone())
                 {
                     send_offline(&host_tx, host_id, Some(client_id));
                 }

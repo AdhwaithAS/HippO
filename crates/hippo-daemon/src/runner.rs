@@ -204,10 +204,7 @@ impl AdapterKind {
 
 fn sanitize_cli_arg_value(raw: Option<&str>) -> Option<String> {
     let trimmed = raw?.trim();
-    if trimmed.is_empty()
-        || trimmed.starts_with('-')
-        || trimmed.chars().any(|c| c.is_control())
-    {
+    if trimmed.is_empty() || trimmed.starts_with('-') || trimmed.chars().any(|c| c.is_control()) {
         return None;
     }
     Some(trimmed.to_string())
@@ -657,7 +654,10 @@ impl JobRunner {
                 job_id,
                 JobEvent::ApprovalRequired {
                     approval_id,
-                    title: format!("Allow {} to edit files & run commands?", kind.display_name()),
+                    title: format!(
+                        "Allow {} to edit files & run commands?",
+                        kind.display_name()
+                    ),
                     command_or_diff: format!("{bin} {args}"),
                 },
             )
@@ -1690,10 +1690,7 @@ fn parse_assistant_blocks(val: &Value) -> ParsedLine {
                     .and_then(|v| v.as_str())
                     .unwrap_or("tool")
                     .to_string();
-                let summary = item
-                    .get("input")
-                    .map(|p| p.to_string())
-                    .unwrap_or_default();
+                let summary = item.get("input").map(|p| p.to_string()).unwrap_or_default();
                 return ParsedLine {
                     event: Some(JobEvent::ToolUse {
                         tool_name: name,
@@ -1728,9 +1725,16 @@ fn parse_claude_json(val: &Value) -> ParsedLine {
         "assistant" => parse_assistant_blocks(val),
         "result" => {
             let usage = val.get("usage");
-            let in_t = usage.and_then(|u| u.get("input_tokens")).and_then(|v| v.as_u64());
-            let out_t = usage.and_then(|u| u.get("output_tokens")).and_then(|v| v.as_u64());
-            let res_txt = val.get("result").and_then(|v| v.as_str()).map(str::to_string);
+            let in_t = usage
+                .and_then(|u| u.get("input_tokens"))
+                .and_then(|v| v.as_u64());
+            let out_t = usage
+                .and_then(|u| u.get("output_tokens"))
+                .and_then(|v| v.as_u64());
+            let res_txt = val
+                .get("result")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
             if val.get("is_error").and_then(|v| v.as_bool()) == Some(true) {
                 return ParsedLine {
                     event: Some(JobEvent::Error {
@@ -1791,8 +1795,12 @@ fn parse_codex_json(val: &Value) -> ParsedLine {
             let usage = val.get("usage");
             ParsedLine {
                 event: None,
-                input_tokens: usage.and_then(|u| u.get("input_tokens")).and_then(|v| v.as_u64()),
-                output_tokens: usage.and_then(|u| u.get("output_tokens")).and_then(|v| v.as_u64()),
+                input_tokens: usage
+                    .and_then(|u| u.get("input_tokens"))
+                    .and_then(|v| v.as_u64()),
+                output_tokens: usage
+                    .and_then(|u| u.get("output_tokens"))
+                    .and_then(|v| v.as_u64()),
                 final_response: None,
                 conversation_id: None,
                 is_result: true,

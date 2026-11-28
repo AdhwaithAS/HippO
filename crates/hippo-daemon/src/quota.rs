@@ -505,7 +505,9 @@ impl QuotaManager {
                     });
                 } else if let Some(mb) = cfg.quota_budgets.get(&key) {
                     emitted_keys.insert(key.clone());
-                    out.push(build_budget_status(&key, &display, mb, m_reqs, m_tokens, now));
+                    out.push(build_budget_status(
+                        &key, &display, mb, m_reqs, m_tokens, now,
+                    ));
                 } else if !(meta.id == "agy" && has_live_agy) {
                     emitted_keys.insert(key.clone());
                     let note = if meta.id == "agy" && agy_refreshing {

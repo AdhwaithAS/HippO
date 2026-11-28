@@ -174,19 +174,36 @@ async fn main() -> Result<()> {
             println!("Bind addr:   {}", cfg.bind_addr);
             println!(
                 "Relay URL:   {}",
-                cfg.relay_url.as_deref().unwrap_or("(none — direct mode only)")
+                cfg.relay_url
+                    .as_deref()
+                    .unwrap_or("(none — direct mode only)")
             );
             let agy_cmd = resolve_agy_bin(cfg.agy_bin.as_deref());
             for (label, bin, flag) in [
                 ("agy CLI", agy_cmd.as_str(), "--help"),
-                ("claude CLI", cfg.claude_bin.as_deref().unwrap_or("claude"), "--version"),
-                ("codex CLI", cfg.codex_bin.as_deref().unwrap_or("codex"), "--version"),
-                ("cloudflared", resolve_cloudflared_bin().as_str(), "--version"),
+                (
+                    "claude CLI",
+                    cfg.claude_bin.as_deref().unwrap_or("claude"),
+                    "--version",
+                ),
+                (
+                    "codex CLI",
+                    cfg.codex_bin.as_deref().unwrap_or("codex"),
+                    "--version",
+                ),
+                (
+                    "cloudflared",
+                    resolve_cloudflared_bin().as_str(),
+                    "--version",
+                ),
                 ("tailscale", "tailscale", "version"),
                 ("git CLI", "git", "--version"),
             ] {
                 let ok = Command::new(bin).arg(flag).output().is_ok();
-                println!("{label:<12} {}", if ok { "OK" } else { "NOT FOUND on PATH" });
+                println!(
+                    "{label:<12} {}",
+                    if ok { "OK" } else { "NOT FOUND on PATH" }
+                );
             }
             if let Some(url) = read_public_ws_url(&paths) {
                 println!("Tunnel URL:  {url}");
@@ -382,7 +399,9 @@ async fn main() -> Result<()> {
                         },
                     );
                     save_host_config(&paths, &cfg)?;
-                    println!("Set quota limit for {provider}: {requests} requests / {window_hours}h");
+                    println!(
+                        "Set quota limit for {provider}: {requests} requests / {window_hours}h"
+                    );
                 }
                 QuotaAction::Clear { provider } => {
                     cfg.quota_budgets.remove(&provider);
@@ -439,14 +458,8 @@ async fn main() -> Result<()> {
                 pid: my_pid,
             };
 
-            let state = DaemonState::new(
-                paths,
-                cfg.clone(),
-                store,
-                quota,
-                runner,
-                ide_bridge.clone(),
-            );
+            let state =
+                DaemonState::new(paths, cfg.clone(), store, quota, runner, ide_bridge.clone());
 
             if cfg.cloudflare_tunnel {
                 let tunnel_paths = state.paths.clone();
