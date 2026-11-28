@@ -1,8 +1,8 @@
 FROM rust:1.83-slim AS builder
 WORKDIR /app
-COPY Cargo.toml ./
+COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
-RUN cargo build --release -p hippo-relay
+RUN cargo build --release --locked -p hippo-relay
 
 FROM debian:bookworm-slim
 RUN useradd -r -s /bin/false hippo

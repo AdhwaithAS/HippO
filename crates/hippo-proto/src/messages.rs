@@ -6,8 +6,19 @@ use uuid::Uuid;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum RelayEnvelope {
+    Challenge {
+        nonce_b64: String,
+    },
     RegisterHost {
         host_id: Uuid,
+        host_ed25519_pk: String,
+        signature_b64: String,
+    },
+    RegisterClient {
+        host_id: Uuid,
+        client_id: Uuid,
+        client_ed25519_pk: String,
+        signature_b64: String,
     },
     Route {
         host_id: Uuid,
@@ -127,6 +138,8 @@ pub struct ConversationSummary {
     pub title: String,
     pub updated_at: DateTime<Utc>,
     pub message_count: u64,
+    #[serde(default)]
+    pub active_status: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -137,6 +150,10 @@ pub struct ConversationTurn {
     pub output: String,
     pub tools: Vec<String>,
     pub status: JobStatus,
+    #[serde(default)]
+    pub started_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub completed_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

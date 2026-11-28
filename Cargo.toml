@@ -22,17 +22,25 @@ directories = "5"
 ed25519-dalek = { version = "2", features = ["rand_core"] }
 futures-util = "0.3"
 hkdf = "0.12"
-qrcode = "0.14"
+hmac = "0.12"
+libc = "0.2"
+qrcode = { version = "0.14", default-features = false }
 rand = "0.8"
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.10"
+subtle = "2"
 thiserror = "2"
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "process", "io-util", "signal"] }
 tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
 toml = "0.8"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 x25519-dalek = { version = "2", features = ["static_secrets"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

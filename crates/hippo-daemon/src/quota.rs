@@ -3,19 +3,22 @@ use crate::{
     runner::kill_process_tree,
     store::Store,
 };
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, NaiveDate, Utc};
 use directories::BaseDirs;
 use hippo_proto::{QuotaConfidence, QuotaStatus};
+use serde::Deserialize;
 use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet},
-    fs,
+    fs::{self, File},
+    io::{BufRead, BufReader, Seek, SeekFrom},
     path::{Path, PathBuf},
     process::Stdio,
     sync::{Arc, Mutex},
+    time::SystemTime,
 };
 use tokio::{
-    io::{AsyncBufReadExt, BufReader},
+    io::{AsyncBufReadExt, BufReader as AsyncBufReader},
     process::Command,
     sync::broadcast,
 };
@@ -56,6 +59,114 @@ struct LocalProviderStats {
     source_note: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+struct ClaudeEntry {
+    ts: DateTime<Utc>,
+    dedup_id: String,
+    tokens: u64,
+}
+
+#[derive(Debug, Clone)]
+struct CachedClaudeFile {
+    modified: SystemTime,
+    len: u64,
+    offset: u64,
+    entries: Vec<ClaudeEntry>,
+}
+
+#[derive(Debug, Clone)]
+struct CachedCodexFile {
+    modified: SystemTime,
+    len: u64,
+    offset: u64,
+    latest_ts: Option<DateTime<Utc>>,
+    max_tokens: u64,
+    exact_used_pct: Option<f32>,
+    exact_reset_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Default)]
+struct SessionParseCache {
+    claude: HashMap<PathBuf, CachedClaudeFile>,
+    codex: HashMap<PathBuf, CachedCodexFile>,
+}
+
+#[derive(Deserialize)]
+struct ClaudeLine<'a> {
+    #[serde(default, borrow)]
+    timestamp: Option<&'a str>,
+    #[serde(default, rename = "requestId", borrow)]
+    request_id: Option<&'a str>,
+    #[serde(default)]
+    message: Option<ClaudeMsg<'a>>,
+}
+
+#[derive(Deserialize)]
+struct ClaudeMsg<'a> {
+    #[serde(default, borrow)]
+    id: Option<&'a str>,
+    #[serde(default)]
+    usage: Option<ClaudeUsage>,
+}
+
+#[derive(Deserialize)]
+struct ClaudeUsage {
+    #[serde(default)]
+    input_tokens: u64,
+    #[serde(default)]
+    output_tokens: u64,
+    #[serde(default)]
+    cache_creation_input_tokens: u64,
+    #[serde(default)]
+    cache_read_input_tokens: u64,
+}
+
+#[derive(Deserialize)]
+struct CodexLine<'a> {
+    #[serde(default, borrow)]
+    timestamp: Option<&'a str>,
+    #[serde(default, rename = "type", borrow)]
+    kind: Option<&'a str>,
+    #[serde(default)]
+    payload: Option<CodexPayload<'a>>,
+}
+
+#[derive(Deserialize)]
+struct CodexPayload<'a> {
+    #[serde(default, rename = "type", borrow)]
+    kind: Option<&'a str>,
+    #[serde(default)]
+    info: Option<CodexInfo>,
+    #[serde(default)]
+    rate_limits: Option<CodexRateLimits>,
+}
+
+#[derive(Deserialize)]
+struct CodexInfo {
+    #[serde(default)]
+    total_token_usage: Option<CodexTokenUsage>,
+}
+
+#[derive(Deserialize)]
+struct CodexTokenUsage {
+    #[serde(default)]
+    total_tokens: u64,
+}
+
+#[derive(Deserialize)]
+struct CodexRateLimits {
+    #[serde(default)]
+    primary: Option<CodexPrimaryLimit>,
+}
+
+#[derive(Deserialize)]
+struct CodexPrimaryLimit {
+    #[serde(default)]
+    used_percent: Option<f64>,
+    #[serde(default)]
+    resets_at: Option<i64>,
+}
+
 struct ProviderMeta {
     id: &'static str,
     display_name: &'static str,
@@ -86,6 +197,7 @@ pub struct QuotaManager {
     home_override: Option<PathBuf>,
     observed: Arc<Mutex<HashMap<String, ObservedLimit>>>,
     agy_cache: Arc<Mutex<AgyUsageCache>>,
+    session_cache: Arc<Mutex<SessionParseCache>>,
     quota_tx: broadcast::Sender<Vec<QuotaStatus>>,
 }
 
@@ -97,6 +209,7 @@ impl QuotaManager {
             home_override: None,
             observed: Arc::new(Mutex::new(HashMap::new())),
             agy_cache: Arc::new(Mutex::new(AgyUsageCache::default())),
+            session_cache: Arc::new(Mutex::new(SessionParseCache::default())),
             quota_tx,
         }
     }
@@ -109,6 +222,7 @@ impl QuotaManager {
             home_override: Some(home_dir),
             observed: Arc::new(Mutex::new(HashMap::new())),
             agy_cache: Arc::new(Mutex::new(AgyUsageCache::default())),
+            session_cache: Arc::new(Mutex::new(SessionParseCache::default())),
             quota_tx,
         }
     }
@@ -153,8 +267,13 @@ impl QuotaManager {
                 }
             };
             if updated {
-                let snap = mgr.snapshot(&cfg, &HashMap::new());
-                let _ = mgr.quota_tx.send(snap);
+                let snap_mgr = mgr.clone();
+                let snap = tokio::task::spawn_blocking(move || snap_mgr.snapshot(&cfg))
+                    .await
+                    .ok();
+                if let Some(s) = snap {
+                    let _ = mgr.quota_tx.send(s);
+                }
             }
         });
     }
@@ -197,11 +316,7 @@ impl QuotaManager {
     }
 
     /// Returns only real usage, observed rate limits, or user-configured budgets (including per-model).
-    pub fn snapshot(
-        &self,
-        cfg: &HostConfig,
-        _installed_clis: &HashMap<String, bool>,
-    ) -> Vec<QuotaStatus> {
+    pub fn snapshot(&self, cfg: &HostConfig) -> Vec<QuotaStatus> {
         let now = Utc::now();
         let home = self.home_dir();
         let (agy_buckets, agy_refreshing) = {
@@ -213,7 +328,6 @@ impl QuotaManager {
         let mut out = Vec::new();
         let mut emitted_keys: HashSet<String> = HashSet::new();
 
-        // Emit exact Antigravity group + window quotas (Gemini 5h/weekly & Claude/GPT 5h/weekly).
         if has_live_agy {
             let usage_5h = self
                 .store
@@ -290,8 +404,8 @@ impl QuotaManager {
                 .unwrap_or((0, 0));
 
             let local = match (meta.id, home.as_deref()) {
-                ("codex", Some(h)) => read_codex_sessions(h, since, now),
-                ("claude", Some(h)) => read_claude_sessions(h, since),
+                ("codex", Some(h)) => self.read_codex_sessions(h, since, now),
+                ("claude", Some(h)) => self.read_claude_sessions(h, since),
                 _ => LocalProviderStats::default(),
             };
 
@@ -366,7 +480,6 @@ impl QuotaManager {
                 });
             }
 
-            // Emit per-model breakdown (observed limits, custom budgets, or fallback local usage when /usage isn't loaded).
             let per_model = self
                 .store
                 .model_usage_since(meta.id, since)
@@ -375,7 +488,10 @@ impl QuotaManager {
                 let key = format!("{}:{model_id}", meta.id);
                 let display = format!("{} • {model_id}", meta.display_name);
 
-                if let Some(obs) = obs_guard.get(&key).filter(|o| o.reset_at.map(|t| t > now).unwrap_or(false)) {
+                if let Some(obs) = obs_guard
+                    .get(&key)
+                    .filter(|o| o.reset_at.map(|t| t > now).unwrap_or(false))
+                {
                     emitted_keys.insert(key.clone());
                     out.push(QuotaStatus {
                         provider: key,
@@ -393,9 +509,13 @@ impl QuotaManager {
                 } else if !(meta.id == "agy" && has_live_agy) {
                     emitted_keys.insert(key.clone());
                     let note = if meta.id == "agy" && agy_refreshing {
-                        format!("{m_reqs} Hippo reqs in {window_hours}h window (fetching agy /usage...)")
+                        format!(
+                            "{m_reqs} Hippo reqs in {window_hours}h window (fetching agy /usage...)"
+                        )
                     } else if meta.id == "agy" {
-                        format!("{m_reqs} Hippo reqs in {window_hours}h window (pull to refresh agy /usage)")
+                        format!(
+                            "{m_reqs} Hippo reqs in {window_hours}h window (pull to refresh agy /usage)"
+                        )
                     } else {
                         format!("{m_reqs} Hippo reqs in {window_hours}h window")
                     };
@@ -413,7 +533,6 @@ impl QuotaManager {
             }
         }
 
-        // Emit any user-configured per-model budgets that haven't been used yet in this window.
         for (key, b) in &cfg.quota_budgets {
             if emitted_keys.contains(key) {
                 continue;
@@ -430,6 +549,342 @@ impl QuotaManager {
         }
 
         out
+    }
+
+    fn read_codex_sessions(
+        &self,
+        home: &Path,
+        since: DateTime<Utc>,
+        now: DateTime<Utc>,
+    ) -> LocalProviderStats {
+        let root = home.join(".codex").join("sessions");
+        if !root.exists() {
+            return LocalProviderStats::default();
+        }
+        let min_date = (since - Duration::days(1)).date_naive();
+        let mut files = Vec::new();
+        collect_codex_jsonl_files(&root, min_date, &mut files);
+        if files.is_empty() {
+            return LocalProviderStats::default();
+        }
+        files.sort();
+
+        let mut stats = LocalProviderStats::default();
+        let mut cache = self.session_cache.lock().unwrap();
+
+        for path in files.iter().rev().take(5) {
+            let Ok(meta) = fs::metadata(path) else {
+                continue;
+            };
+            let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+            let len = meta.len();
+
+            let parsed = parse_codex_file_incremental(path, modified, len, now, &mut cache);
+            if parsed.latest_ts.map(|ts| ts >= since).unwrap_or(false) {
+                stats.requests_in_window += 1;
+                stats.tokens_in_window += parsed.max_tokens;
+            }
+            if let (Some(u), Some(r)) = (parsed.exact_used_pct, parsed.exact_reset_at) {
+                if r > now && stats.exact_reset_at.is_none() {
+                    stats.exact_used_pct = Some(u);
+                    stats.exact_reset_at = Some(r);
+                    stats.source_note = Some("Live limit from ~/.codex/sessions".into());
+                }
+            }
+        }
+
+        if stats.source_note.is_none()
+            && (stats.requests_in_window > 0 || stats.tokens_in_window > 0)
+        {
+            stats.source_note = Some("Read from local ~/.codex/sessions logs".into());
+        }
+        stats
+    }
+
+    fn read_claude_sessions(&self, home: &Path, since: DateTime<Utc>) -> LocalProviderStats {
+        let root = home.join(".claude").join("projects");
+        if !root.exists() {
+            return LocalProviderStats::default();
+        }
+        let mut files = Vec::new();
+        collect_files_with_ext(&root, "jsonl", &mut files);
+        if files.is_empty() {
+            return LocalProviderStats::default();
+        }
+
+        let mut stats = LocalProviderStats::default();
+        let mut seen_ids: HashSet<String> = HashSet::new();
+        let mut cache = self.session_cache.lock().unwrap();
+
+        for path in files {
+            let Ok(meta) = fs::metadata(&path) else {
+                continue;
+            };
+            let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+            let mod_dt: DateTime<Utc> = modified.into();
+            if mod_dt < since {
+                continue;
+            }
+            let len = meta.len();
+            let entries = parse_claude_file_incremental(&path, modified, len, since, &mut cache);
+            for e in entries {
+                if e.ts < since {
+                    continue;
+                }
+                if !e.dedup_id.is_empty() && !seen_ids.insert(e.dedup_id.clone()) {
+                    continue;
+                }
+                stats.requests_in_window += 1;
+                stats.tokens_in_window += e.tokens;
+            }
+        }
+
+        if stats.requests_in_window > 0 || stats.tokens_in_window > 0 {
+            stats.source_note =
+                Some("Read from local ~/.claude/projects logs (no limit configured)".into());
+        }
+        stats
+    }
+}
+
+fn parse_codex_file_incremental(
+    path: &Path,
+    modified: SystemTime,
+    len: u64,
+    now: DateTime<Utc>,
+    cache: &mut SessionParseCache,
+) -> CachedCodexFile {
+    let mut entry = if let Some(prev) = cache.codex.get(path) {
+        if prev.modified == modified && prev.len == len {
+            return prev.clone();
+        }
+        if prev.len <= len {
+            prev.clone()
+        } else {
+            CachedCodexFile {
+                modified,
+                len,
+                offset: 0,
+                latest_ts: None,
+                max_tokens: 0,
+                exact_used_pct: None,
+                exact_reset_at: None,
+            }
+        }
+    } else {
+        CachedCodexFile {
+            modified,
+            len,
+            offset: 0,
+            latest_ts: None,
+            max_tokens: 0,
+            exact_used_pct: None,
+            exact_reset_at: None,
+        }
+    };
+
+    if let Ok(mut file) = File::open(path) {
+        if file.seek(SeekFrom::Start(entry.offset)).is_ok() {
+            let mut reader = BufReader::new(file);
+            let mut line = String::new();
+            let mut pos = entry.offset;
+            while let Ok(n) = reader.read_line(&mut line) {
+                if n == 0 {
+                    break;
+                }
+                pos += n as u64;
+                if let Ok(val) = serde_json::from_str::<CodexLine<'_>>(&line) {
+                    if let Some(ts_str) = val.timestamp {
+                        if let Ok(ts) = DateTime::parse_from_rfc3339(ts_str) {
+                            let utc = ts.with_timezone(&Utc);
+                            if entry.latest_ts.map(|t| utc > t).unwrap_or(true) {
+                                entry.latest_ts = Some(utc);
+                            }
+                        }
+                    }
+                    if val.kind == Some("event_msg") {
+                        if let Some(payload) = val.payload {
+                            if payload.kind == Some("token_count") {
+                                if let Some(tot) = payload
+                                    .info
+                                    .and_then(|i| i.total_token_usage)
+                                    .map(|u| u.total_tokens)
+                                {
+                                    entry.max_tokens = entry.max_tokens.max(tot);
+                                }
+                                if let Some(primary) = payload.rate_limits.and_then(|r| r.primary) {
+                                    if let (Some(u), Some(r)) = (
+                                        primary.used_percent.map(|f| f as f32),
+                                        primary
+                                            .resets_at
+                                            .and_then(|s| DateTime::from_timestamp(s, 0)),
+                                    ) {
+                                        if r > now {
+                                            entry.exact_used_pct = Some(u);
+                                            entry.exact_reset_at = Some(r);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                line.clear();
+            }
+            entry.offset = pos;
+        }
+    }
+    entry.modified = modified;
+    entry.len = len;
+    if cache.codex.len() > 256 {
+        cache.codex.clear();
+    }
+    cache.codex.insert(path.to_path_buf(), entry.clone());
+    entry
+}
+
+fn parse_claude_file_incremental(
+    path: &Path,
+    modified: SystemTime,
+    len: u64,
+    since: DateTime<Utc>,
+    cache: &mut SessionParseCache,
+) -> Vec<ClaudeEntry> {
+    let mut entry = if let Some(prev) = cache.claude.get(path) {
+        if prev.modified == modified && prev.len == len {
+            return prev.entries.clone();
+        }
+        if prev.len <= len {
+            prev.clone()
+        } else {
+            CachedClaudeFile {
+                modified,
+                len,
+                offset: 0,
+                entries: Vec::new(),
+            }
+        }
+    } else {
+        CachedClaudeFile {
+            modified,
+            len,
+            offset: 0,
+            entries: Vec::new(),
+        }
+    };
+
+    entry.entries.retain(|e| e.ts >= since);
+
+    if let Ok(mut file) = File::open(path) {
+        if file.seek(SeekFrom::Start(entry.offset)).is_ok() {
+            let mut reader = BufReader::new(file);
+            let mut line = String::new();
+            let mut pos = entry.offset;
+            while let Ok(n) = reader.read_line(&mut line) {
+                if n == 0 {
+                    break;
+                }
+                pos += n as u64;
+                if let Ok(val) = serde_json::from_str::<ClaudeLine<'_>>(&line) {
+                    let Some(ts) = val
+                        .timestamp
+                        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                        .map(|dt| dt.with_timezone(&Utc))
+                    else {
+                        line.clear();
+                        continue;
+                    };
+                    if ts < since {
+                        line.clear();
+                        continue;
+                    }
+                    let Some(msg) = val.message else {
+                        line.clear();
+                        continue;
+                    };
+                    let Some(usage) = msg.usage else {
+                        line.clear();
+                        continue;
+                    };
+                    let dedup_id = val.request_id.or(msg.id).unwrap_or("").to_string();
+                    let tokens = usage.input_tokens
+                        + usage.output_tokens
+                        + usage.cache_creation_input_tokens
+                        + usage.cache_read_input_tokens;
+                    entry.entries.push(ClaudeEntry {
+                        ts,
+                        dedup_id,
+                        tokens,
+                    });
+                }
+                line.clear();
+            }
+            entry.offset = pos;
+        }
+    }
+
+    entry.modified = modified;
+    entry.len = len;
+    if cache.claude.len() > 256 {
+        cache.claude.clear();
+    }
+    let out = entry.entries.clone();
+    cache.claude.insert(path.to_path_buf(), entry);
+    out
+}
+
+fn collect_codex_jsonl_files(root: &Path, min_date: NaiveDate, out: &mut Vec<PathBuf>) {
+    let Ok(years) = fs::read_dir(root) else {
+        return;
+    };
+    for y_item in years.flatten() {
+        let y_path = y_item.path();
+        if !y_path.is_dir() {
+            if y_path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
+                out.push(y_path);
+            }
+            continue;
+        }
+        let Some(y_num) = y_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .and_then(|s| s.parse::<i32>().ok())
+        else {
+            collect_files_with_ext(&y_path, "jsonl", out);
+            continue;
+        };
+        let Ok(months) = fs::read_dir(&y_path) else {
+            continue;
+        };
+        for m_item in months.flatten() {
+            let m_path = m_item.path();
+            let Some(m_num) = m_path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .and_then(|s| s.parse::<u32>().ok())
+            else {
+                collect_files_with_ext(&m_path, "jsonl", out);
+                continue;
+            };
+            let Ok(days) = fs::read_dir(&m_path) else {
+                continue;
+            };
+            for d_item in days.flatten() {
+                let d_path = d_item.path();
+                if let Some(d_num) = d_path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .and_then(|s| s.parse::<u32>().ok())
+                {
+                    if let Some(date) = NaiveDate::from_ymd_opt(y_num, m_num, d_num) {
+                        if date < min_date {
+                            continue;
+                        }
+                    }
+                }
+                collect_files_with_ext(&d_path, "jsonl", out);
+            }
+        }
     }
 }
 
@@ -464,160 +919,10 @@ fn build_budget_status(
     }
 }
 
-fn read_codex_sessions(home: &Path, since: DateTime<Utc>, now: DateTime<Utc>) -> LocalProviderStats {
-    let root = home.join(".codex").join("sessions");
-    if !root.exists() {
-        return LocalProviderStats::default();
-    }
-    let mut files = Vec::new();
-    collect_files_with_ext(&root, "jsonl", &mut files);
-    if files.is_empty() {
-        return LocalProviderStats::default();
-    }
-    files.sort();
-
-    let mut stats = LocalProviderStats::default();
-
-    for path in files.iter().rev().take(5) {
-        let Ok(raw) = fs::read_to_string(path) else {
-            continue;
-        };
-        let mut file_recent = false;
-        let mut file_tokens: u64 = 0;
-
-        for line in raw.lines() {
-            let Ok(val) = serde_json::from_str::<Value>(line) else {
-                continue;
-            };
-            if let Some(ts_str) = val.get("timestamp").and_then(|v| v.as_str()) {
-                if let Ok(ts) = DateTime::parse_from_rfc3339(ts_str) {
-                    if ts.with_timezone(&Utc) >= since {
-                        file_recent = true;
-                    }
-                }
-            }
-
-            if val.get("type").and_then(|v| v.as_str()) == Some("event_msg") {
-                if let Some(payload) = val.get("payload") {
-                    if payload.get("type").and_then(|v| v.as_str()) == Some("token_count") {
-                        if let Some(tot) = payload
-                            .pointer("/info/total_token_usage/total_tokens")
-                            .and_then(|v| v.as_u64())
-                        {
-                            file_tokens = file_tokens.max(tot);
-                        }
-                        if let Some(primary) = payload.pointer("/rate_limits/primary") {
-                            let used_pct = primary
-                                .get("used_percent")
-                                .and_then(|v| v.as_f64())
-                                .map(|f| f as f32);
-                            let resets_at = primary
-                                .get("resets_at")
-                                .and_then(|v| v.as_i64())
-                                .and_then(|s| DateTime::from_timestamp(s, 0));
-                            if let (Some(u), Some(r)) = (used_pct, resets_at) {
-                                if r > now && stats.exact_reset_at.is_none() {
-                                    stats.exact_used_pct = Some(u);
-                                    stats.exact_reset_at = Some(r);
-                                    stats.source_note =
-                                        Some("Live limit from ~/.codex/sessions".into());
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        if file_recent {
-            stats.requests_in_window += 1;
-            stats.tokens_in_window += file_tokens;
-        }
-    }
-
-    if stats.source_note.is_none() && (stats.requests_in_window > 0 || stats.tokens_in_window > 0) {
-        stats.source_note = Some("Read from local ~/.codex/sessions logs".into());
-    }
-    stats
-}
-
-fn read_claude_sessions(home: &Path, since: DateTime<Utc>) -> LocalProviderStats {
-    let root = home.join(".claude").join("projects");
-    if !root.exists() {
-        return LocalProviderStats::default();
-    }
-    let mut files = Vec::new();
-    collect_files_with_ext(&root, "jsonl", &mut files);
-    if files.is_empty() {
-        return LocalProviderStats::default();
-    }
-
-    let mut stats = LocalProviderStats::default();
-    let mut seen_ids: HashSet<String> = HashSet::new();
-
-    for path in files {
-        let Ok(meta) = fs::metadata(&path) else { continue };
-        if let Ok(modified) = meta.modified() {
-            let mod_dt: DateTime<Utc> = modified.into();
-            if mod_dt < since {
-                continue;
-            }
-        }
-        let Ok(raw) = fs::read_to_string(&path) else {
-            continue;
-        };
-
-        for line in raw.lines() {
-            let Ok(val) = serde_json::from_str::<Value>(line) else {
-                continue;
-            };
-            let ts_ok = val
-                .get("timestamp")
-                .and_then(|v| v.as_str())
-                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-                .map(|dt| dt.with_timezone(&Utc) >= since)
-                .unwrap_or(false);
-            if !ts_ok {
-                continue;
-            }
-
-            let Some(usage) = val.pointer("/message/usage") else {
-                continue;
-            };
-            let msg_id = val
-                .get("requestId")
-                .or_else(|| val.pointer("/message/id"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            if !msg_id.is_empty() && !seen_ids.insert(msg_id.to_string()) {
-                continue;
-            }
-
-            let input_t = usage.get("input_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
-            let output_t = usage.get("output_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
-            let cache_c = usage
-                .get("cache_creation_input_tokens")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0);
-            let cache_r = usage
-                .get("cache_read_input_tokens")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0);
-
-            stats.requests_in_window += 1;
-            stats.tokens_in_window += input_t + output_t + cache_c + cache_r;
-        }
-    }
-
-    if stats.requests_in_window > 0 || stats.tokens_in_window > 0 {
-        stats.source_note =
-            Some("Read from local ~/.claude/projects logs (no limit configured)".into());
-    }
-    stats
-}
-
 fn collect_files_with_ext(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(dir) else { return };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
     for item in entries.flatten() {
         let p = item.path();
         if p.is_dir() {
@@ -654,7 +959,7 @@ async fn fetch_agy_usage_once(agy_bin: &str) -> Option<Vec<AgyUsageBucket>> {
     };
     let pid = child.id();
     let stdout = child.stdout.take()?;
-    let mut lines = BufReader::new(stdout).lines();
+    let mut lines = AsyncBufReader::new(stdout).lines();
 
     let res = tokio::time::timeout(std::time::Duration::from_secs(20), async {
         while let Ok(Some(line)) = lines.next_line().await {
@@ -683,7 +988,11 @@ pub fn parse_agy_usage_json(raw: &str) -> Option<Vec<AgyUsageBucket>> {
     let groups = val.pointer("/command/data/groups")?.as_array()?;
     let mut out = Vec::new();
     for g in groups {
-        let group_name = g.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let group_name = g
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
         let raw_desc = g.get("description").and_then(|v| v.as_str()).unwrap_or("");
         let models_summary = raw_desc
             .strip_prefix("Models within this group: ")
@@ -699,7 +1008,11 @@ pub fn parse_agy_usage_json(raw: &str) -> Option<Vec<AgyUsageBucket>> {
             let Some(frac) = b.get("remaining_fraction").and_then(|v| v.as_f64()) else {
                 continue;
             };
-            let window = b.get("window").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let window = b
+                .get("window")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
             let reset_at = b
                 .get("reset_time")
                 .and_then(|v| v.as_str())
@@ -741,9 +1054,7 @@ mod tests {
         let store = Store::open(&paths.db_file()).unwrap();
         let mgr = QuotaManager::with_home(store, dir.path().join("empty_home"));
 
-        let mut installed = HashMap::new();
-        installed.insert("agy".into(), true);
-        let empty = mgr.snapshot(&cfg, &installed);
+        let empty = mgr.snapshot(&cfg);
         assert!(empty.is_empty());
     }
 
@@ -775,7 +1086,7 @@ mod tests {
         let mgr = QuotaManager::with_home(store, home);
         mgr.record_completion("agy", Some("Gemini 4 Hydrogen (High)"), Some(100), Some(50));
 
-        let snap = mgr.snapshot(&cfg, &HashMap::new());
+        let snap = mgr.snapshot(&cfg);
         let codex = snap.iter().find(|q| q.provider == "codex").unwrap();
         assert_eq!(codex.confidence, QuotaConfidence::Exact);
         assert_eq!(codex.remaining_percent, Some(75.0));
@@ -787,7 +1098,6 @@ mod tests {
         assert_eq!(model_q.used_requests_window, 1);
         assert_eq!(model_q.estimated_tokens_window, 150);
 
-        // Once live agy /usage buckets arrive, Antigravity displays group 5h + weekly quotas.
         let usage_json = r#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","description":"Models within this group: Gemini 4 Hydrogen, Gemini 3.8 Flash","buckets":[{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.75,"reset_time":"2026-12-04T13:56:49Z"},{"id":"gemini-5h","window":"5h","remaining_fraction":0.02,"reset_time":"2026-11-27T18:56:49Z"}]},{"name":"Claude and GPT models","description":"Models within this group: Claude Sonnet 4.6, Claude Opus 4.6, GPT-OSS 120B","buckets":[{"id":"3p-weekly","window":"weekly","remaining_fraction":1.0,"reset_time":"2026-12-04T17:50:33Z"},{"id":"3p-5h","window":"5h","remaining_fraction":1.0,"reset_time":"2026-11-27T22:50:33Z"}]}]}}}"#;
         let parsed = parse_agy_usage_json(usage_json).unwrap();
         {
@@ -795,8 +1105,11 @@ mod tests {
             cache.buckets = parsed;
             cache.fetched_at = Some(Utc::now());
         }
-        let live_snap = mgr.snapshot(&cfg, &HashMap::new());
-        let gem_5h = live_snap.iter().find(|q| q.provider == "agy:gemini-5h").unwrap();
+        let live_snap = mgr.snapshot(&cfg);
+        let gem_5h = live_snap
+            .iter()
+            .find(|q| q.provider == "agy:gemini-5h")
+            .unwrap();
         assert_eq!(gem_5h.confidence, QuotaConfidence::Exact);
         assert!((gem_5h.remaining_percent.unwrap() - 2.0).abs() < 0.01);
         assert_eq!(gem_5h.used_requests_window, 1);
@@ -806,7 +1119,10 @@ mod tests {
             .iter()
             .find(|q| q.provider == "agy:3p-weekly")
             .unwrap();
-        assert_eq!(claude_wk.display_name, "Antigravity Claude / GPT • Weekly Limit");
+        assert_eq!(
+            claude_wk.display_name,
+            "Antigravity Claude / GPT • Weekly Limit"
+        );
         assert_eq!(claude_wk.remaining_percent, Some(100.0));
     }
 }

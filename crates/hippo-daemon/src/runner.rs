@@ -3,6 +3,7 @@ use crate::{
     quota::QuotaManager,
     store::Store,
 };
+use anyhow::bail;
 use hippo_proto::{
     AdapterInfo, ApprovalMode, IdeContext, JobEvent, JobEventEnvelope, JobStatus, ModelOption,
 };
@@ -12,6 +13,7 @@ use std::{
     path::{Path, PathBuf},
     process::Stdio,
     sync::Arc,
+    time::{Duration, Instant},
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
@@ -20,6 +22,10 @@ use tokio::{
 };
 use tracing::{error, info, warn};
 use uuid::Uuid;
+
+const INSTALLED_CACHE_TTL: Duration = Duration::from_secs(60);
+const CHUNK_FLUSH_INTERVAL: Duration = Duration::from_millis(40);
+const CHUNK_FLUSH_BYTES: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AdapterKind {
@@ -84,13 +90,13 @@ impl AdapterKind {
                 "--dangerously-skip-permissions".into(),
             ],
         };
-        if let Some(m) = model.map(str::trim).filter(|m| !m.is_empty()) {
+        if let Some(m) = sanitize_cli_arg_value(model) {
             args.push("--model".into());
-            args.push(m.to_string());
+            args.push(m);
         }
-        if let Some(cid) = conversation_id.map(str::trim).filter(|c| !c.is_empty()) {
+        if let Some(cid) = sanitize_cli_arg_value(conversation_id) {
             args.push("--conversation".into());
-            args.push(cid.to_string());
+            args.push(cid);
         }
         args
     }
@@ -104,31 +110,23 @@ impl AdapterKind {
     ) -> Vec<String> {
         let mut args = match (self, mode) {
             (Self::Antigravity, ExecutionPhase::Plan) => vec![
-                "--print".into(),
-                prompt.into(),
                 "--output-format".into(),
                 "stream-json".into(),
                 "--mode".into(),
                 "plan".into(),
             ],
             (Self::Antigravity, ExecutionPhase::AutoSafe) => vec![
-                "--print".into(),
-                prompt.into(),
                 "--output-format".into(),
                 "stream-json".into(),
                 "--dangerously-skip-permissions".into(),
                 "--sandbox".into(),
             ],
             (Self::Antigravity, ExecutionPhase::ApprovedFull) => vec![
-                "--print".into(),
-                prompt.into(),
                 "--output-format".into(),
                 "stream-json".into(),
                 "--dangerously-skip-permissions".into(),
             ],
             (Self::Claude, ExecutionPhase::Plan) => vec![
-                "-p".into(),
-                prompt.into(),
                 "--output-format".into(),
                 "stream-json".into(),
                 "--verbose".into(),
@@ -137,8 +135,6 @@ impl AdapterKind {
                 "plan".into(),
             ],
             (Self::Claude, ExecutionPhase::AutoSafe) => vec![
-                "-p".into(),
-                prompt.into(),
                 "--output-format".into(),
                 "stream-json".into(),
                 "--verbose".into(),
@@ -147,8 +143,6 @@ impl AdapterKind {
                 "acceptEdits".into(),
             ],
             (Self::Claude, ExecutionPhase::ApprovedFull) => vec![
-                "-p".into(),
-                prompt.into(),
                 "--output-format".into(),
                 "stream-json".into(),
                 "--verbose".into(),
@@ -161,38 +155,62 @@ impl AdapterKind {
                 "--json".into(),
                 "--sandbox".into(),
                 "read-only".into(),
-                prompt.into(),
             ],
             (Self::Codex, ExecutionPhase::AutoSafe | ExecutionPhase::ApprovedFull) => vec![
                 "exec".into(),
                 "--json".into(),
                 "--sandbox".into(),
                 "workspace-write".into(),
-                prompt.into(),
             ],
         };
 
-        if let Some(m) = model.map(str::trim).filter(|m| !m.is_empty()) {
+        if let Some(m) = sanitize_cli_arg_value(model) {
             args.push("--model".into());
-            args.push(m.to_string());
+            args.push(m);
         }
 
-        if let Some(cid) = conversation_id.map(str::trim).filter(|c| !c.is_empty()) {
+        if let Some(cid) = sanitize_cli_arg_value(conversation_id) {
             match self {
                 Self::Antigravity => {
                     args.push("--conversation".into());
-                    args.push(cid.to_string());
+                    args.push(cid);
                 }
                 Self::Claude => {
                     args.push("--resume".into());
-                    args.push(cid.to_string());
+                    args.push(cid);
                 }
                 Self::Codex => {}
             }
         }
 
+        match self {
+            Self::Antigravity => {
+                args.push("--print".into());
+                args.push(prompt.into());
+            }
+            Self::Claude => {
+                args.push("-p".into());
+                args.push(prompt.into());
+            }
+            Self::Codex => {
+                args.push("--".into());
+                args.push(prompt.into());
+            }
+        }
+
         args
     }
+}
+
+fn sanitize_cli_arg_value(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('-')
+        || trimmed.chars().any(|c| c.is_control())
+    {
+        return None;
+    }
+    Some(trimmed.to_string())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -217,6 +235,70 @@ struct PersistentAgySession {
     stderr_rx: tokio::sync::mpsc::UnboundedReceiver<String>,
 }
 
+struct ChunkCoalescer {
+    store: Store,
+    event_tx: broadcast::Sender<JobEventEnvelope>,
+    job_id: Uuid,
+    buf: String,
+    is_stderr: bool,
+}
+
+impl ChunkCoalescer {
+    fn new(store: Store, event_tx: broadcast::Sender<JobEventEnvelope>, job_id: Uuid) -> Self {
+        Self {
+            store,
+            event_tx,
+            job_id,
+            buf: String::new(),
+            is_stderr: false,
+        }
+    }
+
+    async fn push_chunk(&mut self, text: &str, is_stderr: bool) {
+        if text.is_empty() {
+            return;
+        }
+        if !self.buf.is_empty() && self.is_stderr != is_stderr {
+            self.flush().await;
+        }
+        self.is_stderr = is_stderr;
+        self.buf.push_str(text);
+        if self.buf.len() >= CHUNK_FLUSH_BYTES {
+            self.flush().await;
+        }
+    }
+
+    async fn flush(&mut self) {
+        if self.buf.is_empty() {
+            return;
+        }
+        let text = std::mem::take(&mut self.buf);
+        let ev = JobEvent::OutputChunk {
+            text,
+            is_stderr: self.is_stderr,
+        };
+        if let Ok(env) = self.store.append_event(self.job_id, &ev) {
+            let _ = self.event_tx.send(env);
+        }
+    }
+
+    async fn emit_event(&mut self, ev: JobEvent) {
+        match ev {
+            JobEvent::OutputChunk { text, is_stderr } => {
+                self.push_chunk(&text, is_stderr).await;
+            }
+            other => {
+                self.flush().await;
+                if let Ok(env) = self.store.append_event(self.job_id, &other) {
+                    let _ = self.event_tx.send(env);
+                }
+            }
+        }
+    }
+}
+
+type InstalledCache = Arc<Mutex<Option<(Instant, HashMap<String, bool>)>>>;
+
 #[derive(Clone)]
 pub struct JobRunner {
     store: Store,
@@ -225,6 +307,7 @@ pub struct JobRunner {
     active_cancels: Arc<Mutex<HashMap<Uuid, oneshot::Sender<()>>>>,
     pending_approvals: Arc<Mutex<HashMap<Uuid, oneshot::Sender<bool>>>>,
     agy_pool: Arc<Mutex<HashMap<AgyPoolKey, PersistentAgySession>>>,
+    installed_cache: InstalledCache,
     event_tx: broadcast::Sender<JobEventEnvelope>,
 }
 
@@ -248,6 +331,7 @@ impl JobRunner {
             active_cancels: Arc::new(Mutex::new(HashMap::new())),
             pending_approvals: Arc::new(Mutex::new(HashMap::new())),
             agy_pool: Arc::new(Mutex::new(HashMap::new())),
+            installed_cache: Arc::new(Mutex::new(None)),
             event_tx,
         }
     }
@@ -285,8 +369,8 @@ impl JobRunner {
         }
     }
 
-    pub fn available_adapters(&self, ide_contexts: &[IdeContext]) -> Vec<AdapterInfo> {
-        let map = self.installed_map();
+    pub async fn available_adapters(&self, ide_contexts: &[IdeContext]) -> Vec<AdapterInfo> {
+        let map = self.installed_map().await;
         let mut agy_models = default_models(AdapterKind::Antigravity);
         let mut seen: HashSet<String> = agy_models.iter().map(|m| m.id.clone()).collect();
         for ctx in ide_contexts {
@@ -302,40 +386,63 @@ impl JobRunner {
             }
         }
 
-        [AdapterKind::Antigravity, AdapterKind::Claude, AdapterKind::Codex]
-            .into_iter()
-            .map(|kind| AdapterInfo {
-                id: kind.id().into(),
-                display_name: kind.display_name().into(),
-                available: map.get(kind.id()).copied().unwrap_or(false),
-                models: match kind {
-                    AdapterKind::Antigravity => agy_models.clone(),
-                    _ => default_models(kind),
-                },
-            })
-            .collect()
+        [
+            AdapterKind::Antigravity,
+            AdapterKind::Claude,
+            AdapterKind::Codex,
+        ]
+        .into_iter()
+        .map(|kind| AdapterInfo {
+            id: kind.id().into(),
+            display_name: kind.display_name().into(),
+            available: map.get(kind.id()).copied().unwrap_or(false),
+            models: match kind {
+                AdapterKind::Antigravity => agy_models.clone(),
+                _ => default_models(kind),
+            },
+        })
+        .collect()
     }
 
-    pub fn installed_map(&self) -> HashMap<String, bool> {
-        [AdapterKind::Antigravity, AdapterKind::Claude, AdapterKind::Codex]
-            .into_iter()
-            .map(|kind| {
-                let bin = self.bins.get(kind.id()).map(String::as_str).unwrap_or(kind.id());
-                let flag = match kind {
-                    AdapterKind::Antigravity => "--help",
-                    AdapterKind::Claude | AdapterKind::Codex => "--version",
-                };
-                let available = std::process::Command::new(bin)
-                    .arg(flag)
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status()
-                    .map(|s| s.success())
-                    .unwrap_or(false);
-                (kind.id().to_string(), available)
-            })
-            .collect()
+    pub async fn installed_map(&self) -> HashMap<String, bool> {
+        {
+            let guard = self.installed_cache.lock().await;
+            if let Some((ts, ref cached)) = *guard {
+                if ts.elapsed() < INSTALLED_CACHE_TTL {
+                    return cached.clone();
+                }
+            }
+        }
+
+        let agy_bin = self
+            .bins
+            .get("agy")
+            .cloned()
+            .unwrap_or_else(|| "agy".into());
+        let claude_bin = self
+            .bins
+            .get("claude")
+            .cloned()
+            .unwrap_or_else(|| "claude".into());
+        let codex_bin = self
+            .bins
+            .get("codex")
+            .cloned()
+            .unwrap_or_else(|| "codex".into());
+
+        let (agy_ok, claude_ok, codex_ok) = tokio::join!(
+            probe_cli(&agy_bin, "--help"),
+            probe_cli(&claude_bin, "--version"),
+            probe_cli(&codex_bin, "--version"),
+        );
+
+        let mut map = HashMap::with_capacity(3);
+        map.insert("agy".into(), agy_ok);
+        map.insert("claude".into(), claude_ok);
+        map.insert("codex".into(), codex_ok);
+
+        *self.installed_cache.lock().await = Some((Instant::now(), map.clone()));
+        map
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<JobEventEnvelope> {
@@ -370,15 +477,36 @@ impl JobRunner {
         mode: ApprovalMode,
         ide_ctx: Option<IdeContext>,
     ) -> anyhow::Result<(Uuid, String)> {
-        let hippo_conv_id = match conversation_id
+        if AdapterKind::parse(&adapter).is_none() {
+            bail!("unknown adapter '{adapter}'");
+        }
+        if let Some(ref m) = model {
+            let trimmed = m.trim();
+            if !trimmed.is_empty() && sanitize_cli_arg_value(Some(trimmed)).is_none() {
+                bail!("invalid model identifier");
+            }
+        }
+
+        let (hippo_conv_id, existing_session) = match conversation_id
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            Some(cid) => cid.to_string(),
-            None => self
-                .store
-                .create_conversation(&workspace_id, &adapter, &prompt)?,
+            Some(cid) => {
+                let meta = self
+                    .store
+                    .get_conversation_meta(cid)?
+                    .ok_or_else(|| anyhow::anyhow!("unknown conversation '{cid}'"))?;
+                if meta.0 != workspace_id || meta.1 != adapter {
+                    bail!("conversation does not belong to requested workspace or adapter");
+                }
+                (cid.to_string(), meta.2)
+            }
+            None => (
+                self.store
+                    .create_conversation(&workspace_id, &adapter, &prompt)?,
+                None,
+            ),
         };
         let _ = self.store.touch_conversation(&hippo_conv_id);
 
@@ -386,11 +514,6 @@ impl JobRunner {
         self.store
             .create_job(job_id, &workspace_id, &adapter, &hippo_conv_id, &prompt)?;
 
-        let existing_session = self
-            .store
-            .get_conversation_external_id(&hippo_conv_id)
-            .ok()
-            .flatten();
         let full_prompt = if existing_session.is_none() {
             build_prompt_with_context(&prompt, ide_ctx.as_ref())
         } else {
@@ -513,13 +636,22 @@ impl JobRunner {
                 },
             )
             .await;
-            let bin = self.bins.get(kind.id()).map(String::as_str).unwrap_or(kind.id());
+            let bin = self
+                .bins
+                .get(kind.id())
+                .map(String::as_str)
+                .unwrap_or(kind.id());
             let next_conv = outcome
                 .conversation_id
                 .as_deref()
                 .or(conversation_id.as_deref());
             let args = kind
-                .build_args(&prompt, ExecutionPhase::ApprovedFull, model.as_deref(), next_conv)
+                .build_args(
+                    &prompt,
+                    ExecutionPhase::ApprovedFull,
+                    model.as_deref(),
+                    next_conv,
+                )
                 .join(" ");
             self.emit(
                 job_id,
@@ -681,7 +813,6 @@ impl JobRunner {
                 s
             }
             None => {
-                // Close any other phase/model session for this workspace so only one active process holds the workspace.
                 {
                     let mut pool = self.agy_pool.lock().await;
                     let stale: Vec<AgyPoolKey> = pool
@@ -788,33 +919,36 @@ impl JobRunner {
         let mut saw_permission_denial = false;
         let mut turn_error = false;
         let mut process_alive = true;
+        let mut coalescer = ChunkCoalescer::new(self.store.clone(), self.event_tx.clone(), job_id);
+        let mut flush_tick = tokio::time::interval(CHUNK_FLUSH_INTERVAL);
+        flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
         loop {
             while let Ok(err_line) = sess.stderr_rx.try_recv() {
                 if is_rate_limit_msg(&err_line) {
                     let k = model.map(|m| format!("agy:{m}"));
-                    self.quota
-                        .observe_rate_limit(k.as_deref().unwrap_or("agy"), None, err_line.clone());
+                    self.quota.observe_rate_limit(
+                        k.as_deref().unwrap_or("agy"),
+                        None,
+                        err_line.clone(),
+                    );
                 }
                 if is_permission_denial_msg(&err_line) {
                     saw_permission_denial = true;
                 }
-                self.emit(
-                    job_id,
-                    JobEvent::OutputChunk {
-                        text: format!("{err_line}\n"),
-                        is_stderr: true,
-                    },
-                )
-                .await;
+                coalescer.push_chunk(&format!("{err_line}\n"), true).await;
             }
 
             tokio::select! {
                 _ = &mut *cancel_rx => {
+                    coalescer.flush().await;
                     kill_process_tree(sess.child.id());
                     let _ = sess.child.kill().await;
                     self.mark_cancelled(job_id).await;
                     return ExecOutcome { cancelled: true, ..Default::default() };
+                }
+                _ = flush_tick.tick() => {
+                    coalescer.flush().await;
                 }
                 err_opt = sess.stderr_rx.recv() => {
                     if let Some(err_line) = err_opt {
@@ -825,10 +959,7 @@ impl JobRunner {
                         if is_permission_denial_msg(&err_line) {
                             saw_permission_denial = true;
                         }
-                        self.emit(job_id, JobEvent::OutputChunk {
-                            text: format!("{err_line}\n"),
-                            is_stderr: true,
-                        }).await;
+                        coalescer.push_chunk(&format!("{err_line}\n"), true).await;
                     }
                 }
                 line_res = sess.out_lines.next_line() => {
@@ -867,7 +998,7 @@ impl JobRunner {
                                     }
                                     _ => {}
                                 }
-                                self.emit(job_id, event).await;
+                                coalescer.emit_event(event).await;
                             }
                             if !has_streamed_text {
                                 if let Some(final_txt) = parsed.final_response {
@@ -876,14 +1007,7 @@ impl JobRunner {
                                         if is_permission_denial_msg(&final_txt) {
                                             saw_permission_denial = true;
                                         }
-                                        self.emit(
-                                            job_id,
-                                            JobEvent::OutputChunk {
-                                                text: final_txt,
-                                                is_stderr: false,
-                                            },
-                                        )
-                                        .await;
+                                        coalescer.push_chunk(&final_txt, false).await;
                                     }
                                 }
                             }
@@ -904,15 +1028,9 @@ impl JobRunner {
             if is_permission_denial_msg(&err_line) {
                 saw_permission_denial = true;
             }
-            self.emit(
-                job_id,
-                JobEvent::OutputChunk {
-                    text: format!("{err_line}\n"),
-                    is_stderr: true,
-                },
-            )
-            .await;
+            coalescer.push_chunk(&format!("{err_line}\n"), true).await;
         }
+        coalescer.flush().await;
 
         let recorded_model = model.filter(|m| !m.trim().is_empty()).or(Some("Default"));
         self.quota
@@ -973,7 +1091,11 @@ impl JobRunner {
         conversation_id: Option<&str>,
         cancel_rx: &mut oneshot::Receiver<()>,
     ) -> ExecOutcome {
-        let bin = self.bins.get(kind.id()).map(String::as_str).unwrap_or(kind.id());
+        let bin = self
+            .bins
+            .get(kind.id())
+            .map(String::as_str)
+            .unwrap_or(kind.id());
         let args = kind.build_args(prompt, phase, model, conversation_id);
         info!(
             "spawning {} ({}) in {:?} (resume={})",
@@ -1029,6 +1151,9 @@ impl JobRunner {
         let mut saw_permission_denial = false;
         let mut out_eof = false;
         let mut err_eof = false;
+        let mut coalescer = ChunkCoalescer::new(self.store.clone(), self.event_tx.clone(), job_id);
+        let mut flush_tick = tokio::time::interval(CHUNK_FLUSH_INTERVAL);
+        flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
         loop {
             if out_eof && err_eof {
@@ -1036,10 +1161,14 @@ impl JobRunner {
             }
             tokio::select! {
                 _ = &mut *cancel_rx => {
+                    coalescer.flush().await;
                     kill_process_tree(child_pid);
                     let _ = child.kill().await;
                     self.mark_cancelled(job_id).await;
                     return ExecOutcome { cancelled: true, ..Default::default() };
+                }
+                _ = flush_tick.tick() => {
+                    coalescer.flush().await;
                 }
                 line = out_lines.next_line(), if !out_eof => {
                     match line {
@@ -1076,7 +1205,7 @@ impl JobRunner {
                                     }
                                     _ => {}
                                 }
-                                self.emit(job_id, event).await;
+                                coalescer.emit_event(event).await;
                             }
                             if !has_streamed_text {
                                 if let Some(final_txt) = parsed.final_response {
@@ -1085,14 +1214,7 @@ impl JobRunner {
                                         if is_permission_denial_msg(&final_txt) {
                                             saw_permission_denial = true;
                                         }
-                                        self.emit(
-                                            job_id,
-                                            JobEvent::OutputChunk {
-                                                text: final_txt,
-                                                is_stderr: false,
-                                            },
-                                        )
-                                        .await;
+                                        coalescer.push_chunk(&final_txt, false).await;
                                     }
                                 }
                             }
@@ -1110,16 +1232,14 @@ impl JobRunner {
                             if is_permission_denial_msg(&l) {
                                 saw_permission_denial = true;
                             }
-                            self.emit(job_id, JobEvent::OutputChunk {
-                                text: format!("{l}\n"),
-                                is_stderr: true,
-                            }).await;
+                            coalescer.push_chunk(&format!("{l}\n"), true).await;
                         }
                         _ => err_eof = true,
                     }
                 }
             }
         }
+        coalescer.flush().await;
 
         let status = child.wait().await;
         let code = status.map(|s| s.code().unwrap_or(-1)).unwrap_or(-1);
@@ -1169,6 +1289,20 @@ impl JobRunner {
             },
         )
         .await;
+    }
+}
+
+async fn probe_cli(bin: &str, flag: &str) -> bool {
+    let fut = Command::new(bin)
+        .arg(flag)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .status();
+    match tokio::time::timeout(Duration::from_secs(2), fut).await {
+        Ok(Ok(s)) => s.success(),
+        _ => false,
     }
 }
 
@@ -1266,7 +1400,7 @@ fn default_models(kind: AdapterKind) -> Vec<ModelOption> {
 }
 
 fn humanize_model_name(raw: &str) -> String {
-    let cleaned = raw.split(':').last().unwrap_or(raw).trim();
+    let cleaned = raw.split(':').next_back().unwrap_or(raw).trim();
     cleaned
         .split(['-', '_'])
         .filter(|p| !p.is_empty())
@@ -1293,9 +1427,10 @@ pub(crate) fn kill_process_tree(pid: Option<u32>) {
     let Some(pid) = pid else { return };
     #[cfg(unix)]
     {
-        let _ = std::process::Command::new("kill")
-            .args(["-TERM", &format!("-{pid}")])
-            .status();
+        let pgid = -(pid as libc::pid_t);
+        unsafe {
+            libc::kill(pgid, libc::SIGTERM);
+        }
     }
     #[cfg(windows)]
     {
@@ -1313,21 +1448,35 @@ fn is_rate_limit_msg(msg: &str) -> bool {
         || lower.contains("usage limit")
 }
 
+fn sanitize_context_field(s: &str, max_len: usize) -> String {
+    s.chars()
+        .filter(|c| !c.is_control() || *c == '\n')
+        .take(max_len)
+        .collect()
+}
+
 fn build_prompt_with_context(prompt: &str, ctx: Option<&IdeContext>) -> String {
     let Some(c) = ctx else {
         return prompt.to_string();
     };
-    let mut prefix = format!("[IDE Context: {}]\n", c.editor);
+    let mut prefix = format!(
+        "<ide_context untrusted=\"true\">\nEditor: {}\n",
+        sanitize_context_field(&c.editor, 128)
+    );
     if let Some(ref f) = c.active_file {
-        prefix.push_str(&format!("Active file: {f}\n"));
+        prefix.push_str(&format!(
+            "Active file: {}\n",
+            sanitize_context_field(f, 512)
+        ));
     }
     if !c.diagnostics_summary.is_empty() {
         prefix.push_str("Diagnostics:\n");
         for d in c.diagnostics_summary.iter().take(10) {
-            prefix.push_str(&format!("- {d}\n"));
+            prefix.push_str(&format!("- {}\n", sanitize_context_field(d, 512)));
         }
     }
-    format!("{prefix}\n{prompt}")
+    prefix.push_str("</ide_context>\n\n");
+    format!("{prefix}{prompt}")
 }
 
 /// Parses one JSONL line from Antigravity, Claude, or Codex CLI headless streams.
@@ -1702,11 +1851,51 @@ mod tests {
         assert!(pargs.contains(&"--conversation".to_string()));
         assert!(!pargs.contains(&"auto".to_string()));
 
+        // Codex prompts starting with '-' must follow '--' so they are not parsed as CLI flags.
+        let codex_args = AdapterKind::Codex.build_args(
+            "--dangerously-bypass-approvals-and-sandbox",
+            ExecutionPhase::Plan,
+            None,
+            None,
+        );
+        let sep_idx = codex_args.iter().position(|a| a == "--").unwrap();
+        assert_eq!(
+            codex_args[sep_idx + 1],
+            "--dangerously-bypass-approvals-and-sandbox"
+        );
+
         let agy_res = parse_adapter_stream_line(
             AdapterKind::Antigravity,
             r#"{"event":"result","result":{"status":"SUCCESS","response":"pong","usage":{"input_tokens":12,"output_tokens":4}}}"#,
         );
         assert!(agy_res.is_result);
         assert_eq!(agy_res.final_response.as_deref(), Some("pong"));
+    }
+
+    #[tokio::test]
+    async fn spawn_prompt_blocks_cross_workspace_conversation_idor() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = crate::config::HippoPaths::resolve(Some(dir.path().to_path_buf())).unwrap();
+        let (cfg, _) = crate::config::load_or_init_host_config(&paths).unwrap();
+        let store = Store::open(&paths.db_file()).unwrap();
+        let quota = QuotaManager::new(store.clone());
+        let runner = JobRunner::new(store.clone(), quota, &cfg);
+
+        let cid_ws1 = store
+            .create_conversation("ws1", "agy", "Initial prompt")
+            .unwrap();
+        let err = runner
+            .spawn_prompt(
+                "ws2".into(),
+                dir.path().to_path_buf(),
+                "agy".into(),
+                None,
+                Some(cid_ws1),
+                "Sneaky prompt".into(),
+                ApprovalMode::ReadOnly,
+                None,
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("workspace or adapter"));
     }
 }

@@ -24,44 +24,87 @@ impl TargetOs {
 }
 
 pub fn render_service_definition(os: TargetOs, exe_path: &str, state_dir: &str) -> String {
+    let exe_clean = strip_control_chars(exe_path);
+    let state_clean = strip_control_chars(state_dir);
     match os {
-        TargetOs::Linux => format!(
-            "[Unit]\n\
-             Description=Hippo AI Coding Host Daemon\n\
-             After=network-online.target\n\n\
-             [Service]\n\
-             ExecStart=\"{exe_path}\" --state-dir \"{state_dir}\" daemon run\n\
-             Restart=on-failure\n\
-             RestartSec=5\n\n\
-             [Install]\n\
-             WantedBy=default.target\n"
-        ),
-        TargetOs::MacOs => format!(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
-             <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
-             <plist version=\"1.0\">\n\
-             <dict>\n\
-               <key>Label</key><string>dev.hippo.daemon</string>\n\
-               <key>ProgramArguments</key>\n\
-               <array>\n\
-                 <string>{exe_path}</string>\n\
-                 <string>--state-dir</string>\n\
-                 <string>{state_dir}</string>\n\
-                 <string>daemon</string>\n\
-                 <string>run</string>\n\
-               </array>\n\
-               <key>RunAtLoad</key><true/>\n\
-               <key>KeepAlive</key><true/>\n\
-             </dict>\n\
-             </plist>\n"
-        ),
-        TargetOs::Windows => format!(
-            "$Action = New-ScheduledTaskAction -Execute '\"{exe_path}\"' -Argument '--state-dir \"{state_dir}\" daemon run'\n\
-             $Trigger = New-ScheduledTaskTrigger -AtLogOn\n\
-             Register-ScheduledTask -TaskName 'HippoDaemon' -Action $Action -Trigger $Trigger -Force\n\
-             Start-ScheduledTask -TaskName 'HippoDaemon'\n"
-        ),
+        TargetOs::Linux => {
+            let exe_q = escape_systemd_arg(&exe_clean);
+            let state_q = escape_systemd_arg(&state_clean);
+            format!(
+                "[Unit]\n\
+                 Description=Hippo AI Coding Host Daemon\n\
+                 After=network-online.target\n\n\
+                 [Service]\n\
+                 ExecStart=\"{exe_q}\" --state-dir \"{state_q}\" daemon run\n\
+                 Restart=on-failure\n\
+                 RestartSec=5\n\n\
+                 [Install]\n\
+                 WantedBy=default.target\n"
+            )
+        }
+        TargetOs::MacOs => {
+            let exe_xml = escape_xml(&exe_clean);
+            let state_xml = escape_xml(&state_clean);
+            format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+                 <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+                 <plist version=\"1.0\">\n\
+                 <dict>\n\
+                   <key>Label</key><string>dev.hippo.daemon</string>\n\
+                   <key>ProgramArguments</key>\n\
+                   <array>\n\
+                     <string>{exe_xml}</string>\n\
+                     <string>--state-dir</string>\n\
+                     <string>{state_xml}</string>\n\
+                     <string>daemon</string>\n\
+                     <string>run</string>\n\
+                   </array>\n\
+                   <key>RunAtLoad</key><true/>\n\
+                   <key>KeepAlive</key><true/>\n\
+                 </dict>\n\
+                 </plist>\n"
+            )
+        }
+        TargetOs::Windows => {
+            let exe_ps = escape_powershell_single(&exe_clean);
+            let state_ps = escape_powershell_double_inside_single(&state_clean);
+            format!(
+                "$Action = New-ScheduledTaskAction -Execute '\"{exe_ps}\"' -Argument '--state-dir \"{state_ps}\" daemon run'\n\
+                 $Trigger = New-ScheduledTaskTrigger -AtLogOn\n\
+                 Register-ScheduledTask -TaskName 'HippoDaemon' -Action $Action -Trigger $Trigger -Force\n\
+                 Start-ScheduledTask -TaskName 'HippoDaemon'\n"
+            )
+        }
     }
+}
+
+fn strip_control_chars(s: &str) -> String {
+    s.chars().filter(|c| !c.is_control()).collect()
+}
+
+fn escape_systemd_arg(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('%', "%%")
+}
+
+fn escape_xml(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+fn escape_powershell_single(s: &str) -> String {
+    s.replace('\'', "''").replace('"', "`\"")
+}
+
+fn escape_powershell_double_inside_single(s: &str) -> String {
+    s.replace('\'', "''")
+        .replace('`', "``")
+        .replace('"', "`\"")
+        .replace('$', "`$")
 }
 
 pub fn service_file_path(os: TargetOs) -> Result<PathBuf> {
@@ -189,5 +232,20 @@ mod tests {
 
         let win = render_service_definition(TargetOs::Windows, "C:\\hippo.exe", "C:\\.hippo");
         assert!(win.contains("HippoDaemon"));
+
+        // Verify injection characters are neutralized across all OS templates.
+        let win_evil = render_service_definition(
+            TargetOs::Windows,
+            "C:\\hippo.exe",
+            "C:\\'; calc.exe; $env:PATH",
+        );
+        assert!(win_evil.contains("''; calc.exe; `$env:PATH"));
+
+        let mac_evil = render_service_definition(
+            TargetOs::MacOs,
+            "/usr/bin/hippo",
+            "/tmp/a&b<evil>",
+        );
+        assert!(mac_evil.contains("/tmp/a&amp;b&lt;evil&gt;"));
     }
 }

@@ -288,13 +288,13 @@ class LocalBiometricGuard implements BiometricGuard {
   Future<bool> confirmApproval(String title) async {
     try {
       final supported = await _auth.isDeviceSupported();
-      if (!supported) return true;
+      if (!supported) return false;
       return await _auth.authenticate(
         localizedReason: 'Authorize HippO action: $title',
         biometricOnly: false,
       );
     } catch (_) {
-      return true;
+      return false;
     }
   }
 }

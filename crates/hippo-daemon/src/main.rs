@@ -17,15 +17,14 @@ use config::{
     QuotaBudgetConfig, RegisteredWorkspace,
 };
 use hippo_proto::PairingBundle;
-use ide_bridge::{serve_ide_bridge, IdeBridgeState};
+use ide_bridge::{serve_ide_bridge_on_listener, IdeBridgeState};
 use qrcode::{render::unicode, QrCode};
 use quota::QuotaManager;
 use rand::RngCore;
 use runner::JobRunner;
-use std::{fs, net::SocketAddr, path::PathBuf, process::Command, sync::Arc};
+use std::{fs, net::SocketAddr, path::PathBuf, process::Command};
 use store::Store;
-use tokio::sync::Mutex;
-use transport::{run_relay_loop, serve_direct_ws, DaemonState};
+use transport::{run_relay_loop, serve_direct_ws_on_listener, DaemonState};
 use uuid::Uuid;
 
 #[derive(Parser)]
@@ -136,7 +135,7 @@ async fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "hippo_daemon=info".into()),
+                .unwrap_or_else(|_| "hippo=info,hippo_daemon=info".into()),
         )
         .init();
 
@@ -159,8 +158,8 @@ async fn main() -> Result<()> {
             if let Some(t) = tunnel {
                 cfg.cloudflare_tunnel = t;
             }
-            let raw = toml::to_string_pretty(&cfg)?;
-            fs::write(paths.config_file(), raw)?;
+            let raw_cfg_save = save_host_config(&paths, &cfg);
+            raw_cfg_save?;
             println!(
                 "{} host {} ({})",
                 if created { "Initialized" } else { "Updated" },
@@ -211,6 +210,7 @@ async fn main() -> Result<()> {
             reg.pending_pairing_secret = Some(PendingPairing {
                 secret: secret.clone(),
                 expires_at_unix,
+                failed_attempts: 0,
             });
             save_devices(&paths, &reg)?;
 
@@ -227,6 +227,7 @@ async fn main() -> Result<()> {
                     direct_urls.push(trimmed.to_string());
                 }
             }
+            let detected_ips = detect_reachable_ipv4s();
             if direct_urls.is_empty() {
                 if let Some(tunnel_ws) = read_public_ws_url(&paths) {
                     direct_urls.push(tunnel_ws);
@@ -237,7 +238,7 @@ async fn main() -> Result<()> {
                         cfg.bind_addr
                     );
                 } else {
-                    for ip in detect_reachable_ipv4s() {
+                    for ip in &detected_ips {
                         let url = format!("ws://{ip}:{port}/ws");
                         if !direct_urls.contains(&url) {
                             direct_urls.push(url);
@@ -274,7 +275,7 @@ async fn main() -> Result<()> {
                 println!("Relay URL:   {r}");
             }
             if !direct_urls.iter().any(|u| u.starts_with("wss://"))
-                && !has_tailscale_ipv4()
+                && !detected_ips.iter().any(|ip| ip.starts_with("100."))
                 && bundle.relay_url.is_none()
             {
                 println!(
@@ -404,31 +405,48 @@ async fn main() -> Result<()> {
             let local_token = URL_SAFE_NO_PAD.encode(tok_bytes);
             let ide_bridge = IdeBridgeState::new(local_token.clone());
 
-            let ws_port = cfg
+            let ws_sock: SocketAddr = cfg
                 .bind_addr
-                .parse::<SocketAddr>()
-                .map(|a| a.port())
-                .unwrap_or(7749);
+                .parse()
+                .unwrap_or_else(|_| "0.0.0.0:7749".parse().unwrap());
+            let ws_port = ws_sock.port();
+            let direct_listener = tokio::net::TcpListener::bind(ws_sock).await.map_err(|e| {
+                anyhow::anyhow!(
+                    "failed to bind {ws_sock} ({e}) — is `hippo.service` already running? Check `systemctl --user status hippo`."
+                )
+            })?;
+            let ide_sock: SocketAddr = format!("127.0.0.1:{}", cfg.ide_bridge_port).parse()?;
+            let ide_listener = tokio::net::TcpListener::bind(ide_sock).await.map_err(|e| {
+                anyhow::anyhow!(
+                    "failed to bind IDE bridge {ide_sock} ({e}) — is `hippo.service` already running?"
+                )
+            })?;
+
+            let lockfile_path = paths.daemon_lockfile();
+            let my_pid = std::process::id();
             write_lockfile(
                 &paths,
                 &DaemonLockfile {
-                    pid: std::process::id(),
+                    pid: my_pid,
                     ws_port,
                     ide_bridge_port: cfg.ide_bridge_port,
                     local_token,
                     public_ws_url: None,
                 },
             )?;
+            let _lock_guard = LockfileCleanupGuard {
+                path: lockfile_path,
+                pid: my_pid,
+            };
 
-            let state = DaemonState {
+            let state = DaemonState::new(
                 paths,
-                config: cfg.clone(),
+                cfg.clone(),
                 store,
                 quota,
                 runner,
-                ide_bridge: ide_bridge.clone(),
-                devices_lock: Arc::new(Mutex::new(())),
-            };
+                ide_bridge.clone(),
+            );
 
             if cfg.cloudflare_tunnel {
                 let tunnel_paths = state.paths.clone();
@@ -444,10 +462,10 @@ async fn main() -> Result<()> {
                 });
             }
 
-            let ide_port = cfg.ide_bridge_port;
             tokio::select! {
-                res = serve_direct_ws(state) => res?,
-                res = serve_ide_bridge(ide_port, ide_bridge) => res?,
+                res = serve_direct_ws_on_listener(direct_listener, state) => res?,
+                res = serve_ide_bridge_on_listener(ide_listener, ide_bridge) => res?,
+                _ = shutdown_signal() => {}
             }
         }
     }
@@ -560,15 +578,44 @@ async fn run_cloudflare_tunnel_loop(ws_port: u16, paths: HippoPaths) {
     }
 }
 
-fn has_tailscale_ipv4() -> bool {
-    Command::new("tailscale")
-        .args(["ip", "-4"])
-        .output()
-        .map(|out| {
-            out.status.success()
-                && !String::from_utf8_lossy(&out.stdout).trim().is_empty()
-        })
-        .unwrap_or(false)
+struct LockfileCleanupGuard {
+    path: PathBuf,
+    pid: u32,
+}
+
+impl Drop for LockfileCleanupGuard {
+    fn drop(&mut self) {
+        let owns_lock = fs::read_to_string(&self.path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<DaemonLockfile>(&raw).ok())
+            .is_some_and(|lock| lock.pid == self.pid);
+        if owns_lock {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut sig) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            sig.recv().await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {}
+        _ = terminate => {}
+    }
 }
 
 fn detect_reachable_ipv4s() -> Vec<String> {

@@ -7,8 +7,18 @@ const List<int> _handshakeDomain = [
   0x68, 0x69, 0x70, 0x70, 0x6f, 0x2d, 0x68, 0x61, 0x6e,
   0x64, 0x73, 0x68, 0x61, 0x6b, 0x65, 0x2d, 0x76, 0x31,
 ]; // "hippo-handshake-v1"
+final List<int> _pairProofDomain = utf8.encode('hippo-pair-proof-v1');
+final List<int> _relayClientDomain = utf8.encode('hippo-relay-client-v1');
+final List<int> _e2eeAadDomain = utf8.encode('hippo-e2ee-v1');
+final List<int> _dirC2H = utf8.encode('c2h');
+final List<int> _dirH2C = utf8.encode('h2c');
 final List<int> _infoC2H = utf8.encode('hippo-e2ee-v1-c2h');
 final List<int> _infoH2C = utf8.encode('hippo-e2ee-v1-h2c');
+
+bool _isValidWsUrl(String raw) {
+  final t = raw.trim();
+  return t.startsWith('ws://') || t.startsWith('wss://');
+}
 
 class PairingBundle {
   final int version;
@@ -31,23 +41,58 @@ class PairingBundle {
     required this.expiresAtUnix,
   });
 
+  PairingBundle withoutPairingSecret() => PairingBundle(
+        version: version,
+        hostId: hostId,
+        hostName: hostName,
+        hostEd25519Pk: hostEd25519Pk,
+        directUrls: directUrls,
+        relayUrl: relayUrl,
+        pairingSecret: '',
+        expiresAtUnix: expiresAtUnix,
+      );
+
+  void validate() {
+    if (version != 1) {
+      throw const FormatException('Unsupported Hippo pairing version');
+    }
+    _uuidBytes(hostId);
+    final pk = base64Decode(hostEd25519Pk);
+    if (pk.length != 32) {
+      throw const FormatException('Invalid host public key length');
+    }
+    for (final u in directUrls) {
+      if (!_isValidWsUrl(u)) {
+        throw FormatException('Invalid direct WebSocket URL: $u');
+      }
+    }
+    if (relayUrl != null &&
+        relayUrl!.trim().isNotEmpty &&
+        !_isValidWsUrl(relayUrl!)) {
+      throw FormatException('Invalid relay WebSocket URL: $relayUrl');
+    }
+  }
+
   factory PairingBundle.fromUri(String uri) {
     const prefix = 'hippo://pair?d=';
-    if (!uri.startsWith(prefix)) {
+    final trimmed = uri.trim();
+    if (!trimmed.startsWith(prefix)) {
       throw const FormatException('Invalid Hippo pairing URI');
     }
-    final raw = base64Decode(uri.substring(prefix.length).trim());
+    final raw = base64Decode(trimmed.substring(prefix.length).trim());
     final map = jsonDecode(utf8.decode(raw)) as Map<String, dynamic>;
-    return PairingBundle(
+    final bundle = PairingBundle(
       version: map['version'] as int,
       hostId: map['host_id'] as String,
       hostName: map['host_name'] as String,
       hostEd25519Pk: map['host_ed25519_pk'] as String,
       directUrls: (map['direct_urls'] as List).cast<String>(),
       relayUrl: map['relay_url'] as String?,
-      pairingSecret: map['pairing_secret'] as String,
+      pairingSecret: map['pairing_secret'] as String? ?? '',
       expiresAtUnix: map['expires_at_unix'] as int,
     );
+    bundle.validate();
+    return bundle;
   }
 
   Map<String, dynamic> toJson() => {
@@ -68,7 +113,7 @@ class PairingBundle {
         hostEd25519Pk: map['host_ed25519_pk'] as String,
         directUrls: (map['direct_urls'] as List).cast<String>(),
         relayUrl: map['relay_url'] as String?,
-        pairingSecret: map['pairing_secret'] as String,
+        pairingSecret: map['pairing_secret'] as String? ?? '',
         expiresAtUnix: map['expires_at_unix'] as int,
       );
 }
@@ -91,27 +136,38 @@ class EncryptedFrame {
 }
 
 class SessionCipher {
+  final List<int> _hostIdBytes;
+  final List<int> _clientIdBytes;
   final SecretKey _c2hKey;
   final SecretKey _h2cKey;
   final Chacha20 _aead = Chacha20.poly1305Aead();
   int _sendSeq = 0;
   int _recvSeq = 0;
 
-  SessionCipher(this._c2hKey, this._h2cKey);
+  SessionCipher(
+    String hostId,
+    String clientId,
+    this._c2hKey,
+    this._h2cKey,
+  )   : _hostIdBytes = _uuidBytes(hostId),
+        _clientIdBytes = _uuidBytes(clientId);
 
   Future<EncryptedFrame> encrypt(List<int> plaintext) async {
     _sendSeq += 1;
-    final nonce = _makeNonce(_sendSeq);
+    final seq = _sendSeq;
+    final nonce = _makeNonce(seq);
+    final aad = _makeAad(_dirC2H, seq);
     final box = await _aead.encrypt(
       plaintext,
       secretKey: _c2hKey,
       nonce: nonce,
+      aad: aad,
     );
     final combined = Uint8List(box.cipherText.length + box.mac.bytes.length)
       ..setAll(0, box.cipherText)
       ..setAll(box.cipherText.length, box.mac.bytes);
     return EncryptedFrame(
-      seq: _sendSeq,
+      seq: seq,
       ciphertextB64: base64Encode(combined),
     );
   }
@@ -124,36 +180,53 @@ class SessionCipher {
     if (raw.length < 16) {
       throw StateError('Ciphertext too short');
     }
-    final ct = raw.sublist(0, raw.length - 16);
-    final mac = Mac(raw.sublist(raw.length - 16));
+    final ct = Uint8List.sublistView(raw, 0, raw.length - 16);
+    final mac = Mac(Uint8List.sublistView(raw, raw.length - 16));
     final box = SecretBox(ct, nonce: _makeNonce(frame.seq), mac: mac);
-    final pt = await _aead.decrypt(box, secretKey: _h2cKey);
+    final aad = _makeAad(_dirH2C, frame.seq);
+    final pt = await _aead.decrypt(box, secretKey: _h2cKey, aad: aad);
     _recvSeq = frame.seq;
     return pt;
   }
 
+  List<int> _makeAad(List<int> dir, int seq) {
+    return <int>[
+      ..._e2eeAadDomain,
+      ..._hostIdBytes,
+      ..._clientIdBytes,
+      ...dir,
+      ..._u64be(seq),
+    ];
+  }
+
   static List<int> _makeNonce(int seq) {
-    final bd = ByteData(12);
-    bd.setUint64(4, seq, Endian.big);
-    return bd.buffer.asUint8List();
+    final out = Uint8List(12);
+    out.setAll(4, _u64be(seq));
+    return out;
   }
 }
 
 class PendingClientHandshake {
   final String hostId;
   final String clientId;
+  final String clientName;
+  final List<int> clientEdPkBytes;
   final SimplePublicKey hostEd25519Pk;
   final SimpleKeyPair clientEphKeyPair;
   final List<int> clientEphPkBytes;
   final List<int> clientNonce;
+  final int timestampUnix;
 
   PendingClientHandshake({
     required this.hostId,
     required this.clientId,
+    required this.clientName,
+    required this.clientEdPkBytes,
     required this.hostEd25519Pk,
     required this.clientEphKeyPair,
     required this.clientEphPkBytes,
     required this.clientNonce,
+    required this.timestampUnix,
   });
 }
 
@@ -170,6 +243,26 @@ Future<SimpleKeyPair> generateOrLoadEd25519KeyPair(String? seedB64) async {
     return ed.newKeyPairFromSeed(base64Decode(seedB64));
   }
   return ed.newKeyPair();
+}
+
+Future<String> signRelayClientAuth({
+  required String hostId,
+  required String clientId,
+  required SimpleKeyPair clientEdKeyPair,
+  required String nonceB64,
+}) async {
+  final nonce = base64Decode(nonceB64);
+  if (nonce.length != 32) {
+    throw const FormatException('Invalid relay challenge nonce length');
+  }
+  final msg = <int>[
+    ..._relayClientDomain,
+    ..._uuidBytes(hostId),
+    ..._uuidBytes(clientId),
+    ...nonce,
+  ];
+  final sig = await Ed25519().sign(msg, keyPair: clientEdKeyPair);
+  return base64Encode(sig.bytes);
 }
 
 Future<ClientHandshakeResult> startClientHandshake({
@@ -189,14 +282,28 @@ Future<ClientHandshakeResult> startClientHandshake({
 
   final rng = Random.secure();
   final clientNonce = List<int>.generate(16, (_) => rng.nextInt(256));
+  final timestampUnix = DateTime.now().millisecondsSinceEpoch ~/ 1000;
 
   final transcript = _handshakeInitTranscript(
     hostId: hostId,
     clientId: clientId,
+    clientEdPk: clientEdPk.bytes,
+    clientName: clientName,
     clientEphPk: ephPk.bytes,
     clientNonce: clientNonce,
+    timestampUnix: timestampUnix,
   );
   final sig = await ed.sign(transcript, keyPair: clientEdKeyPair);
+
+  String? pairingProofB64;
+  if (pairingSecret != null && pairingSecret.isNotEmpty) {
+    final hmac = Hmac.sha256();
+    final mac = await hmac.calculateMac(
+      <int>[..._pairProofDomain, ...transcript],
+      secretKey: SecretKey(utf8.encode(pairingSecret)),
+    );
+    pairingProofB64 = base64Encode(mac.bytes);
+  }
 
   final initJson = <String, dynamic>{
     'host_id': hostId,
@@ -205,13 +312,16 @@ Future<ClientHandshakeResult> startClientHandshake({
     'client_ed25519_pk': base64Encode(clientEdPk.bytes),
     'client_ephemeral_x25519_pk': base64Encode(ephPk.bytes),
     'client_nonce_b64': base64Encode(clientNonce),
-    'pairing_secret': pairingSecret,
+    'timestamp_unix': timestampUnix,
+    'pairing_proof_b64': pairingProofB64,
     'signature_b64': base64Encode(sig.bytes),
   };
 
   final pending = PendingClientHandshake(
     hostId: hostId,
     clientId: clientId,
+    clientName: clientName,
+    clientEdPkBytes: clientEdPk.bytes,
     hostEd25519Pk: SimplePublicKey(
       base64Decode(hostEd25519PkB64),
       type: KeyPairType.ed25519,
@@ -219,6 +329,7 @@ Future<ClientHandshakeResult> startClientHandshake({
     clientEphKeyPair: ephKeyPair,
     clientEphPkBytes: ephPk.bytes,
     clientNonce: clientNonce,
+    timestampUnix: timestampUnix,
   );
 
   return ClientHandshakeResult(initJson, pending);
@@ -242,8 +353,11 @@ Future<SessionCipher> finishClientHandshake(
     ..._handshakeInitTranscript(
       hostId: pending.hostId,
       clientId: pending.clientId,
+      clientEdPk: pending.clientEdPkBytes,
+      clientName: pending.clientName,
       clientEphPk: pending.clientEphPkBytes,
       clientNonce: pending.clientNonce,
+      timestampUnix: pending.timestampUnix,
     ),
     ...hostEphBytes,
     ...hostNonce,
@@ -276,21 +390,51 @@ Future<SessionCipher> finishClientHandshake(
     nonce: salt,
     info: _infoH2C,
   );
-  return SessionCipher(c2h, h2c);
+  return SessionCipher(pending.hostId, pending.clientId, c2h, h2c);
 }
 
 List<int> _handshakeInitTranscript({
   required String hostId,
   required String clientId,
+  required List<int> clientEdPk,
+  required String clientName,
   required List<int> clientEphPk,
   required List<int> clientNonce,
+  required int timestampUnix,
 }) {
+  final nameBytes = utf8.encode(clientName);
   return <int>[
     ..._handshakeDomain,
     ..._uuidBytes(hostId),
     ..._uuidBytes(clientId),
+    ...clientEdPk,
+    ..._u32be(nameBytes.length),
+    ...nameBytes,
     ...clientEphPk,
     ...clientNonce,
+    ..._u64be(timestampUnix),
+  ];
+}
+
+List<int> _u32be(int v) => <int>[
+      (v >> 24) & 0xff,
+      (v >> 16) & 0xff,
+      (v >> 8) & 0xff,
+      v & 0xff,
+    ];
+
+List<int> _u64be(int v) {
+  final hi = (v ~/ 0x100000000) & 0xffffffff;
+  final lo = v & 0xffffffff;
+  return <int>[
+    (hi >> 24) & 0xff,
+    (hi >> 16) & 0xff,
+    (hi >> 8) & 0xff,
+    hi & 0xff,
+    (lo >> 24) & 0xff,
+    (lo >> 16) & 0xff,
+    (lo >> 8) & 0xff,
+    lo & 0xff,
   ];
 }
 

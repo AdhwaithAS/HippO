@@ -68,6 +68,8 @@ pub struct DevicesRegistry {
 pub struct PendingPairing {
     pub secret: String,
     pub expires_at_unix: i64,
+    #[serde(default)]
+    pub failed_attempts: u8,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -108,6 +110,11 @@ impl HippoPaths {
             }
         };
         fs::create_dir_all(&root)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&root, fs::Permissions::from_mode(0o700));
+        }
         Ok(Self { root })
     }
 
@@ -225,11 +232,30 @@ fn save_toml_restricted<T: Serialize>(path: &Path, val: &T) -> Result<()> {
 }
 
 fn write_restricted(path: &Path, contents: &str) -> Result<()> {
-    fs::write(path, contents)?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let parent = path.parent().unwrap_or_else(|| Path::new("."));
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("hippo");
+        let tmp_path = parent.join(format!(".{file_name}.{}.tmp", Uuid::new_v4()));
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp_path)?;
+        f.write_all(contents.as_bytes())?;
+        f.sync_all()?;
+        fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600))?;
+        fs::rename(&tmp_path, path)?;
+        Ok(())
     }
-    Ok(())
+    #[cfg(not(unix))]
+    {
+        fs::write(path, contents)?;
+        Ok(())
+    }
 }
