@@ -599,7 +599,7 @@ void main() {
 
     expect(find.text('Back'), findsOneWidget);
     expect(find.text('Default model'), findsOneWidget);
-    expect(find.text('Auto-Safe'), findsOneWidget);
+    expect(find.text('Ask Before Write'), findsOneWidget);
     expect(find.text('Chats'), findsNothing);
     expect(find.text('New'), findsNothing);
 
@@ -680,5 +680,427 @@ void main() {
     await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
     await tester.pumpAndSettle();
     expect(client.conversations, isEmpty);
+  });
+
+  test('rejects invalid pairing bundle schemes/versions and expired bundles', () async {
+    final badSchemeJson = jsonEncode({
+      'version': 1,
+      'host_id': '11111111-1111-1111-1111-111111111111',
+      'host_name': 'dev-box',
+      'host_ed25519_pk': base64Encode(List<int>.filled(32, 7)),
+      'direct_urls': ['http://192.168.1.5:7749/ws'],
+      'relay_url': null,
+      'pairing_secret': 'sec',
+      'expires_at_unix': 2000000000,
+    });
+    expect(
+      () => PairingBundle.fromUri(
+        'hippo://pair?d=${base64Encode(utf8.encode(badSchemeJson))}',
+      ),
+      throwsFormatException,
+    );
+
+    final expiredJson = jsonEncode({
+      'version': 1,
+      'host_id': '11111111-1111-1111-1111-111111111111',
+      'host_name': 'dev-box',
+      'host_ed25519_pk': base64Encode(List<int>.filled(32, 7)),
+      'direct_urls': ['ws://192.168.1.5:7749/ws'],
+      'relay_url': null,
+      'pairing_secret': 'sec',
+      'expires_at_unix': 1000,
+    });
+    final client = HippoClient(
+      store: InMemoryKvStore(),
+      alerts: NoopAlerts(),
+      biometrics: AllowBiometrics(),
+    );
+    await client.init();
+    await expectLater(
+      () => client.pairFromUri(
+        'hippo://pair?d=${base64Encode(utf8.encode(expiredJson))}',
+      ),
+      throwsStateError,
+    );
+  });
+
+  test('relay client auth signs challenge nonce', () async {
+    final kp = await generateOrLoadEd25519KeyPair(null);
+    final sig = await signRelayClientAuth(
+      hostId: '11111111-1111-1111-1111-111111111111',
+      clientId: '22222222-2222-2222-2222-222222222222',
+      clientEdKeyPair: kp,
+      nonceB64: base64Encode(List<int>.filled(32, 9)),
+    );
+    expect(base64Decode(sig).length, 64);
+  });
+
+  test('parses conversation active_status and turn timestamps', () {
+    final summary = ConversationSummary.fromJson({
+      'id': 'c_run',
+      'workspace_id': 'ws1',
+      'adapter': 'agy',
+      'title': 'Active task',
+      'updated_at': '2026-11-28T10:00:00Z',
+      'message_count': 2,
+      'active_status': 'running',
+    });
+    expect(summary.activeStatus, 'running');
+    expect(summary.isRunning, isTrue);
+
+    final turn = ConversationTurn.fromJson({
+      'job_id': 'j1',
+      'adapter': 'agy',
+      'prompt': 'Build UI',
+      'output': 'Done',
+      'tools': ['read_file'],
+      'status': 'completed',
+      'started_at': '2026-11-28T10:00:00Z',
+      'completed_at': '2026-11-28T10:00:14.200Z',
+    });
+    expect(turn.startedAt, isNotNull);
+    expect(turn.completedAt, isNotNull);
+    expect(
+      turn.completedAt!.difference(turn.startedAt!).inMilliseconds,
+      14200,
+    );
+  });
+
+  test(
+    'queues follow-up prompts, edits, reorders, deletes, and dispatches per-prompt model without started-new-chat banner',
+    () async {
+      final client = HippoClient(
+        store: InMemoryKvStore(),
+        alerts: NoopAlerts(),
+        biometrics: AllowBiometrics(),
+      );
+      await client.init();
+      client.workspaces = [
+        WorkspaceInfo(
+          id: 'ws1',
+          name: 'hippo',
+          rootPath: '/tmp/hippo',
+          ideConnected: false,
+        ),
+      ];
+      client.selectedWorkspaceId = 'ws1';
+      client.adapters = [
+        AdapterInfo(
+          id: 'agy',
+          displayName: 'Antigravity',
+          available: true,
+          models: [
+            ModelOption(id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro'),
+            ModelOption(id: 'claude-sonnet-4', label: 'Claude Sonnet 4'),
+          ],
+        ),
+      ];
+      client.selectedAdapterId = 'agy';
+      client.selectedModel = 'gemini-2.5-pro';
+
+      final sentRpcs = <Map<String, dynamic>>[];
+      client.debugOnSendRpc = sentRpcs.add;
+
+      await client.runPrompt('First task', ApprovalMode.askBeforeWrite, true);
+      expect(client.isPromptBusy, isTrue);
+      expect(sentRpcs.last['model'], 'gemini-2.5-pro');
+
+      final firstReqId = sentRpcs.last['request_id'] as String;
+      await client.handleServerMessageForTest({
+        'type': 'job_accepted',
+        'request_id': firstReqId,
+        'job_id': 'job-1',
+        'conversation_id': 'conv-1',
+      });
+
+      final q1 = client.enqueuePrompt(
+        prompt: 'Second task',
+        mode: ApprovalMode.askBeforeWrite,
+        includeIdeContext: true,
+        model: client.selectedModel,
+      );
+      client.enqueuePrompt(
+        prompt: 'Third task',
+        mode: ApprovalMode.autoSafe,
+        includeIdeContext: true,
+        model: 'claude-sonnet-4',
+      );
+      final q3 = client.enqueuePrompt(
+        prompt: 'Remove me',
+        mode: ApprovalMode.askBeforeWrite,
+        includeIdeContext: true,
+        model: null,
+      );
+
+      client.updateQueuedPrompt(q1.id, prompt: 'Edited second task');
+      client.updateQueuedPromptModel(q1.id, null);
+      client.deleteQueuedPrompt(q3.id);
+      client.reorderQueuedPrompts(1, 0);
+      expect(client.promptQueue.map((e) => e.prompt).toList(), [
+        'Third task',
+        'Edited second task',
+      ]);
+
+      await client.handleServerMessageForTest({
+        'type': 'job_event_envelope',
+        'job_id': 'job-1',
+        'seq': 1,
+        'timestamp': '2026-11-28T10:00:12Z',
+        'event': {'kind': 'completed', 'exit_code': 0},
+      });
+      await client.handleServerMessageForTest({
+        'type': 'job_event_envelope',
+        'job_id': 'job-1',
+        'seq': 2,
+        'timestamp': '2026-11-28T10:00:12Z',
+        'event': {'kind': 'status_changed', 'status': 'completed'},
+      });
+
+      expect(client.promptQueue.length, 1);
+      expect(client.promptHistory.length, 2);
+      expect(client.promptHistory.last.prompt, 'Third task');
+      expect(client.promptHistory.last.model, 'claude-sonnet-4');
+      expect(client.selectedModel, 'gemini-2.5-pro');
+      expect(
+        sentRpcs.where((m) => m['type'] == 'run_prompt').last['model'],
+        'claude-sonnet-4',
+      );
+
+      // No "Started a new chat" banner on session_reset.
+      await client.handleServerMessageForTest({'type': 'session_reset'});
+      expect(client.statusMessage, isNull);
+    },
+  );
+
+  testWidgets('approvals empty icon, decreasing quota bar, landing controls, collapsible tools, timing, and queue UI', (
+    tester,
+  ) async {
+    final kv = InMemoryKvStore();
+    await kv.write(
+      'hippo_paired_host',
+      jsonEncode({
+        'version': 1,
+        'host_id': '11111111-1111-1111-1111-111111111111',
+        'host_name': 'dev-box',
+        'host_ed25519_pk': base64Encode(List<int>.filled(32, 7)),
+        'direct_urls': ['ws://127.0.0.1:7749/ws'],
+        'relay_url': null,
+        'pairing_secret': 'sec',
+        'expires_at_unix': 2000000000,
+      }),
+    );
+
+    final client = HippoClient(
+      store: kv,
+      alerts: NoopAlerts(),
+      biometrics: AllowBiometrics(),
+    );
+    await client.init();
+    client.status = ConnectionStatus.connected;
+    client.workspaces = [
+      WorkspaceInfo(
+        id: 'ws1',
+        name: 'hippo',
+        rootPath: '/tmp/hippo',
+        ideConnected: false,
+      ),
+    ];
+    client.selectedWorkspaceId = 'ws1';
+    client.adapters = [
+      AdapterInfo(
+        id: 'agy',
+        displayName: 'Antigravity',
+        available: true,
+        models: [
+          ModelOption(id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro'),
+          ModelOption(id: 'claude-sonnet-4', label: 'Claude Sonnet 4'),
+        ],
+      ),
+    ];
+    client.selectedAdapterId = 'agy';
+    client.quotas = [
+      QuotaStatus(
+        provider: 'agy',
+        displayName: 'Antigravity',
+        remainingPercent: 80,
+        usedRequestsWindow: 4,
+        estimatedTokensWindow: 1200,
+        resetAt: null,
+        confidence: 'exact',
+        sourceNote: '',
+      ),
+    ];
+    client.conversations = [
+      ConversationSummary(
+        id: 'c_run',
+        workspaceId: 'ws1',
+        adapter: 'agy',
+        title: 'Running background chat',
+        updatedAt: 0,
+        messageCount: 1,
+        activeStatus: 'running',
+      ),
+    ];
+
+    await tester.pumpWidget(HippoApp(client: client));
+    await tester.pump(const Duration(milliseconds: 500));
+
+    // Quota card shows Antigravity asset logo and decreasing widthFactor as percentage drops.
+    expect(
+      find.byWidgetPredicate(
+        (w) =>
+            w is Image &&
+            w.image is AssetImage &&
+            (w.image as AssetImage).assetName == 'assets/antigravity-logo.png',
+      ),
+      findsOneWidget,
+    );
+    var frac = tester.widget<FractionallySizedBox>(
+      find.byType(FractionallySizedBox).first,
+    );
+    expect(frac.widthFactor, closeTo(0.8, 0.01));
+
+    await client.handleServerMessageForTest({
+      'type': 'quotas_snapshot',
+      'quotas': [
+        {
+          'provider': 'agy',
+          'display_name': 'Antigravity',
+          'remaining_percent': 20.0,
+          'used_requests_window': 16,
+          'estimated_tokens_window': 4800,
+          'reset_at': null,
+          'confidence': 'exact',
+          'source_note': '',
+        },
+      ],
+    });
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    frac = tester.widget<FractionallySizedBox>(
+      find.byType(FractionallySizedBox).first,
+    );
+    expect(frac.widthFactor, closeTo(0.2, 0.01));
+
+    // Approvals tab empty state shows an icon alongside text.
+    await tester.tap(find.text('Approve'));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('No pending approvals.'), findsOneWidget);
+    expect(find.byIcon(Icons.verified_user_outlined), findsWidgets);
+
+    // Prompt landing: controls sit at the bottom above composer, running chat has badge.
+    await tester.tap(find.text('Prompt'));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(
+      find.byKey(const ValueKey('landing_composer_controls')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('landing_composer_controls')),
+        matching: find.text('Default model'),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('landing_composer_controls')),
+        matching: find.text('Ask Before Write'),
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('Back'), findsNothing);
+    expect(find.byKey(const ValueKey('conv_running_c_run')), findsOneWidget);
+    expect(find.text('Running'), findsOneWidget);
+
+    // Clear running summary and inspect completed turn first (tools collapsed + timing).
+    client.conversations = [];
+    final started = DateTime(2026, 11, 28, 10, 0, 0);
+    final finishedTurn = PromptTurn(
+      requestId: 'r_done',
+      jobId: 'j_done',
+      adapter: 'agy',
+      prompt: 'Check repo',
+      status: 'completed',
+      startedAt: started,
+      completedAt: started.add(const Duration(milliseconds: 14200)),
+    );
+    finishedTurn.tools.addAll(['read_file', 'run_command']);
+    finishedTurn.output.write('All checks green.');
+    client.promptHistory.add(finishedTurn);
+    client.chatNotifier.emit();
+    await tester.pumpAndSettle();
+
+    // Tools start collapsed, expand on tap, and hide again on second tap.
+    expect(find.text('Used 2 tools • run_command'), findsOneWidget);
+    expect(find.text('read_file'), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('tools_toggle_r_done')));
+    await tester.pumpAndSettle();
+    expect(find.text('read_file'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('tools_toggle_r_done')));
+    await tester.pumpAndSettle();
+    expect(find.text('read_file'), findsNothing);
+
+    // Completed turn displays prompted clock time and task duration.
+    expect(find.byKey(const ValueKey('turn_timing_r_done')), findsOneWidget);
+    expect(find.textContaining('Prompted '), findsOneWidget);
+    expect(find.text('Took 14.2s'), findsOneWidget);
+
+    // Add active streaming turn + queued prompt and verify streaming indicator & queue UI.
+    final streamingTurn = PromptTurn(
+      requestId: 'r_stream',
+      jobId: 'j_stream',
+      adapter: 'agy',
+      prompt: 'Next task',
+      status: 'running',
+    );
+    streamingTurn.output.write('Partial streamed text...');
+    client.promptHistory.add(streamingTurn);
+    client.activeJobId = 'j_stream';
+    client.activeJobStatus = 'running';
+    final queuedItem = client.enqueuePrompt(
+      prompt: 'Queued follow-up',
+      mode: ApprovalMode.askBeforeWrite,
+      includeIdeContext: true,
+      model: 'claude-sonnet-4',
+    );
+    client.chatNotifier.emit();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    await tester.pump(const Duration(milliseconds: 50));
+
+    // Streaming animation remains visible even when partial text has arrived.
+    expect(
+      find.byKey(const ValueKey('turn_streaming_r_stream')),
+      findsOneWidget,
+    );
+    expect(find.text('Streaming response...'), findsOneWidget);
+
+    // Queued prompt displays per-prompt model selector, edit, and delete buttons.
+    expect(find.byKey(const ValueKey('prompt_queue_panel')), findsOneWidget);
+    expect(find.text('1. Queued follow-up'), findsOneWidget);
+    expect(
+      find.byKey(ValueKey('queue_model_${queuedItem.id}')),
+      findsOneWidget,
+    );
+    expect(find.text('Claude Sonnet 4'), findsOneWidget);
+
+    Future<void> pumpFrames() async {
+      for (var k = 0; k < 5; k++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+    }
+
+    await tester.tap(find.byKey(ValueKey('queue_model_${queuedItem.id}')));
+    await pumpFrames();
+    expect(find.text('Model for queued prompt'), findsOneWidget);
+    await tester.tap(find.text('Gemini 2.5 Pro').last);
+    await pumpFrames();
+    expect(queuedItem.model, 'gemini-2.5-pro');
+    expect(client.selectedModel, isNull);
+
+    await tester.tap(find.byKey(ValueKey('queue_delete_${queuedItem.id}')));
+    await pumpFrames();
+    expect(client.promptQueue, isEmpty);
   });
 }

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:isolate';
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -31,6 +32,10 @@ enum ConnectionMode { direct, relay }
 
 enum ConnectionStatus { disconnected, connecting, connected, offline }
 
+class DomainNotifier extends ChangeNotifier {
+  void emit() => notifyListeners();
+}
+
 class PromptTurn {
   final String requestId;
   String? jobId;
@@ -40,6 +45,8 @@ class PromptTurn {
   final StringBuffer output = StringBuffer();
   final List<String> tools = [];
   String status;
+  DateTime startedAt;
+  DateTime? completedAt;
 
   PromptTurn({
     required this.requestId,
@@ -48,6 +55,33 @@ class PromptTurn {
     this.model,
     required this.prompt,
     this.status = 'running',
+    DateTime? startedAt,
+    this.completedAt,
+  }) : startedAt = startedAt ?? DateTime.now();
+
+  Duration? get duration {
+    final end = completedAt;
+    if (end == null) return null;
+    final diff = end.difference(startedAt);
+    return diff.isNegative ? Duration.zero : diff;
+  }
+}
+
+class QueuedPrompt {
+  final String id;
+  String prompt;
+  ApprovalMode mode;
+  final bool includeIdeContext;
+  String adapterId;
+  String? model;
+
+  QueuedPrompt({
+    required this.id,
+    required this.prompt,
+    required this.mode,
+    required this.includeIdeContext,
+    required this.adapterId,
+    this.model,
   });
 }
 
@@ -60,6 +94,13 @@ class HippoClient extends ChangeNotifier {
   final bool _allowLoopback;
   final _uuid = const Uuid();
   bool _manualDisconnect = false;
+
+  // Granular notifiers avoid rebuilding unrelated tabs on every streaming chunk.
+  final DomainNotifier connectionNotifier = DomainNotifier();
+  final DomainNotifier quotaNotifier = DomainNotifier();
+  final DomainNotifier chatNotifier = DomainNotifier();
+  final DomainNotifier codeNotifier = DomainNotifier();
+  final DomainNotifier approvalsNotifier = DomainNotifier();
 
   ThemeMode themeMode = ThemeMode.system;
   HippoAccentTheme accentTheme = HippoAccentTheme.monochrome;
@@ -79,18 +120,20 @@ class HippoClient extends ChangeNotifier {
   String selectedAdapterId = 'agy';
   String? selectedModel;
 
-  String? get selectedModelLabel {
-    final mId = selectedModel;
-    if (mId == null) return null;
+  String? modelLabelFor(String adapterId, String? modelId) {
+    if (modelId == null) return null;
     for (final a in adapters) {
-      if (a.id == selectedAdapterId) {
+      if (a.id == adapterId) {
         for (final m in a.models) {
-          if (m.id == mId) return m.label;
+          if (m.id == modelId) return m.label;
         }
       }
     }
-    return mId;
+    return modelId;
   }
+
+  String? get selectedModelLabel =>
+      modelLabelFor(selectedAdapterId, selectedModel);
 
   List<QuotaStatus> quotas = [];
   List<TreeEntry> currentEntries = [];
@@ -100,31 +143,124 @@ class HippoClient extends ChangeNotifier {
 
   String? activeJobId;
   int _lastSeenSeq = 0;
-  final StringBuffer jobOutput = StringBuffer();
   String activeJobStatus = 'idle';
   String? activeConversationId;
   List<ConversationSummary> conversations = [];
   final List<PromptTurn> promptHistory = [];
+  final List<QueuedPrompt> promptQueue = [];
   final List<PendingApproval> pendingApprovals = [];
+
+  @visibleForTesting
+  void Function(Map<String, dynamic>)? debugOnSendRpc;
+
+  bool get isPromptBusy =>
+      activeJobStatus == 'running' || activeJobStatus == 'waiting_approval';
+
+  String? conversationRunningStatus(String conversationId) {
+    if (activeConversationId == conversationId) {
+      if (activeJobStatus == 'running' ||
+          activeJobStatus == 'waiting_approval') {
+        return activeJobStatus;
+      }
+      if (activeJobStatus == 'completed' ||
+          activeJobStatus == 'cancelled' ||
+          activeJobStatus == 'failed') {
+        return null;
+      }
+    }
+    for (final c in conversations) {
+      if (c.id == conversationId &&
+          (c.activeStatus == 'running' ||
+              c.activeStatus == 'waiting_approval')) {
+        return c.activeStatus;
+      }
+    }
+    return null;
+  }
+
+  bool isConversationRunning(String conversationId) =>
+      conversationRunningStatus(conversationId) != null;
+
+  void _setLocalConversationStatus(
+    String? conversationId,
+    String? nextStatus,
+  ) {
+    if (conversationId == null || conversationId.isEmpty) return;
+    var changed = false;
+    conversations = [
+      for (final conv in conversations)
+        if (conv.id == conversationId)
+          (() {
+            changed = true;
+            return conv.copyWith(
+              activeStatus: nextStatus,
+              clearActiveStatus: nextStatus == null,
+            );
+          })()
+        else
+          conv,
+    ];
+    if (changed) {
+      _emitDomains(chat: true);
+    }
+  }
 
   WebSocketChannel? _channel;
   StreamSubscription? _sub;
   Timer? _handshakeTimer;
+  Timer? _streamNotifyTimer;
   SessionCipher? _cipher;
   PendingClientHandshake? _pendingHandshake;
+  Map<String, dynamic>? _pendingRelayInitJson;
   String? _clientId;
   SimpleKeyPair? _clientKeyPair;
   bool _isRelay = false;
+  Future<void> _sendChain = Future<void>.value();
+  String? _lastFiveHourSig;
 
   HippoClient({
     KeyValueStore? store,
     ResetAlertScheduler? alerts,
     BiometricGuard? biometrics,
     bool allowLoopback = false,
-  }) : _kv = store ?? SecureKeyValueStore(),
-       _alerts = alerts ?? LocalResetAlertScheduler(),
-       _biometrics = biometrics ?? LocalBiometricGuard(),
-       _allowLoopback = allowLoopback;
+  })  : _kv = store ?? SecureKeyValueStore(),
+        _alerts = alerts ?? LocalResetAlertScheduler(),
+        _biometrics = biometrics ?? LocalBiometricGuard(),
+        _allowLoopback = allowLoopback;
+
+  @override
+  void dispose() {
+    _handshakeTimer?.cancel();
+    _streamNotifyTimer?.cancel();
+    connectionNotifier.dispose();
+    quotaNotifier.dispose();
+    chatNotifier.dispose();
+    codeNotifier.dispose();
+    approvalsNotifier.dispose();
+    super.dispose();
+  }
+
+  void _emitDomains({
+    bool connection = false,
+    bool quota = false,
+    bool chat = false,
+    bool code = false,
+    bool approvals = false,
+  }) {
+    if (connection) connectionNotifier.emit();
+    if (quota) quotaNotifier.emit();
+    if (chat) chatNotifier.emit();
+    if (code) codeNotifier.emit();
+    if (approvals) approvalsNotifier.emit();
+    notifyListeners();
+  }
+
+  void _scheduleStreamChatNotify() {
+    if (_streamNotifyTimer?.isActive ?? false) return;
+    _streamNotifyTimer = Timer(const Duration(milliseconds: 50), () {
+      _emitDomains(chat: true);
+    });
+  }
 
   Future<void> init() async {
     await _alerts.init();
@@ -179,31 +315,31 @@ class HippoClient extends ChangeNotifier {
         mode = ConnectionMode.relay;
       }
     }
-    notifyListeners();
+    _emitDomains(connection: true);
   }
 
   Future<void> setThemeMode(ThemeMode next) async {
     themeMode = next;
     await _kv.write('hippo_theme_mode', next.name);
-    notifyListeners();
+    _emitDomains(connection: true);
   }
 
   Future<void> setAccentTheme(HippoAccentTheme next) async {
     accentTheme = next;
     await _kv.write('hippo_accent', next.name);
-    notifyListeners();
+    _emitDomains(connection: true);
   }
 
   Future<void> setBiometricApproval(bool enabled) async {
     requireBiometricApproval = enabled;
     await _kv.write('hippo_biometric_approval', enabled.toString());
-    notifyListeners();
+    _emitDomains(connection: true);
   }
 
   Future<void> setResetAlerts(bool enabled) async {
     quotaResetAlertsEnabled = enabled;
     await _kv.write('hippo_reset_alerts', enabled.toString());
-    notifyListeners();
+    _emitDomains(connection: true);
     if (enabled) {
       await _alerts.ensurePermissions();
       for (final q in quotas) {
@@ -221,7 +357,7 @@ class HippoClient extends ChangeNotifier {
   Future<void> setPersistentFiveHourNotification(bool enabled) async {
     persistentFiveHourNotificationEnabled = enabled;
     await _kv.write('hippo_5h_live_notification', enabled.toString());
-    notifyListeners();
+    _emitDomains(connection: true);
     if (enabled) {
       await _alerts.ensurePermissions();
     }
@@ -230,12 +366,16 @@ class HippoClient extends ChangeNotifier {
 
   Future<void> pairFromUri(String uri) async {
     final bundle = PairingBundle.fromUri(uri);
+    final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    if (bundle.expiresAtUnix < nowSec) {
+      throw StateError('Pairing QR code has expired');
+    }
     pairedHost = bundle;
     await _kv.write('hippo_paired_host', jsonEncode(bundle.toJson()));
     mode = bundle.directUrls.isNotEmpty
         ? ConnectionMode.direct
         : ConnectionMode.relay;
-    notifyListeners();
+    _emitDomains(connection: true);
     await connect(pairingSecret: bundle.pairingSecret);
   }
 
@@ -253,20 +393,27 @@ class HippoClient extends ChangeNotifier {
     currentDiff = null;
     activeJobId = null;
     _lastSeenSeq = 0;
-    jobOutput.clear();
     activeConversationId = null;
     conversations = [];
     promptHistory.clear();
+    promptQueue.clear();
     pendingApprovals.clear();
     activeJobStatus = 'idle';
+    _lastFiveHourSig = null;
     await _alerts.clearPersistentFiveHourQuota();
     await _alerts.clearEventNotification(_connectionBrokenNotifId);
-    notifyListeners();
+    _emitDomains(
+      connection: true,
+      quota: true,
+      chat: true,
+      code: true,
+      approvals: true,
+    );
   }
 
   Future<void> switchMode(ConnectionMode next) async {
     mode = next;
-    notifyListeners();
+    _emitDomains(connection: true);
     if (pairedHost != null) {
       await connect();
     }
@@ -286,10 +433,16 @@ class HippoClient extends ChangeNotifier {
     if (host == null) return;
     final cleanedDirect = directUrls
         .map((u) => u.trim())
-        .where((u) => u.isNotEmpty && !isLoopbackUrl(u))
+        .where((u) =>
+            u.isNotEmpty &&
+            !isLoopbackUrl(u) &&
+            (u.startsWith('ws://') || u.startsWith('wss://')))
         .toList();
-    final cleanedRelay = relayUrl != null && relayUrl.trim().isNotEmpty
-        ? relayUrl.trim()
+    final rawRelay = relayUrl?.trim();
+    final cleanedRelay = (rawRelay != null &&
+            rawRelay.isNotEmpty &&
+            (rawRelay.startsWith('ws://') || rawRelay.startsWith('wss://')))
+        ? rawRelay
         : null;
     final updated = PairingBundle(
       version: host.version,
@@ -306,8 +459,50 @@ class HippoClient extends ChangeNotifier {
     if (cleanedDirect.isEmpty && cleanedRelay != null) {
       mode = ConnectionMode.relay;
     }
-    notifyListeners();
+    _emitDomains(connection: true);
     await connect();
+  }
+
+  Future<({WebSocketChannel? ws, Object? lastError})> _connectFirstDirect(
+    List<String> urls,
+  ) async {
+    if (urls.isEmpty) return (ws: null, lastError: null);
+    final completer = Completer<WebSocketChannel?>();
+    var remaining = urls.length;
+    Object? lastError;
+
+    for (final rawUrl in urls) {
+      final isTls = rawUrl.trim().toLowerCase().startsWith('wss://');
+      final timeout = Duration(seconds: isTls ? 8 : 3);
+      () async {
+        WebSocketChannel? ch;
+        try {
+          debugPrint('HippoClient: dialing $rawUrl');
+          ch = WebSocketChannel.connect(Uri.parse(rawUrl));
+          // Prevent unhandled async errors if timeout or another route wins first.
+          unawaited(ch.ready.catchError((_) {}));
+          await ch.ready.timeout(timeout);
+          if (!completer.isCompleted) {
+            debugPrint('HippoClient: connected $rawUrl');
+            completer.complete(ch);
+            return;
+          }
+        } catch (e) {
+          debugPrint('HippoClient: dial failed $rawUrl ($e)');
+          lastError = e;
+        }
+        if (ch != null) {
+          unawaited(ch.sink.close().catchError((_) {}));
+        }
+        remaining -= 1;
+        if (remaining == 0 && !completer.isCompleted) {
+          completer.complete(null);
+        }
+      }();
+    }
+
+    final winner = await completer.future;
+    return (ws: winner, lastError: lastError);
   }
 
   Future<void> connect({String? pairingSecret}) async {
@@ -318,7 +513,7 @@ class HippoClient extends ChangeNotifier {
     _manualDisconnect = false;
     status = ConnectionStatus.connecting;
     statusMessage = null;
-    notifyListeners();
+    _emitDomains(connection: true);
 
     final nonLoopbackDirect = host.directUrls
         .where(
@@ -330,19 +525,13 @@ class HippoClient extends ChangeNotifier {
     final preferRelay =
         mode == ConnectionMode.relay || nonLoopbackDirect.isEmpty;
 
-    final attempts = <({String url, bool isRelay})>[
-      if (!preferRelay)
-        for (final u in nonLoopbackDirect) (url: u, isRelay: false),
-      if (hasRelay) (url: host.relayUrl!.trim(), isRelay: true),
-    ];
-
-    if (attempts.isEmpty) {
+    if (nonLoopbackDirect.isEmpty && !hasRelay) {
       status = ConnectionStatus.offline;
       quotas = [];
       adapters = [];
       statusMessage =
           'No reachable remote/LAN or relay endpoint configured. Add a LAN/Tailscale or Relay URL in Settings.';
-      notifyListeners();
+      _emitDomains(connection: true, quota: true, chat: true);
       return;
     }
 
@@ -350,17 +539,26 @@ class HippoClient extends ChangeNotifier {
     bool connectedViaRelay = false;
     Object? lastError;
 
-    for (final attempt in attempts) {
-      statusMessage = attempt.isRelay
-          ? 'Connecting via relay...'
-          : 'Connecting to ${attempt.url}...';
-      notifyListeners();
+    if (!preferRelay && nonLoopbackDirect.isNotEmpty) {
+      statusMessage = nonLoopbackDirect.length == 1
+          ? 'Connecting to ${nonLoopbackDirect.first}...'
+          : 'Connecting to workstation (${nonLoopbackDirect.length} routes)...';
+      _emitDomains(connection: true);
+      final directRes = await _connectFirstDirect(nonLoopbackDirect);
+      connectedWs = directRes.ws;
+      lastError = directRes.lastError;
+    }
+
+    if (connectedWs == null && hasRelay) {
+      final relayUrl = host.relayUrl!.trim();
+      statusMessage = 'Connecting via relay...';
+      _emitDomains(connection: true);
       try {
-        final ws = WebSocketChannel.connect(Uri.parse(attempt.url));
-        await ws.ready.timeout(const Duration(seconds: 3));
+        final ws = WebSocketChannel.connect(Uri.parse(relayUrl));
+        unawaited(ws.ready.catchError((_) {}));
+        await ws.ready.timeout(const Duration(seconds: 8));
         connectedWs = ws;
-        connectedViaRelay = attempt.isRelay;
-        break;
+        connectedViaRelay = true;
       } catch (e) {
         lastError = e;
       }
@@ -369,72 +567,69 @@ class HippoClient extends ChangeNotifier {
     _isRelay = connectedViaRelay;
 
     if (connectedWs == null) {
+      final tried = [
+        if (!preferRelay) ...nonLoopbackDirect,
+        if (hasRelay) host.relayUrl!.trim(),
+      ];
       status = ConnectionStatus.offline;
       quotas = [];
       adapters = [];
-      statusMessage =
-          'Cannot reach host (${attempts.map((a) => a.url).join(', ')}): $lastError';
+      statusMessage = 'Cannot reach host (${tried.join(', ')}): $lastError';
       _notifyConnectionBroken('Could not reach host');
-      notifyListeners();
+      _emitDomains(connection: true, quota: true, chat: true);
       return;
     }
 
     _channel = connectedWs;
     try {
+      final effectiveSecret = (pairingSecret ?? host.pairingSecret).trim();
       final hs = await startClientHandshake(
         hostId: host.hostId,
         hostEd25519PkB64: host.hostEd25519Pk,
         clientId: _clientId!,
         clientName: 'Hippo Flutter',
         clientEdKeyPair: _clientKeyPair!,
-        pairingSecret: pairingSecret ?? host.pairingSecret,
+        pairingSecret: effectiveSecret.isEmpty ? null : effectiveSecret,
       );
       _pendingHandshake = hs.pending;
+      _pendingRelayInitJson = _isRelay ? hs.initJson : null;
 
       _handshakeTimer?.cancel();
-      _handshakeTimer = Timer(const Duration(seconds: 6), () {
+      _handshakeTimer = Timer(const Duration(seconds: 10), () {
         if (_pendingHandshake != null &&
             status == ConnectionStatus.connecting) {
           _notifyConnectionBroken('Handshake timed out');
           _closeTransportOnly();
           status = ConnectionStatus.offline;
           statusMessage = 'Handshake timed out waiting for desktop response';
-          notifyListeners();
+          _emitDomains(connection: true);
         }
       });
 
       _sub = connectedWs.stream.listen(
         _onRawMessage,
         onError: (e) {
+          debugPrint('HippoClient: socket error ($e)');
           _handshakeTimer?.cancel();
           status = ConnectionStatus.offline;
           statusMessage = e.toString();
           _notifyConnectionBroken('Connection error: $e');
-          notifyListeners();
+          _emitDomains(connection: true);
         },
         onDone: () {
+          debugPrint('HippoClient: socket closed (status=$status, msg=$statusMessage)');
           _handshakeTimer?.cancel();
           if (status == ConnectionStatus.connected ||
               status == ConnectionStatus.connecting) {
             status = ConnectionStatus.disconnected;
             statusMessage ??= 'Connection closed';
             _notifyConnectionBroken('Workstation connection lost');
-            notifyListeners();
+            _emitDomains(connection: true);
           }
         },
       );
 
-      if (_isRelay) {
-        connectedWs.sink.add(
-          jsonEncode({
-            'type': 'route',
-            'host_id': host.hostId,
-            'client_id': _clientId!,
-            'kind': 'handshake_init',
-            'payload_json': jsonEncode(hs.initJson),
-          }),
-        );
-      } else {
+      if (!_isRelay) {
         connectedWs.sink.add(
           jsonEncode({'kind': 'handshake_init', ...hs.initJson}),
         );
@@ -444,7 +639,7 @@ class HippoClient extends ChangeNotifier {
       status = ConnectionStatus.offline;
       statusMessage = 'Connect failed: $e';
       _notifyConnectionBroken('Connection failed: $e');
-      notifyListeners();
+      _emitDomains(connection: true);
     }
   }
 
@@ -461,12 +656,16 @@ class HippoClient extends ChangeNotifier {
   Future<void> _closeTransportOnly() async {
     _handshakeTimer?.cancel();
     _handshakeTimer = null;
+    _streamNotifyTimer?.cancel();
+    _streamNotifyTimer = null;
     await _sub?.cancel();
     _sub = null;
     await _channel?.sink.close();
     _channel = null;
     _cipher = null;
     _pendingHandshake = null;
+    _pendingRelayInitJson = null;
+    _sendChain = Future<void>.value();
     quotas = [];
     adapters = [];
     status = ConnectionStatus.disconnected;
@@ -475,7 +674,7 @@ class HippoClient extends ChangeNotifier {
   Future<void> disconnect() async {
     _manualDisconnect = true;
     await _closeTransportOnly();
-    notifyListeners();
+    _emitDomains(connection: true, quota: true, chat: true);
   }
 
   Future<void> _onRawMessage(dynamic raw) async {
@@ -485,12 +684,54 @@ class HippoClient extends ChangeNotifier {
 
       if (_isRelay) {
         final type = map['type'] as String?;
+        if (type == 'challenge') {
+          final nonceB64 = map['nonce_b64'] as String?;
+          final host = pairedHost;
+          final ch = _channel;
+          final kp = _clientKeyPair;
+          final initJson = _pendingRelayInitJson;
+          if (nonceB64 != null &&
+              host != null &&
+              ch != null &&
+              kp != null &&
+              _clientId != null) {
+            final clientPkBytes = (await kp.extractPublicKey()).bytes;
+            final sigB64 = await signRelayClientAuth(
+              hostId: host.hostId,
+              clientId: _clientId!,
+              clientEdKeyPair: kp,
+              nonceB64: nonceB64,
+            );
+            ch.sink.add(
+              jsonEncode({
+                'type': 'register_client',
+                'host_id': host.hostId,
+                'client_id': _clientId!,
+                'client_ed25519_pk': base64Encode(clientPkBytes),
+                'signature_b64': sigB64,
+              }),
+            );
+            if (initJson != null) {
+              _pendingRelayInitJson = null;
+              ch.sink.add(
+                jsonEncode({
+                  'type': 'route',
+                  'host_id': host.hostId,
+                  'client_id': _clientId!,
+                  'kind': 'handshake_init',
+                  'payload_json': jsonEncode(initJson),
+                }),
+              );
+            }
+          }
+          return;
+        }
         if (type == 'peer_offline') {
           _handshakeTimer?.cancel();
           status = ConnectionStatus.offline;
           statusMessage = 'Desktop host offline on relay';
           _notifyConnectionBroken('Desktop host went offline on relay');
-          notifyListeners();
+          _emitDomains(connection: true);
           return;
         }
         if (type == 'route') {
@@ -503,7 +744,11 @@ class HippoClient extends ChangeNotifier {
             _handshakeTimer?.cancel();
             await _onSessionReady();
           } else if (kind == 'encrypted_frame' && _cipher != null) {
-            await _decryptAndDispatch(EncryptedFrame.fromJson(inner));
+            try {
+              await _decryptAndDispatch(EncryptedFrame.fromJson(inner));
+            } catch (_) {
+              // Ignore malformed or spoofed relay frames without breaking active session.
+            }
           }
         }
         return;
@@ -520,7 +765,7 @@ class HippoClient extends ChangeNotifier {
         status = ConnectionStatus.disconnected;
         statusMessage = 'Rejected: ${map['reason']}';
         _notifyConnectionBroken('Connection rejected: ${map['reason']}');
-        notifyListeners();
+        _emitDomains(connection: true);
       } else if (kind == 'frame' && _cipher != null) {
         await _decryptAndDispatch(EncryptedFrame.fromJson(map));
       }
@@ -529,31 +774,42 @@ class HippoClient extends ChangeNotifier {
       status = ConnectionStatus.offline;
       statusMessage = 'Handshake/protocol error: $e';
       _notifyConnectionBroken('Protocol error: $e');
-      notifyListeners();
+      _emitDomains(connection: true);
     }
   }
 
   Future<void> _onSessionReady() async {
     status = ConnectionStatus.connected;
     statusMessage = null;
+    if (pairedHost != null && pairedHost!.pairingSecret.isNotEmpty) {
+      pairedHost = pairedHost!.withoutPairingSecret();
+      await _kv.write('hippo_paired_host', jsonEncode(pairedHost!.toJson()));
+    }
     await _alerts.clearEventNotification(_connectionBrokenNotifId);
-    notifyListeners();
-    await sendRpc({'type': 'list_workspaces'});
-    await sendRpc({'type': 'list_adapters'});
-    await sendRpc({'type': 'get_quotas'});
-    if (selectedWorkspaceId != null) {
-      await loadConversations();
-    }
-    if (activeJobId != null) {
-      await sendRpc({
-        'type': 'resume_job',
-        'job_id': activeJobId,
-        'last_seen_seq': _lastSeenSeq,
-      });
-    }
+    _emitDomains(connection: true);
+    await Future.wait([
+      sendRpc({'type': 'list_workspaces'}),
+      sendRpc({'type': 'list_adapters'}),
+      sendRpc({'type': 'get_quotas'}),
+      if (selectedWorkspaceId != null) loadConversations(),
+      if (activeJobId != null)
+        sendRpc({
+          'type': 'resume_job',
+          'job_id': activeJobId,
+          'last_seen_seq': _lastSeenSeq,
+        }),
+    ]);
   }
 
-  Future<void> sendRpc(Map<String, dynamic> msg) async {
+  Future<void> sendRpc(Map<String, dynamic> msg) {
+    // Serialize encryption + WebSocket write to guarantee monotonic send_seq ordering.
+    final next = _sendChain.then((_) => _sendRpcSerialized(msg));
+    _sendChain = next.catchError((_) {});
+    return next;
+  }
+
+  Future<void> _sendRpcSerialized(Map<String, dynamic> msg) async {
+    debugOnSendRpc?.call(msg);
     final c = _cipher;
     final ch = _channel;
     final host = pairedHost;
@@ -577,7 +833,22 @@ class HippoClient extends ChangeNotifier {
 
   Future<void> _decryptAndDispatch(EncryptedFrame frame) async {
     final pt = await _cipher!.decrypt(frame);
-    final msg = jsonDecode(utf8.decode(pt)) as Map<String, dynamic>;
+    final Map<String, dynamic> msg;
+    if (pt.length > 32768) {
+      msg = await Isolate.run(
+        () => jsonDecode(utf8.decode(pt)) as Map<String, dynamic>,
+      );
+    } else {
+      msg = jsonDecode(utf8.decode(pt)) as Map<String, dynamic>;
+    }
+    await _handleDecodedMessage(msg);
+  }
+
+  @visibleForTesting
+  Future<void> handleServerMessageForTest(Map<String, dynamic> msg) =>
+      _handleDecodedMessage(msg);
+
+  Future<void> _handleDecodedMessage(Map<String, dynamic> msg) async {
     switch (msg['type'] as String?) {
       case 'workspaces_list':
         workspaces = (msg['workspaces'] as List)
@@ -585,9 +856,10 @@ class HippoClient extends ChangeNotifier {
             .toList();
         if (selectedWorkspaceId == null && workspaces.isNotEmpty) {
           selectedWorkspaceId = workspaces.first.id;
-          await loadTree('');
-          await loadConversations();
+          unawaited(loadTree(''));
+          unawaited(loadConversations());
         }
+        _emitDomains(connection: true);
         break;
       case 'adapters_list':
         adapters = (msg['adapters'] as List)
@@ -597,29 +869,34 @@ class HippoClient extends ChangeNotifier {
         if (firstAvailable != null) {
           selectedAdapterId = firstAvailable.id;
         }
+        _emitDomains(chat: true);
         break;
       case 'quotas_snapshot':
         quotas = (msg['quotas'] as List)
             .map((e) => QuotaStatus.fromJson(e as Map<String, dynamic>))
             .toList();
+        _emitDomains(quota: true);
         if (quotaResetAlertsEnabled) {
-          for (final q in quotas) {
-            if (q.resetAt != null) {
-              await _alerts.scheduleResetAlert(
-                provider: q.provider,
-                displayName: q.displayName,
-                resetAt: q.resetAt!,
-              );
-            }
-          }
+          unawaited(
+            Future.wait([
+              for (final q in quotas)
+                if (q.resetAt != null)
+                  _alerts.scheduleResetAlert(
+                    provider: q.provider,
+                    displayName: q.displayName,
+                    resetAt: q.resetAt!,
+                  ),
+            ]),
+          );
         }
-        await syncFiveHourNotification();
+        unawaited(syncFiveHourNotification());
         break;
       case 'tree_listing':
         currentTreePath = msg['path'] as String? ?? '';
         currentEntries = (msg['entries'] as List)
             .map((e) => TreeEntry.fromJson(e as Map<String, dynamic>))
             .toList();
+        _emitDomains(code: true);
         break;
       case 'file_content':
         openFile = FileSnapshot(
@@ -630,6 +907,7 @@ class HippoClient extends ChangeNotifier {
           dirtyInIde: msg['dirty_in_ide'] as bool? ?? false,
           truncated: msg['truncated'] as bool? ?? false,
         );
+        _emitDomains(code: true);
         break;
       case 'file_write_result':
         if (openFile != null && openFile!.path == msg['path']) {
@@ -643,18 +921,20 @@ class HippoClient extends ChangeNotifier {
           );
           statusMessage = 'Saved ${openFile!.path}';
         }
+        _emitDomains(connection: true, code: true);
         break;
       case 'diff_result':
         currentDiff = msg['diff'] as String? ?? '';
+        _emitDomains(code: true);
         break;
       case 'job_accepted':
         activeJobId = msg['job_id'] as String;
         final acceptedConvId = msg['conversation_id'] as String?;
         if (acceptedConvId != null && acceptedConvId.isNotEmpty) {
           activeConversationId = acceptedConvId;
+          _setLocalConversationStatus(acceptedConvId, 'running');
         }
         _lastSeenSeq = 0;
-        jobOutput.clear();
         activeJobStatus = 'running';
         final reqId = msg['request_id'] as String?;
         for (final t in promptHistory.reversed) {
@@ -663,7 +943,8 @@ class HippoClient extends ChangeNotifier {
             break;
           }
         }
-        loadConversations();
+        unawaited(loadConversations());
+        _emitDomains(chat: true);
         break;
       case 'conversations_list':
         if (msg['workspace_id'] == selectedWorkspaceId) {
@@ -673,6 +954,7 @@ class HippoClient extends ChangeNotifier {
               )
               .toList();
         }
+        _emitDomains(chat: true);
         break;
       case 'conversation_loaded':
         activeConversationId = msg['conversation_id'] as String?;
@@ -693,6 +975,8 @@ class HippoClient extends ChangeNotifier {
                 adapter: t.adapter,
                 prompt: t.prompt,
                 status: t.status,
+                startedAt: t.startedAt,
+                completedAt: t.completedAt,
               );
               pt.output.write(t.output);
               pt.tools.addAll(t.tools);
@@ -700,13 +984,28 @@ class HippoClient extends ChangeNotifier {
             }),
           );
         activeJobStatus = turns.isNotEmpty ? turns.last.status : 'idle';
+        activeJobId =
+            (turns.isNotEmpty &&
+                    (turns.last.status == 'running' ||
+                        turns.last.status == 'waiting_approval'))
+                ? turns.last.jobId
+                : null;
+        _emitDomains(chat: true);
         break;
       case 'job_event_envelope':
         final seq = msg['seq'] as int? ?? 0;
         if (seq > _lastSeenSeq) {
           _lastSeenSeq = seq;
           final ev = msg['event'] as Map<String, dynamic>;
-          _handleJobEvent(msg['job_id'] as String, ev);
+          final tsRaw = msg['timestamp'];
+          final parsedTs = tsRaw is String && tsRaw.isNotEmpty
+              ? DateTime.tryParse(tsRaw)?.toLocal()
+              : null;
+          _handleJobEvent(
+            msg['job_id'] as String,
+            ev,
+            eventTimestamp: parsedTs,
+          );
         }
         break;
       case 'session_reset':
@@ -714,15 +1013,24 @@ class HippoClient extends ChangeNotifier {
         promptHistory.clear();
         activeJobId = null;
         _lastSeenSeq = 0;
-        jobOutput.clear();
         activeJobStatus = 'idle';
-        statusMessage = 'Started a new chat';
+        if (statusMessage == 'Started a new chat') {
+          statusMessage = null;
+        }
+        _emitDomains(connection: true, chat: true);
         break;
       case 'error':
         statusMessage = '${msg['code']}: ${msg['message']}';
+        if (activeJobId == null &&
+            promptHistory.isNotEmpty &&
+            promptHistory.last.status == 'running') {
+          promptHistory.last.status = 'failed';
+          promptHistory.last.completedAt ??= DateTime.now();
+          activeJobStatus = 'failed';
+        }
+        _emitDomains(connection: true, chat: true);
         break;
     }
-    notifyListeners();
   }
 
   PromptTurn? _turnForJob(String jobId) {
@@ -732,18 +1040,23 @@ class HippoClient extends ChangeNotifier {
     return promptHistory.isNotEmpty ? promptHistory.last : null;
   }
 
-  void _handleJobEvent(String jobId, Map<String, dynamic> ev) {
+  void _handleJobEvent(
+    String jobId,
+    Map<String, dynamic> ev, {
+    DateTime? eventTimestamp,
+  }) {
     final turn = _turnForJob(jobId);
     switch (ev['kind'] as String?) {
       case 'output_chunk':
         final text = ev['text'] as String? ?? '';
-        jobOutput.write(text);
         turn?.output.write(text);
+        _scheduleStreamChatNotify();
         break;
       case 'tool_use':
         final toolName = ev['tool_name'] as String? ?? 'tool';
-        jobOutput.writeln('\n[Tool: $toolName] ${ev['summary'] ?? ''}');
         turn?.tools.add(toolName);
+        _streamNotifyTimer?.cancel();
+        _emitDomains(chat: true);
         break;
       case 'approval_required':
         final title = ev['title'] as String;
@@ -761,15 +1074,28 @@ class HippoClient extends ChangeNotifier {
           title: 'Approval required',
           body: title,
         );
+        _streamNotifyTimer?.cancel();
+        _emitDomains(chat: true, approvals: true);
         break;
       case 'status_changed':
         final st = ev['status'] as String? ?? activeJobStatus;
         activeJobStatus = st;
         turn?.status = st;
+        if (st == 'completed' || st == 'cancelled' || st == 'failed') {
+          turn?.completedAt ??= eventTimestamp ?? DateTime.now();
+          _setLocalConversationStatus(activeConversationId, null);
+          if (st == 'completed' && promptQueue.isNotEmpty) {
+            unawaited(dispatchNextQueuedPrompt());
+          }
+        } else if (st == 'running' || st == 'waiting_approval') {
+          _setLocalConversationStatus(activeConversationId, st);
+        }
+        _streamNotifyTimer?.cancel();
+        _emitDomains(chat: true);
         break;
       case 'completed':
         final exitCode = ev['exit_code'];
-        jobOutput.writeln('\n--- Completed (exit=$exitCode) ---');
+        turn?.completedAt ??= eventTimestamp ?? DateTime.now();
         if (turn != null && turn.output.isEmpty && exitCode != 0) {
           turn.output.writeln('Process exited with code $exitCode.');
         }
@@ -780,18 +1106,21 @@ class HippoClient extends ChangeNotifier {
               ? 'Task completed.'
               : 'Exited with code $exitCode.',
         );
-        sendRpc({'type': 'get_quotas'});
-        loadConversations();
+        unawaited(sendRpc({'type': 'get_quotas'}));
+        unawaited(loadConversations());
+        _streamNotifyTimer?.cancel();
+        _emitDomains(chat: true);
         break;
       case 'error':
         final msg = ev['message'] as String? ?? 'unknown error';
-        jobOutput.writeln('\n[Error] $msg');
         turn?.output.writeln('\n[Error] $msg');
         _alerts.showEventNotification(
           id: jobId.hashCode,
           title: '${turn?.adapter ?? 'AI'} error',
           body: msg,
         );
+        _streamNotifyTimer?.cancel();
+        _emitDomains(chat: true);
         break;
     }
   }
@@ -802,13 +1131,12 @@ class HippoClient extends ChangeNotifier {
     activeConversationId = null;
     activeJobId = null;
     _lastSeenSeq = 0;
-    jobOutput.clear();
     promptHistory.clear();
+    promptQueue.clear();
     conversations = [];
     activeJobStatus = 'idle';
-    notifyListeners();
-    await loadTree('');
-    await loadConversations();
+    _emitDomains(connection: true, chat: true, code: true);
+    await Future.wait([loadTree(''), loadConversations()]);
   }
 
   Future<void> loadConversations() async {
@@ -820,8 +1148,8 @@ class HippoClient extends ChangeNotifier {
   Future<void> loadConversation(String conversationId) async {
     activeJobId = null;
     _lastSeenSeq = 0;
-    jobOutput.clear();
     activeJobStatus = 'idle';
+    promptQueue.clear();
     await sendRpc({
       'type': 'load_conversation',
       'conversation_id': conversationId,
@@ -834,18 +1162,11 @@ class HippoClient extends ChangeNotifier {
     conversations = [
       for (final conv in conversations)
         if (conv.id == conversationId)
-          ConversationSummary(
-            id: conv.id,
-            workspaceId: conv.workspaceId,
-            adapter: conv.adapter,
-            title: trimmed,
-            updatedAt: conv.updatedAt,
-            messageCount: conv.messageCount,
-          )
+          conv.copyWith(title: trimmed)
         else
           conv,
     ];
-    notifyListeners();
+    _emitDomains(chat: true);
     await sendRpc({
       'type': 'rename_conversation',
       'conversation_id': conversationId,
@@ -860,11 +1181,11 @@ class HippoClient extends ChangeNotifier {
       activeConversationId = null;
       activeJobId = null;
       _lastSeenSeq = 0;
-      jobOutput.clear();
       promptHistory.clear();
+      promptQueue.clear();
       activeJobStatus = 'idle';
     }
-    notifyListeners();
+    _emitDomains(chat: true);
     await sendRpc({
       'type': 'delete_conversation',
       'conversation_id': conversationId,
@@ -875,36 +1196,127 @@ class HippoClient extends ChangeNotifier {
     activeConversationId = null;
     activeJobId = null;
     _lastSeenSeq = 0;
-    jobOutput.clear();
     promptHistory.clear();
+    promptQueue.clear();
     activeJobStatus = 'idle';
-    notifyListeners();
+    if (statusMessage == 'Started a new chat') {
+      statusMessage = null;
+    }
+    _emitDomains(chat: true);
     await resetSession();
+  }
+
+  QueuedPrompt enqueuePrompt({
+    required String prompt,
+    required ApprovalMode mode,
+    required bool includeIdeContext,
+    String? adapterId,
+    String? model,
+  }) {
+    final item = QueuedPrompt(
+      id: _uuid.v4(),
+      prompt: prompt.trim(),
+      mode: mode,
+      includeIdeContext: includeIdeContext,
+      adapterId: adapterId ?? selectedAdapterId,
+      model: model,
+    );
+    promptQueue.add(item);
+    _emitDomains(chat: true);
+    return item;
+  }
+
+  void updateQueuedPrompt(
+    String id, {
+    String? prompt,
+    ApprovalMode? mode,
+  }) {
+    for (final item in promptQueue) {
+      if (item.id == id) {
+        if (prompt != null && prompt.trim().isNotEmpty) {
+          item.prompt = prompt.trim();
+        }
+        if (mode != null) {
+          item.mode = mode;
+        }
+        _emitDomains(chat: true);
+        return;
+      }
+    }
+  }
+
+  void updateQueuedPromptModel(String id, String? modelId) {
+    for (final item in promptQueue) {
+      if (item.id == id) {
+        item.model = modelId;
+        _emitDomains(chat: true);
+        return;
+      }
+    }
+  }
+
+  void deleteQueuedPrompt(String id) {
+    final before = promptQueue.length;
+    promptQueue.removeWhere((item) => item.id == id);
+    if (promptQueue.length != before) {
+      _emitDomains(chat: true);
+    }
+  }
+
+  void reorderQueuedPrompts(int oldIndex, int newIndex) {
+    if (oldIndex < 0 || oldIndex >= promptQueue.length) return;
+    if (newIndex > oldIndex) newIndex -= 1;
+    if (newIndex < 0 || newIndex >= promptQueue.length || newIndex == oldIndex) {
+      return;
+    }
+    final moved = promptQueue.removeAt(oldIndex);
+    promptQueue.insert(newIndex, moved);
+    _emitDomains(chat: true);
+  }
+
+  Future<void> dispatchNextQueuedPrompt() async {
+    if (isPromptBusy || promptQueue.isEmpty) return;
+    final next = promptQueue.removeAt(0);
+    _emitDomains(chat: true);
+    await runPrompt(
+      next.prompt,
+      next.mode,
+      next.includeIdeContext,
+      adapterOverride: next.adapterId,
+      modelOverride: next.model,
+      useModelOverride: true,
+    );
   }
 
   Future<void> runPrompt(
     String prompt,
     ApprovalMode approvalMode,
-    bool includeIdeContext,
-  ) async {
+    bool includeIdeContext, {
+    String? adapterOverride,
+    String? modelOverride,
+    bool useModelOverride = false,
+  }) async {
     final wsId = selectedWorkspaceId;
     if (wsId == null) return;
+    final effectiveAdapter = adapterOverride ?? selectedAdapterId;
+    final effectiveModel = useModelOverride ? modelOverride : selectedModel;
     final reqId = _uuid.v4();
     promptHistory.add(
       PromptTurn(
         requestId: reqId,
-        adapter: selectedAdapterId,
-        model: selectedModel,
+        adapter: effectiveAdapter,
+        model: effectiveModel,
         prompt: prompt,
       ),
     );
-    notifyListeners();
+    activeJobStatus = 'running';
+    _emitDomains(chat: true);
     await sendRpc({
       'type': 'run_prompt',
       'request_id': reqId,
       'workspace_id': wsId,
-      'adapter': selectedAdapterId,
-      'model': selectedModel,
+      'adapter': effectiveAdapter,
+      'model': effectiveModel,
       'conversation_id': activeConversationId,
       'prompt': prompt,
       'mode': approvalMode.wireValue,
@@ -946,7 +1358,7 @@ class HippoClient extends ChangeNotifier {
       if (!ok) return false;
     }
     pendingApprovals.removeWhere((a) => a.approvalId == item.approvalId);
-    notifyListeners();
+    _emitDomains(approvals: true);
     await sendRpc({
       'type': 'approval_decision',
       'approval_id': item.approvalId,
@@ -1040,11 +1452,11 @@ class HippoClient extends ChangeNotifier {
     }
     if (resolved.isDir) {
       openFile = null;
-      notifyListeners();
+      _emitDomains(code: true);
       await loadTree(resolved.relPath);
     } else {
       openFile = null;
-      notifyListeners();
+      _emitDomains(code: true);
       await readFile(resolved.relPath);
     }
     return true;
@@ -1094,12 +1506,13 @@ class HippoClient extends ChangeNotifier {
     }
     selectedNotificationQuotaProviders = next;
     await _kv.write('hippo_5h_notif_providers', jsonEncode(next));
-    notifyListeners();
+    _emitDomains(connection: true);
     await syncFiveHourNotification();
   }
 
   Future<void> syncFiveHourNotification() async {
     if (!persistentFiveHourNotificationEnabled || pairedHost == null) {
+      _lastFiveHourSig = null;
       await _alerts.clearPersistentFiveHourQuota();
       return;
     }
@@ -1151,9 +1564,17 @@ class HippoClient extends ChangeNotifier {
       }
     }
 
+    final title = '5h Limits: ${titleParts.join(' • ')}';
+    final body = bodyLines.join('\n');
+    final sig = '$title|$body';
+    if (_lastFiveHourSig == sig) {
+      return;
+    }
+    _lastFiveHourSig = sig;
+
     await _alerts.updatePersistentFiveHourQuota(
-      title: '5h Limits: ${titleParts.join(' • ')}',
-      body: bodyLines.join('\n'),
+      title: title,
+      body: body,
       items: items,
     );
   }
@@ -1162,7 +1583,6 @@ class HippoClient extends ChangeNotifier {
     final p = q.provider.toLowerCase();
     final d = q.displayName.toLowerCase();
     if (p.endsWith('5h') || d.contains('5h')) return true;
-    // Claude Code and OpenAI Codex default to a 5h rolling window.
     if (p == 'claude' || p == 'codex') {
       return q.remainingPercent != null || q.usedRequestsWindow > 0;
     }

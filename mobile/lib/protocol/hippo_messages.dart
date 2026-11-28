@@ -173,6 +173,7 @@ class ConversationSummary {
   final String title;
   final int updatedAt;
   final int messageCount;
+  final String? activeStatus;
 
   ConversationSummary({
     required this.id,
@@ -181,7 +182,27 @@ class ConversationSummary {
     required this.title,
     required this.updatedAt,
     required this.messageCount,
+    this.activeStatus,
   });
+
+  bool get isRunning =>
+      activeStatus == 'running' || activeStatus == 'waiting_approval';
+
+  ConversationSummary copyWith({
+    String? title,
+    String? activeStatus,
+    bool clearActiveStatus = false,
+  }) =>
+      ConversationSummary(
+        id: id,
+        workspaceId: workspaceId,
+        adapter: adapter,
+        title: title ?? this.title,
+        updatedAt: updatedAt,
+        messageCount: messageCount,
+        activeStatus:
+            clearActiveStatus ? null : (activeStatus ?? this.activeStatus),
+      );
 
   factory ConversationSummary.fromJson(Map<String, dynamic> j) =>
       ConversationSummary(
@@ -191,6 +212,7 @@ class ConversationSummary {
         title: j['title'] as String? ?? 'New chat',
         updatedAt: _timestampMillis(j['updated_at']),
         messageCount: (j['message_count'] as num?)?.toInt() ?? 0,
+        activeStatus: j['active_status'] as String?,
       );
 }
 
@@ -205,6 +227,19 @@ int _timestampMillis(dynamic raw) {
   return 0;
 }
 
+DateTime? _dateTimeOrNull(dynamic raw) {
+  if (raw is String && raw.isNotEmpty) {
+    return DateTime.tryParse(raw)?.toLocal();
+  }
+  if (raw is num) {
+    return DateTime.fromMillisecondsSinceEpoch(
+      raw.toInt(),
+      isUtc: true,
+    ).toLocal();
+  }
+  return null;
+}
+
 class ConversationTurn {
   final String jobId;
   final String adapter;
@@ -212,6 +247,8 @@ class ConversationTurn {
   final String output;
   final List<String> tools;
   final String status;
+  final DateTime? startedAt;
+  final DateTime? completedAt;
 
   ConversationTurn({
     required this.jobId,
@@ -220,6 +257,8 @@ class ConversationTurn {
     required this.output,
     required this.tools,
     required this.status,
+    this.startedAt,
+    this.completedAt,
   });
 
   factory ConversationTurn.fromJson(Map<String, dynamic> j) =>
@@ -230,5 +269,7 @@ class ConversationTurn {
         output: j['output'] as String? ?? '',
         tools: (j['tools'] as List? ?? []).cast<String>(),
         status: j['status'] as String? ?? 'completed',
+        startedAt: _dateTimeOrNull(j['started_at']),
+        completedAt: _dateTimeOrNull(j['completed_at']),
       );
 }
