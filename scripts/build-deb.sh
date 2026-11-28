@@ -5,7 +5,7 @@ VERSION="0.1.0"
 ARCH="$(dpkg --print-architecture)"
 PKG_DIR="target/deb-pkg"
 if [[ -z "${HIPPO_BIN_PATH:-}" ]]; then
-  cargo build --release -p hippo-daemon
+  cargo build --release --locked -p hippo-daemon
   BIN_PATH="target/release/hippo"
 else
   BIN_PATH="$HIPPO_BIN_PATH"
@@ -23,7 +23,7 @@ Version: ${VERSION}
 Section: devel
 Priority: optional
 Architecture: ${ARCH}
-Depends: curl, ca-certificates
+Depends: ca-certificates
 Maintainer: Adhwaith AS <https://github.com/AdhwaithAS/hippo>
 Description: Hippo AI coding workstation host daemon
  Always-on E2EE daemon enabling mobile prompt execution, diff review,
@@ -36,23 +36,14 @@ set -e
 
 if [ "$1" = "configure" ]; then
   if ! command -v cloudflared >/dev/null 2>&1 && [ ! -x /usr/local/bin/cloudflared ]; then
-    ARCH="$(dpkg --print-architecture)"
-    case "$ARCH" in
-      amd64) CF_BIN="cloudflared-linux-amd64" ;;
-      arm64) CF_BIN="cloudflared-linux-arm64" ;;
-      armhf) CF_BIN="cloudflared-linux-arm" ;;
-      *) CF_BIN="" ;;
-    esac
-    if [ -n "$CF_BIN" ]; then
-      echo "Installing cloudflared ($CF_BIN)..."
-      if curl -fsSL "https://github.com/cloudflare/cloudflared/releases/latest/download/${CF_BIN}" -o /usr/local/bin/cloudflared.tmp; then
-        chmod 755 /usr/local/bin/cloudflared.tmp
-        mv /usr/local/bin/cloudflared.tmp /usr/local/bin/cloudflared
-        echo "Installed /usr/local/bin/cloudflared."
-      else
-        rm -f /usr/local/bin/cloudflared.tmp
-        echo "Warning: could not download cloudflared. Install it manually for remote wss:// access."
-      fi
+    echo "Optional: install cloudflared from Cloudflare's official signed repository for remote wss:// quick tunnels."
+  fi
+  if [ -n "${SUDO_USER:-}" ] && [ "${SUDO_USER}" != "root" ]; then
+    TARGET_UID="$(id -u "$SUDO_USER" 2>/dev/null || true)"
+    if [ -n "$TARGET_UID" ] && [ -S "/run/user/${TARGET_UID}/bus" ]; then
+      su -s /bin/sh "$SUDO_USER" -c \
+        "XDG_RUNTIME_DIR=/run/user/${TARGET_UID} DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/${TARGET_UID}/bus systemctl --user try-restart hippo.service" \
+        >/dev/null 2>&1 || true
     fi
   fi
 fi
