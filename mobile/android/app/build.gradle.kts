@@ -34,9 +34,22 @@ android {
 
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            val keystorePath = System.getenv("HIPPO_ANDROID_KEYSTORE")
+                ?: project.findProperty("HIPPO_ANDROID_KEYSTORE") as String?
+            if (keystorePath != null && keystorePath.isNotEmpty()) {
+                signingConfig = signingConfigs.create("release") {
+                    storeFile = file(keystorePath)
+                    storePassword = System.getenv("HIPPO_ANDROID_STORE_PASSWORD")
+                        ?: (project.findProperty("HIPPO_ANDROID_STORE_PASSWORD") as String? ?: "")
+                    keyAlias = System.getenv("HIPPO_ANDROID_KEY_ALIAS")
+                        ?: (project.findProperty("HIPPO_ANDROID_KEY_ALIAS") as String? ?: "")
+                    keyPassword = System.getenv("HIPPO_ANDROID_KEY_PASSWORD")
+                        ?: (project.findProperty("HIPPO_ANDROID_KEY_PASSWORD") as String? ?: "")
+                }
+            } else {
+                // Local/sideloaded release builds still require an APK signature on Android.
+                signingConfig = signingConfigs.getByName("debug")
+            }
         }
     }
 }

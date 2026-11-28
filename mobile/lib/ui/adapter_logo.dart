@@ -9,16 +9,19 @@ class AdapterLogo extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final baseId = adapterId.split(':').first;
+    final baseId = adapterId.split(':').first.trim().toLowerCase();
 
-    if (baseId == 'agy') {
+    if (baseId == 'agy' ||
+        baseId == 'antigravity' ||
+        baseId.startsWith('agy_') ||
+        baseId.startsWith('antigravity')) {
       return ClipRRect(
         borderRadius: BorderRadius.circular(size * 0.25),
         child: Image.asset(
           'assets/antigravity-logo.png',
           width: size,
           height: size,
-          fit: BoxFit.cover,
+          fit: BoxFit.contain,
           errorBuilder: (_, _, _) => Container(
             width: size,
             height: size,
