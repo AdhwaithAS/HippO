@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'services/hippo_client.dart';
 import 'theme/hippo_theme.dart';
@@ -8,15 +9,43 @@ void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final client = HippoClient();
   await client.init();
+  if (client.pairedHost != null) {
+    unawaited(client.connect());
+  }
   runApp(HippoApp(client: client));
 }
 
-class HippoApp extends StatelessWidget {
+class HippoApp extends StatefulWidget {
   final HippoClient client;
   const HippoApp({super.key, required this.client});
 
   @override
+  State<HippoApp> createState() => _HippoAppState();
+}
+
+class _HippoAppState extends State<HippoApp> with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      widget.client.onAppResumed();
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final client = widget.client;
     return ListenableBuilder(
       listenable: client,
       builder: (context, _) {

@@ -283,6 +283,53 @@ abstract class BiometricGuard {
   Future<bool> confirmApproval(String title);
 }
 
+abstract class BackgroundWorkerController {
+  Future<void> start({String? statusText});
+  Future<void> stop();
+  Future<void> updateStatus(String statusText);
+}
+
+class LocalBackgroundWorkerController implements BackgroundWorkerController {
+  static const MethodChannel _channel = MethodChannel(
+    'dev.hippo.hippo_app/background_worker',
+  );
+
+  bool get _supported =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
+  @override
+  Future<void> start({String? statusText}) async {
+    if (!_supported) return;
+    try {
+      await _channel.invokeMethod('startWorker', {'statusText': ?statusText});
+    } catch (e) {
+      debugPrint('LocalBackgroundWorkerController.start skipped: $e');
+    }
+  }
+
+  @override
+  Future<void> stop() async {
+    if (!_supported) return;
+    try {
+      await _channel.invokeMethod('stopWorker');
+    } catch (e) {
+      debugPrint('LocalBackgroundWorkerController.stop skipped: $e');
+    }
+  }
+
+  @override
+  Future<void> updateStatus(String statusText) async {
+    if (!_supported) return;
+    try {
+      await _channel.invokeMethod('updateWorkerStatus', {
+        'statusText': statusText,
+      });
+    } catch (_) {
+      // Ignore in test/unsupported hosts.
+    }
+  }
+}
+
 class LocalBiometricGuard implements BiometricGuard {
   final LocalAuthentication _auth = LocalAuthentication();
 

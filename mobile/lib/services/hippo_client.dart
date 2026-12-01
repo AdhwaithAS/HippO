@@ -87,10 +87,15 @@ class QueuedPrompt {
 
 class HippoClient extends ChangeNotifier {
   static const int _connectionBrokenNotifId = 5006;
+  static const Duration quotaPollInterval = Duration(minutes: 5);
+  static const Duration keepalivePingInterval = Duration(seconds: 45);
+  static const Duration keepalivePongTimeout = Duration(seconds: 15);
+  static const List<int> _reconnectBackoffSeconds = [2, 5, 10, 20, 30, 60];
 
   final KeyValueStore _kv;
   final ResetAlertScheduler _alerts;
   final BiometricGuard _biometrics;
+  final BackgroundWorkerController _worker;
   final bool _allowLoopback;
   final _uuid = const Uuid();
   bool _manualDisconnect = false;
@@ -107,6 +112,7 @@ class HippoClient extends ChangeNotifier {
   bool requireBiometricApproval = true;
   bool quotaResetAlertsEnabled = true;
   bool persistentFiveHourNotificationEnabled = true;
+  bool backgroundWorkerEnabled = true;
   List<String> selectedNotificationQuotaProviders = [];
 
   PairingBundle? pairedHost;
@@ -138,8 +144,20 @@ class HippoClient extends ChangeNotifier {
   List<QuotaStatus> quotas = [];
   List<TreeEntry> currentEntries = [];
   String currentTreePath = '';
+  bool treeLoading = false;
   FileSnapshot? openFile;
+  bool fileLoading = false;
+  int? openFileTargetLine;
+  int? openFileTargetEndLine;
   String? currentDiff;
+  GitHistorySnapshot? gitHistory;
+  bool gitHistoryLoading = false;
+  bool _daemonSupportsGitHistory = false;
+  final Map<String, DiffFileDetail> diffFileCache = {};
+  String? loadingDiffFileKey;
+  ({String code, String message})? lastCodeError;
+  String? _pendingSavePath;
+  String? _pendingSaveContent;
 
   String? activeJobId;
   int _lastSeenSeq = 0;
@@ -206,6 +224,10 @@ class HippoClient extends ChangeNotifier {
   StreamSubscription? _sub;
   Timer? _handshakeTimer;
   Timer? _streamNotifyTimer;
+  Timer? _quotaPollTimer;
+  Timer? _pingTimer;
+  Timer? _pongTimeoutTimer;
+  Timer? _reconnectTimer;
   SessionCipher? _cipher;
   PendingClientHandshake? _pendingHandshake;
   Map<String, dynamic>? _pendingRelayInitJson;
@@ -214,21 +236,29 @@ class HippoClient extends ChangeNotifier {
   bool _isRelay = false;
   Future<void> _sendChain = Future<void>.value();
   String? _lastFiveHourSig;
+  int _reconnectAttempts = 0;
+  int _connectEpoch = 0;
+  bool _notifiedConnectionLost = false;
+  DateTime? _lastQuotaPollAt;
 
   HippoClient({
     KeyValueStore? store,
     ResetAlertScheduler? alerts,
     BiometricGuard? biometrics,
+    BackgroundWorkerController? worker,
     bool allowLoopback = false,
   }) : _kv = store ?? SecureKeyValueStore(),
        _alerts = alerts ?? LocalResetAlertScheduler(),
        _biometrics = biometrics ?? LocalBiometricGuard(),
+       _worker = worker ?? LocalBackgroundWorkerController(),
        _allowLoopback = allowLoopback;
 
   @override
   void dispose() {
     _handshakeTimer?.cancel();
     _streamNotifyTimer?.cancel();
+    _cancelBackgroundTimers();
+    _reconnectTimer?.cancel();
     connectionNotifier.dispose();
     quotaNotifier.dispose();
     chatNotifier.dispose();
@@ -274,6 +304,8 @@ class HippoClient extends ChangeNotifier {
     quotaResetAlertsEnabled = (await _kv.read('hippo_reset_alerts')) != 'false';
     persistentFiveHourNotificationEnabled =
         (await _kv.read('hippo_5h_live_notification')) != 'false';
+    backgroundWorkerEnabled =
+        (await _kv.read('hippo_background_worker')) != 'false';
     final savedNotifProviders = await _kv.read('hippo_5h_notif_providers');
     if (savedNotifProviders != null && savedNotifProviders.isNotEmpty) {
       try {
@@ -317,6 +349,7 @@ class HippoClient extends ChangeNotifier {
         await _kv.delete('hippo_paired_host');
       }
     }
+    unawaited(_syncBackgroundWorker());
     _emitDomains(connection: true);
   }
 
@@ -366,6 +399,61 @@ class HippoClient extends ChangeNotifier {
     await syncFiveHourNotification();
   }
 
+  Future<void> setBackgroundWorker(bool enabled) async {
+    backgroundWorkerEnabled = enabled;
+    await _kv.write('hippo_background_worker', enabled.toString());
+    _emitDomains(connection: true);
+    if (enabled) {
+      await _alerts.ensurePermissions();
+    }
+    await _syncBackgroundWorker();
+    if (!enabled && persistentFiveHourNotificationEnabled) {
+      _lastFiveHourSig = null;
+      await syncFiveHourNotification();
+    }
+  }
+
+  String _workerStatusLabel() {
+    final hostName = pairedHost?.hostName;
+    return switch (status) {
+      ConnectionStatus.connected =>
+        hostName != null
+            ? 'HippO • Connected ($hostName)'
+            : 'HippO • Connected',
+      ConnectionStatus.connecting => 'HippO • Connecting...',
+      ConnectionStatus.disconnected ||
+      ConnectionStatus.offline => 'HippO • Reconnecting...',
+    };
+  }
+
+  Future<void> _syncBackgroundWorker() async {
+    if (pairedHost != null && backgroundWorkerEnabled && !_manualDisconnect) {
+      await _worker.start(statusText: _workerStatusLabel());
+    } else {
+      await _worker.stop();
+    }
+  }
+
+  void onAppResumed() {
+    unawaited(_syncBackgroundWorker());
+    if (pairedHost == null || _manualDisconnect) return;
+    if (status != ConnectionStatus.connected &&
+        status != ConnectionStatus.connecting) {
+      _reconnectTimer?.cancel();
+      _reconnectAttempts = 0;
+      unawaited(connect(isAutoReconnect: true));
+      return;
+    }
+    if (status == ConnectionStatus.connected) {
+      _sendKeepalivePing();
+      final lastPoll = _lastQuotaPollAt;
+      if (lastPoll == null ||
+          DateTime.now().difference(lastPoll) >= quotaPollInterval) {
+        _pollQuotasIfConnected();
+      }
+    }
+  }
+
   Future<void> pairFromUri(String uri) async {
     final bundle = PairingBundle.fromUri(uri);
     final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
@@ -391,8 +479,20 @@ class HippoClient extends ChangeNotifier {
     quotas = [];
     currentEntries = [];
     currentTreePath = '';
+    treeLoading = false;
     openFile = null;
+    fileLoading = false;
+    openFileTargetLine = null;
+    openFileTargetEndLine = null;
     currentDiff = null;
+    gitHistory = null;
+    gitHistoryLoading = false;
+    _daemonSupportsGitHistory = false;
+    diffFileCache.clear();
+    loadingDiffFileKey = null;
+    lastCodeError = null;
+    _pendingSavePath = null;
+    _pendingSaveContent = null;
     _resetChatState();
     conversations = [];
     pendingApprovals.clear();
@@ -492,14 +592,28 @@ class HippoClient extends ChangeNotifier {
     return (ws: winner, lastError: lastError);
   }
 
-  Future<void> connect({String? pairingSecret}) async {
+  Future<void> connect({
+    String? pairingSecret,
+    bool isAutoReconnect = false,
+  }) async {
     final host = pairedHost;
     if (host == null || _clientId == null || _clientKeyPair == null) return;
 
-    await disconnect();
+    final epoch = ++_connectEpoch;
     _manualDisconnect = false;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+    if (!isAutoReconnect) {
+      _reconnectAttempts = 0;
+      _notifiedConnectionLost = false;
+    }
+
+    await _closeTransportOnly(preserveData: true);
+    if (epoch != _connectEpoch || _manualDisconnect) return;
+
     status = ConnectionStatus.connecting;
     statusMessage = null;
+    unawaited(_syncBackgroundWorker());
     _emitDomains(connection: true);
 
     final nonLoopbackDirect = host.directUrls
@@ -531,6 +645,12 @@ class HippoClient extends ChangeNotifier {
           : 'Connecting to workstation (${nonLoopbackDirect.length} routes)...';
       _emitDomains(connection: true);
       final directRes = await _connectFirstDirect(nonLoopbackDirect);
+      if (epoch != _connectEpoch || _manualDisconnect) {
+        if (directRes.ws != null) {
+          unawaited(directRes.ws!.sink.close().catchError((_) {}));
+        }
+        return;
+      }
       connectedWs = directRes.ws;
       lastError = directRes.lastError;
     }
@@ -543,11 +663,22 @@ class HippoClient extends ChangeNotifier {
         final ws = WebSocketChannel.connect(Uri.parse(relayUrl));
         unawaited(ws.ready.catchError((_) {}));
         await ws.ready.timeout(const Duration(seconds: 8));
+        if (epoch != _connectEpoch || _manualDisconnect) {
+          unawaited(ws.sink.close().catchError((_) {}));
+          return;
+        }
         connectedWs = ws;
         connectedViaRelay = true;
       } catch (e) {
         lastError = e;
       }
+    }
+
+    if (epoch != _connectEpoch || _manualDisconnect) {
+      if (connectedWs != null) {
+        unawaited(connectedWs.sink.close().catchError((_) {}));
+      }
+      return;
     }
 
     _isRelay = connectedViaRelay;
@@ -557,12 +688,12 @@ class HippoClient extends ChangeNotifier {
         if (!preferRelay) ...nonLoopbackDirect,
         if (hasRelay) host.relayUrl!.trim(),
       ];
-      status = ConnectionStatus.offline;
-      quotas = [];
-      adapters = [];
-      statusMessage = 'Cannot reach host (${tried.join(', ')}): $lastError';
-      _notifyConnectionBroken('Could not reach host');
-      _emitDomains(connection: true, quota: true, chat: true);
+      _handleUnexpectedDisconnect(
+        'Cannot reach host (${tried.join(', ')}): $lastError',
+        notifReason: 'Could not reach host',
+        offline: true,
+        clearCachedData: !isAutoReconnect && quotas.isEmpty,
+      );
       return;
     }
 
@@ -577,42 +708,54 @@ class HippoClient extends ChangeNotifier {
         clientEdKeyPair: _clientKeyPair!,
         pairingSecret: effectiveSecret.isEmpty ? null : effectiveSecret,
       );
+      if (epoch != _connectEpoch || _manualDisconnect) {
+        unawaited(connectedWs.sink.close().catchError((_) {}));
+        return;
+      }
       _pendingHandshake = hs.pending;
       _pendingRelayInitJson = _isRelay ? hs.initJson : null;
 
       _handshakeTimer?.cancel();
       _handshakeTimer = Timer(const Duration(seconds: 10), () {
-        if (_pendingHandshake != null &&
+        if (epoch == _connectEpoch &&
+            _pendingHandshake != null &&
             status == ConnectionStatus.connecting) {
-          _notifyConnectionBroken('Handshake timed out');
-          _closeTransportOnly();
-          status = ConnectionStatus.offline;
-          statusMessage = 'Handshake timed out waiting for desktop response';
-          _emitDomains(connection: true);
+          unawaited(_closeTransportOnly(preserveData: true));
+          _handleUnexpectedDisconnect(
+            'Handshake timed out waiting for desktop response',
+            notifReason: 'Handshake timed out',
+            offline: true,
+          );
         }
       });
 
       _sub = connectedWs.stream.listen(
         _onRawMessage,
         onError: (e) {
+          if (epoch != _connectEpoch || _manualDisconnect) return;
           debugPrint('HippoClient: socket error ($e)');
           _handshakeTimer?.cancel();
-          status = ConnectionStatus.offline;
-          statusMessage = e.toString();
-          _notifyConnectionBroken('Connection error: $e');
-          _emitDomains(connection: true);
+          _cancelBackgroundTimers();
+          _handleUnexpectedDisconnect(
+            e.toString(),
+            notifReason: 'Connection error: $e',
+            offline: true,
+          );
         },
         onDone: () {
+          if (epoch != _connectEpoch || _manualDisconnect) return;
           debugPrint(
             'HippoClient: socket closed (status=$status, msg=$statusMessage)',
           );
           _handshakeTimer?.cancel();
+          _cancelBackgroundTimers();
           if (status == ConnectionStatus.connected ||
               status == ConnectionStatus.connecting) {
-            status = ConnectionStatus.disconnected;
-            statusMessage ??= 'Connection closed';
-            _notifyConnectionBroken('Workstation connection lost');
-            _emitDomains(connection: true);
+            _handleUnexpectedDisconnect(
+              statusMessage ?? 'Connection closed',
+              notifReason: 'Workstation connection lost',
+              offline: false,
+            );
           }
         },
       );
@@ -623,16 +766,107 @@ class HippoClient extends ChangeNotifier {
         );
       }
     } catch (e) {
+      if (epoch != _connectEpoch || _manualDisconnect) return;
       _handshakeTimer?.cancel();
-      status = ConnectionStatus.offline;
-      statusMessage = 'Connect failed: $e';
-      _notifyConnectionBroken('Connection failed: $e');
-      _emitDomains(connection: true);
+      _cancelBackgroundTimers();
+      _handleUnexpectedDisconnect(
+        'Connect failed: $e',
+        notifReason: 'Connection failed: $e',
+        offline: true,
+      );
     }
   }
 
-  void _notifyConnectionBroken(String reason) {
+  void _handleUnexpectedDisconnect(
+    String message, {
+    required String notifReason,
+    required bool offline,
+    bool clearCachedData = false,
+  }) {
+    _cancelBackgroundTimers();
+    if (clearCachedData) {
+      quotas = [];
+      adapters = [];
+    }
+    status = offline ? ConnectionStatus.offline : ConnectionStatus.disconnected;
+    statusMessage = message;
+    _scheduleReconnect();
+    unawaited(_worker.updateStatus(_workerStatusLabel()));
+    _notifyConnectionBroken(notifReason);
+    _emitDomains(
+      connection: true,
+      quota: clearCachedData,
+      chat: clearCachedData,
+    );
+  }
+
+  void _scheduleReconnect() {
     if (_manualDisconnect || pairedHost == null) return;
+    if (_reconnectTimer?.isActive ?? false) return;
+    final idx = _reconnectAttempts.clamp(
+      0,
+      _reconnectBackoffSeconds.length - 1,
+    );
+    final delay = Duration(seconds: _reconnectBackoffSeconds[idx]);
+    _reconnectAttempts += 1;
+    _reconnectTimer = Timer(delay, () {
+      _reconnectTimer = null;
+      if (!_manualDisconnect && pairedHost != null) {
+        unawaited(connect(isAutoReconnect: true));
+      }
+    });
+  }
+
+  void _cancelBackgroundTimers() {
+    _quotaPollTimer?.cancel();
+    _quotaPollTimer = null;
+    _pingTimer?.cancel();
+    _pingTimer = null;
+    _pongTimeoutTimer?.cancel();
+    _pongTimeoutTimer = null;
+  }
+
+  void _startBackgroundTimers() {
+    _cancelBackgroundTimers();
+    _pingTimer = Timer.periodic(
+      keepalivePingInterval,
+      (_) => _sendKeepalivePing(),
+    );
+    _quotaPollTimer = Timer.periodic(
+      quotaPollInterval,
+      (_) => _pollQuotasIfConnected(),
+    );
+  }
+
+  void _sendKeepalivePing() {
+    if (status != ConnectionStatus.connected || _channel == null) return;
+    _pongTimeoutTimer?.cancel();
+    _pongTimeoutTimer = Timer(keepalivePongTimeout, _onKeepaliveTimeout);
+    unawaited(sendRpc({'type': 'ping'}));
+  }
+
+  void _onKeepaliveTimeout() {
+    if (_manualDisconnect || status != ConnectionStatus.connected) return;
+    debugPrint('HippoClient: keepalive pong timed out; reconnecting');
+    unawaited(_closeTransportOnly(preserveData: true));
+    _handleUnexpectedDisconnect(
+      'Connection timed out',
+      notifReason: 'Workstation timed out',
+      offline: false,
+    );
+  }
+
+  void _pollQuotasIfConnected() {
+    if (status != ConnectionStatus.connected || _channel == null) return;
+    _lastQuotaPollAt = DateTime.now();
+    unawaited(sendRpc({'type': 'get_quotas'}));
+  }
+
+  void _notifyConnectionBroken(String reason) {
+    if (_manualDisconnect || pairedHost == null || _notifiedConnectionLost) {
+      return;
+    }
+    _notifiedConnectionLost = true;
     final hostName = pairedHost?.hostName ?? 'workstation';
     _alerts.showEventNotification(
       id: _connectionBrokenNotifId,
@@ -641,11 +875,12 @@ class HippoClient extends ChangeNotifier {
     );
   }
 
-  Future<void> _closeTransportOnly() async {
+  Future<void> _closeTransportOnly({bool preserveData = false}) async {
     _handshakeTimer?.cancel();
     _handshakeTimer = null;
     _streamNotifyTimer?.cancel();
     _streamNotifyTimer = null;
+    _cancelBackgroundTimers();
     await _sub?.cancel();
     _sub = null;
     await _channel?.sink.close();
@@ -654,14 +889,22 @@ class HippoClient extends ChangeNotifier {
     _pendingHandshake = null;
     _pendingRelayInitJson = null;
     _sendChain = Future<void>.value();
-    quotas = [];
-    adapters = [];
+    if (!preserveData) {
+      quotas = [];
+      adapters = [];
+    }
     status = ConnectionStatus.disconnected;
   }
 
   Future<void> disconnect() async {
     _manualDisconnect = true;
+    _connectEpoch += 1;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+    _reconnectAttempts = 0;
+    _notifiedConnectionLost = false;
     await _closeTransportOnly();
+    await _worker.stop();
     _emitDomains(connection: true, quota: true, chat: true);
   }
 
@@ -770,11 +1013,19 @@ class HippoClient extends ChangeNotifier {
   Future<void> _onSessionReady() async {
     status = ConnectionStatus.connected;
     statusMessage = null;
+    _reconnectAttempts = 0;
+    _notifiedConnectionLost = false;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
     if (pairedHost != null && pairedHost!.pairingSecret.isNotEmpty) {
       pairedHost = pairedHost!.withoutPairingSecret();
       await _kv.write('hippo_paired_host', jsonEncode(pairedHost!.toJson()));
     }
     await _alerts.clearEventNotification(_connectionBrokenNotifId);
+    _startBackgroundTimers();
+    _lastQuotaPollAt = DateTime.now();
+    unawaited(_syncBackgroundWorker());
+    unawaited(_worker.updateStatus(_workerStatusLabel()));
     _emitDomains(connection: true);
     await Future.wait([
       sendRpc({'type': 'list_workspaces'}),
@@ -843,6 +1094,10 @@ class HippoClient extends ChangeNotifier {
 
   Future<void> _handleDecodedMessage(Map<String, dynamic> msg) async {
     switch (msg['type'] as String?) {
+      case 'pong':
+        _pongTimeoutTimer?.cancel();
+        _pongTimeoutTimer = null;
+        break;
       case 'workspaces_list':
         workspaces = (msg['workspaces'] as List)
             .map((e) => WorkspaceInfo.fromJson(e as Map<String, dynamic>))
@@ -885,6 +1140,7 @@ class HippoClient extends ChangeNotifier {
         unawaited(syncFiveHourNotification());
         break;
       case 'tree_listing':
+        treeLoading = false;
         currentTreePath = msg['path'] as String? ?? '';
         currentEntries = (msg['entries'] as List)
             .map((e) => TreeEntry.fromJson(e as Map<String, dynamic>))
@@ -892,6 +1148,8 @@ class HippoClient extends ChangeNotifier {
         _emitDomains(code: true);
         break;
       case 'file_content':
+        fileLoading = false;
+        lastCodeError = null;
         openFile = FileSnapshot(
           workspaceId: msg['workspace_id'] as String,
           path: msg['path'] as String,
@@ -903,22 +1161,96 @@ class HippoClient extends ChangeNotifier {
         _emitDomains(code: true);
         break;
       case 'file_write_result':
-        if (openFile != null && openFile!.path == msg['path']) {
+        lastCodeError = null;
+        final savedPath = msg['path'] as String?;
+        if (openFile != null && openFile!.path == savedPath) {
+          final updatedContent = _pendingSavePath == savedPath
+              ? (_pendingSaveContent ?? openFile!.content)
+              : openFile!.content;
           openFile = FileSnapshot(
             workspaceId: openFile!.workspaceId,
             path: openFile!.path,
-            content: openFile!.content,
+            content: updatedContent,
             sha256: msg['new_sha256'] as String,
             dirtyInIde: false,
             truncated: openFile!.truncated,
           );
+          _pendingSavePath = null;
+          _pendingSaveContent = null;
           statusMessage = 'Saved ${openFile!.path}';
         }
         _emitDomains(connection: true, code: true);
         break;
       case 'diff_result':
+        gitHistoryLoading = false;
         currentDiff = msg['diff'] as String? ?? '';
         _emitDomains(code: true);
+        break;
+      case 'git_history':
+        _daemonSupportsGitHistory = true;
+        gitHistoryLoading = false;
+        if (msg['workspace_id'] == selectedWorkspaceId) {
+          final snap = GitHistorySnapshot.fromJson(msg);
+          final offset = (msg['offset'] as num?)?.toInt() ?? 0;
+          if (offset > 0 && gitHistory != null) {
+            final seen = gitHistory!.commits.map((c) => c.hash).toSet();
+            final merged = [
+              ...gitHistory!.commits,
+              for (final c in snap.commits)
+                if (!seen.contains(c.hash)) c,
+            ];
+            gitHistory = GitHistorySnapshot(
+              workspaceId: snap.workspaceId,
+              isGitRepo: snap.isGitRepo,
+              branch: snap.branch ?? gitHistory!.branch,
+              workingFiles: gitHistory!.workingFiles,
+              workingDiff: gitHistory!.workingDiff,
+              commits: merged,
+              hasMoreCommits: snap.hasMoreCommits,
+            );
+          } else {
+            gitHistory = snap;
+            currentDiff = snap.workingDiff;
+          }
+        }
+        _emitDomains(code: true);
+        break;
+      case 'commit_file_diff':
+        if (msg['workspace_id'] == selectedWorkspaceId) {
+          final commitHash = msg['commit_hash'] as String;
+          final path = msg['path'] as String;
+          final key = diffFileKey(commitHash, path);
+          diffFileCache[key] = DiffFileDetail(
+            workspaceId: msg['workspace_id'] as String,
+            commitHash: commitHash,
+            path: path,
+            diff: msg['diff'] as String? ?? '',
+            fileContent: msg['file_content'] as String?,
+            truncated: msg['truncated'] as bool? ?? false,
+          );
+          if (loadingDiffFileKey == key) {
+            loadingDiffFileKey = null;
+          }
+          _emitDomains(code: true);
+        }
+        break;
+      case 'working_file_diff':
+        if (msg['workspace_id'] == selectedWorkspaceId) {
+          final path = msg['path'] as String;
+          final key = diffFileKey(null, path);
+          diffFileCache[key] = DiffFileDetail(
+            workspaceId: msg['workspace_id'] as String,
+            commitHash: null,
+            path: path,
+            diff: msg['diff'] as String? ?? '',
+            fileContent: msg['file_content'] as String?,
+            truncated: msg['truncated'] as bool? ?? false,
+          );
+          if (loadingDiffFileKey == key) {
+            loadingDiffFileKey = null;
+          }
+          _emitDomains(code: true);
+        }
         break;
       case 'job_accepted':
         activeJobId = msg['job_id'] as String;
@@ -1009,7 +1341,20 @@ class HippoClient extends ChangeNotifier {
         _emitDomains(connection: true, chat: true);
         break;
       case 'error':
-        statusMessage = '${msg['code']}: ${msg['message']}';
+        final errCode = msg['code'] as String? ?? 'internal';
+        final errMsg = msg['message'] as String? ?? 'Unknown error';
+        statusMessage = '$errCode: $errMsg';
+        treeLoading = false;
+        fileLoading = false;
+        gitHistoryLoading = false;
+        loadingDiffFileKey = null;
+        if (errCode == 'dirty_buffer_conflict' ||
+            errCode == 'hash_mismatch' ||
+            errCode == 'path_forbidden') {
+          _pendingSavePath = null;
+          _pendingSaveContent = null;
+          lastCodeError = (code: errCode, message: errMsg);
+        }
         if (activeJobId == null &&
             promptHistory.isNotEmpty &&
             promptHistory.last.status == 'running') {
@@ -1017,7 +1362,7 @@ class HippoClient extends ChangeNotifier {
           promptHistory.last.completedAt ??= DateTime.now();
           activeJobStatus = 'failed';
         }
-        _emitDomains(connection: true, chat: true);
+        _emitDomains(connection: true, chat: true, code: true);
         break;
     }
   }
@@ -1141,6 +1486,16 @@ class HippoClient extends ChangeNotifier {
     selectedWorkspaceId = workspaceId;
     _resetChatState();
     conversations = [];
+    currentEntries = [];
+    currentTreePath = '';
+    openFile = null;
+    openFileTargetLine = null;
+    openFileTargetEndLine = null;
+    currentDiff = null;
+    gitHistory = null;
+    diffFileCache.clear();
+    loadingDiffFileKey = null;
+    lastCodeError = null;
     _emitDomains(connection: true, chat: true, code: true);
     await Future.wait([loadTree(''), loadConversations()]);
   }
@@ -1360,26 +1715,81 @@ class HippoClient extends ChangeNotifier {
     return true;
   }
 
+  static String diffFileKey(String? commitHash, String path) =>
+      '${commitHash ?? "working"}::$path';
+
+  void clearCodeError() {
+    if (lastCodeError == null) return;
+    lastCodeError = null;
+    _emitDomains(code: true);
+  }
+
+  void closeOpenFile() {
+    openFile = null;
+    fileLoading = false;
+    openFileTargetLine = null;
+    openFileTargetEndLine = null;
+    lastCodeError = null;
+    _pendingSavePath = null;
+    _pendingSaveContent = null;
+    _emitDomains(code: true);
+  }
+
   Future<void> loadTree(String path) async {
     final wsId = selectedWorkspaceId;
     if (wsId == null) return;
+    if (_channel != null) {
+      treeLoading = true;
+      _emitDomains(code: true);
+    }
     await sendRpc({'type': 'get_tree', 'workspace_id': wsId, 'path': path});
   }
 
-  Future<void> readFile(String path) async {
+  Future<void> readFile(
+    String path, {
+    int? targetLine,
+    int? targetEndLine,
+  }) async {
     final wsId = selectedWorkspaceId;
     if (wsId == null) return;
+    openFileTargetLine = targetLine;
+    openFileTargetEndLine = targetEndLine;
+    lastCodeError = null;
+    if (_channel != null) {
+      fileLoading = true;
+      _emitDomains(code: true);
+    }
     await sendRpc({'type': 'read_file', 'workspace_id': wsId, 'path': path});
+  }
+
+  static final _lineAnchorRe = RegExp(r'^L(\d+)(?:-L?(\d+))?$');
+
+  static ({int? startLine, int? endLine}) _parseLineAnchor(String fragment) {
+    final m = _lineAnchorRe.firstMatch(fragment.trim());
+    if (m == null) return (startLine: null, endLine: null);
+    final start = int.tryParse(m.group(1)!);
+    final end = m.group(2) != null ? int.tryParse(m.group(2)!) : null;
+    return (startLine: start, endLine: end);
   }
 
   /// Resolves a `file://` URI (with optional `#L...` anchor) or workspace-relative path
   /// and opens it in the workstation file view. Returns `null` if no matching workspace exists.
-  ({String workspaceId, String relPath, bool isDir})? resolveFileTarget(
-    String rawTarget,
-  ) {
+  ({
+    String workspaceId,
+    String relPath,
+    bool isDir,
+    int? startLine,
+    int? endLine,
+  })?
+  resolveFileTarget(String rawTarget) {
     var target = rawTarget.trim();
+    int? startLine;
+    int? endLine;
     final hashIdx = target.indexOf('#');
     if (hashIdx != -1) {
+      final anchor = _parseLineAnchor(target.substring(hashIdx + 1));
+      startLine = anchor.startLine;
+      endLine = anchor.endLine;
       target = target.substring(0, hashIdx);
     }
     if (target.isEmpty) return null;
@@ -1422,7 +1832,13 @@ class HippoClient extends ChangeNotifier {
       final rel = decoded.length == bestLen
           ? ''
           : decoded.substring(bestLen + 1);
-      return (workspaceId: bestWs.id, relPath: rel, isDir: rel.isEmpty);
+      return (
+        workspaceId: bestWs.id,
+        relPath: rel,
+        isDir: rel.isEmpty,
+        startLine: startLine,
+        endLine: endLine,
+      );
     }
 
     if (target.contains('://')) return null;
@@ -1433,7 +1849,13 @@ class HippoClient extends ChangeNotifier {
       rel = rel.substring(2);
     }
     if (rel.startsWith('/')) return null;
-    return (workspaceId: wsId, relPath: rel, isDir: rel.isEmpty);
+    return (
+      workspaceId: wsId,
+      relPath: rel,
+      isDir: rel.isEmpty,
+      startLine: startLine,
+      endLine: endLine,
+    );
   }
 
   Future<bool> openFileFromLink(String rawTarget) async {
@@ -1444,12 +1866,18 @@ class HippoClient extends ChangeNotifier {
     }
     if (resolved.isDir) {
       openFile = null;
+      openFileTargetLine = null;
+      openFileTargetEndLine = null;
       _emitDomains(code: true);
       await loadTree(resolved.relPath);
     } else {
       openFile = null;
       _emitDomains(code: true);
-      await readFile(resolved.relPath);
+      await readFile(
+        resolved.relPath,
+        targetLine: resolved.startLine,
+        targetEndLine: resolved.endLine,
+      );
     }
     return true;
   }
@@ -1457,14 +1885,9 @@ class HippoClient extends ChangeNotifier {
   Future<void> saveOpenFile(String content, {bool forceDirty = false}) async {
     final f = openFile;
     if (f == null) return;
-    openFile = FileSnapshot(
-      workspaceId: f.workspaceId,
-      path: f.path,
-      content: content,
-      sha256: f.sha256,
-      dirtyInIde: f.dirtyInIde,
-      truncated: f.truncated,
-    );
+    lastCodeError = null;
+    _pendingSavePath = f.path;
+    _pendingSaveContent = content;
     await sendRpc({
       'type': 'write_file',
       'workspace_id': f.workspaceId,
@@ -1475,10 +1898,91 @@ class HippoClient extends ChangeNotifier {
     });
   }
 
-  Future<void> loadDiff() async {
+  Future<void> refreshPromptArea() async {
+    if (status != ConnectionStatus.connected) return;
+    final convId = activeConversationId;
+    await Future.wait([
+      sendRpc({'type': 'list_workspaces'}),
+      sendRpc({'type': 'list_adapters'}),
+      loadConversations(),
+      if (convId != null && !isPromptBusy) loadConversation(convId),
+    ]);
+  }
+
+  Future<void> refreshCodeArea({required bool showDiff}) async {
+    if (status != ConnectionStatus.connected) return;
+    if (showDiff) {
+      await loadDiff();
+      return;
+    }
+    final openPath = openFile?.path;
+    await Future.wait([
+      loadTree(currentTreePath),
+      if (openPath != null) readFile(openPath),
+    ]);
+  }
+
+  Future<void> loadDiff() => loadGitHistory();
+
+  Future<void> loadGitHistory({bool loadMore = false}) async {
     final wsId = selectedWorkspaceId;
     if (wsId == null) return;
-    await sendRpc({'type': 'get_diff', 'workspace_id': wsId});
+    final offset = loadMore ? (gitHistory?.commits.length ?? 0) : 0;
+    if (!loadMore) {
+      diffFileCache.clear();
+      loadingDiffFileKey = null;
+    }
+    if (_channel != null) {
+      gitHistoryLoading = true;
+      _emitDomains(code: true);
+    }
+    await sendRpc({
+      'type': 'get_git_history',
+      'workspace_id': wsId,
+      'limit': 25,
+      'offset': offset,
+    });
+    if (!loadMore && !_daemonSupportsGitHistory) {
+      await sendRpc({'type': 'get_diff', 'workspace_id': wsId});
+    }
+  }
+
+  Future<void> loadCommitFileDiff({
+    required String commitHash,
+    required String path,
+    String? oldPath,
+  }) async {
+    final wsId = selectedWorkspaceId;
+    if (wsId == null) return;
+    final key = diffFileKey(commitHash, path);
+    if (diffFileCache.containsKey(key)) return;
+    if (_channel != null) {
+      loadingDiffFileKey = key;
+      _emitDomains(code: true);
+    }
+    await sendRpc({
+      'type': 'get_commit_file_diff',
+      'workspace_id': wsId,
+      'commit_hash': commitHash,
+      'path': path,
+      'old_path': ?oldPath,
+    });
+  }
+
+  Future<void> loadWorkingFileDiff({required String path}) async {
+    final wsId = selectedWorkspaceId;
+    if (wsId == null) return;
+    final key = diffFileKey(null, path);
+    if (diffFileCache.containsKey(key)) return;
+    if (_channel != null) {
+      loadingDiffFileKey = key;
+      _emitDomains(code: true);
+    }
+    await sendRpc({
+      'type': 'get_working_file_diff',
+      'workspace_id': wsId,
+      'path': path,
+    });
   }
 
   List<QuotaStatus> get availableFiveHourQuotas =>
@@ -1575,7 +2079,7 @@ class HippoClient extends ChangeNotifier {
     final p = q.provider.toLowerCase();
     final d = q.displayName.toLowerCase();
     if (p.endsWith('5h') || d.contains('5h')) return true;
-    if (p == 'claude' || p == 'codex') {
+    if (p == 'claude' || p == 'codex' || p == 'opencode') {
       return q.remainingPercent != null || q.usedRequestsWindow > 0;
     }
     return false;

@@ -1,0 +1,89 @@
+package dev.hippo.hippo_app
+
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+
+class HippoKeepAliveService : Service() {
+    companion object {
+        private const val ACTION_START = "dev.hippo.hippo_app.action.START_KEEP_ALIVE"
+        private const val ACTION_STOP = "dev.hippo.hippo_app.action.STOP_KEEP_ALIVE"
+        private const val EXTRA_STATUS_TEXT = "status_text"
+
+        @Volatile
+        var isRunning: Boolean = false
+            private set
+
+        fun start(context: Context, statusText: String? = null) {
+            val appCtx = context.applicationContext
+            if (!statusText.isNullOrBlank()) {
+                QuotaOdometerNotifier.setStatusText(statusText)
+            }
+            val intent = Intent(appCtx, HippoKeepAliveService::class.java).apply {
+                action = ACTION_START
+                if (!statusText.isNullOrBlank()) {
+                    putExtra(EXTRA_STATUS_TEXT, statusText)
+                }
+            }
+            ContextCompat.startForegroundService(appCtx, intent)
+        }
+
+        fun stop(context: Context) {
+            val appCtx = context.applicationContext
+            isRunning = false
+            appCtx.stopService(Intent(appCtx, HippoKeepAliveService::class.java))
+        }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        isRunning = true
+        promoteToForeground()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            isRunning = false
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        val status = intent?.getStringExtra(EXTRA_STATUS_TEXT)
+        if (!status.isNullOrBlank()) {
+            QuotaOdometerNotifier.setStatusText(status)
+        }
+
+        isRunning = true
+        promoteToForeground()
+        // If restarted by Android after process termination, boot the shared Flutter engine headlessly.
+        HippoEngineHost.getOrCreateEngine(applicationContext)
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        isRunning = false
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        super.onDestroy()
+    }
+
+    private fun promoteToForeground() {
+        val notif = QuotaOdometerNotifier.buildCurrentOrFallbackNotification(this)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(
+                QuotaOdometerNotifier.NOTIF_ID,
+                notif,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING,
+            )
+        } else {
+            startForeground(QuotaOdometerNotifier.NOTIF_ID, notif)
+        }
+    }
+}

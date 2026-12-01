@@ -353,6 +353,16 @@ class SettingsSheet extends StatelessWidget {
                           value: client.quotaResetAlertsEnabled,
                           onChanged: client.setResetAlerts,
                         ),
+                        Divider(height: 1, color: theme.dividerColor),
+                        SwitchListTile(
+                          secondary: const Icon(Icons.sync_rounded),
+                          title: const Text('Keep alive in background'),
+                          subtitle: const Text(
+                            'Low-resource worker keeps connection & 5m quota updates alive',
+                          ),
+                          value: client.backgroundWorkerEnabled,
+                          onChanged: client.setBackgroundWorker,
+                        ),
                       ],
                     ),
                   ),
