@@ -1174,17 +1174,68 @@ class _PromptTab extends StatefulWidget {
 }
 
 class _PromptTabState extends State<_PromptTab> {
+  /// Distance from the bottom (in pixels) beyond which the "jump to latest"
+  /// button is shown and auto-follow is paused.
+  static const double _followThreshold = 240;
+
   final _promptCtrl = TextEditingController();
   final _scrollCtrl = ScrollController();
-  ApprovalMode _mode = ApprovalMode.askBeforeWrite;
   final bool _includeIde = true;
   int _lastTurnCount = 0;
+  String? _lastConversationId;
+  bool _showJumpToLatest = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _scrollCtrl.addListener(_handleScroll);
+  }
 
   @override
   void dispose() {
+    _scrollCtrl.removeListener(_handleScroll);
     _promptCtrl.dispose();
     _scrollCtrl.dispose();
     super.dispose();
+  }
+
+  void _handleScroll() {
+    if (!_scrollCtrl.hasClients) return;
+    _syncJumpButton(_scrollCtrl.position);
+  }
+
+  bool get _isNearBottom {
+    if (!_scrollCtrl.hasClients) return true;
+    final position = _scrollCtrl.position;
+    return position.maxScrollExtent - position.pixels <= _followThreshold;
+  }
+
+  void _syncJumpButton(ScrollMetrics metrics) {
+    if (!mounted) return;
+    final show = metrics.maxScrollExtent - metrics.pixels > _followThreshold;
+    if (show != _showJumpToLatest) {
+      setState(() => _showJumpToLatest = show);
+    }
+  }
+
+  void _jumpToLatest({bool animate = true}) {
+    if (!_scrollCtrl.hasClients) return;
+    final target = _scrollCtrl.position.maxScrollExtent;
+    if (!animate) {
+      _scrollCtrl.jumpTo(target);
+      return;
+    }
+    _scrollCtrl
+        .animateTo(
+          target,
+          duration: const Duration(milliseconds: 280),
+          curve: Curves.easeOutCubic,
+        )
+        .whenComplete(() {
+          if (mounted) {
+            setState(() => _showJumpToLatest = false);
+          }
+        });
   }
 
   void _pickModel() {
@@ -1222,9 +1273,11 @@ class _PromptTabState extends State<_PromptTab> {
                 ListTile(
                   leading: const Icon(Icons.shield_outlined),
                   title: Text(m.label),
-                  trailing: _mode == m ? const Icon(Icons.check) : null,
+                  trailing: widget.client.selectedSafetyMode == m
+                      ? const Icon(Icons.check)
+                      : null,
                   onTap: () {
-                    setState(() => _mode = m);
+                    widget.client.selectSafetyMode(m);
                     Navigator.of(ctx).pop();
                   },
                 ),
@@ -1289,14 +1342,15 @@ class _PromptTabState extends State<_PromptTab> {
                           )
                         : ListView.separated(
                             controller: scrollCtrl,
-                            itemCount: c.conversations.length,
+                            itemCount: c.orderedConversations.length,
                             separatorBuilder: (_, _) => Divider(
                               height: 1,
                               color: Theme.of(ctx).dividerColor,
                             ),
                             itemBuilder: (ctx, idx) {
-                              final conv = c.conversations[idx];
+                              final conv = c.orderedConversations[idx];
                               final active = c.activeConversationId == conv.id;
+                              final pinned = c.isConversationPinned(conv.id);
                               final runningStatus = c.conversationRunningStatus(
                                 conv.id,
                               );
@@ -1319,6 +1373,19 @@ class _PromptTabState extends State<_PromptTab> {
                                   trailing: Row(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
+                                      if (pinned) ...[
+                                        Icon(
+                                          Icons.push_pin,
+                                          size: 15,
+                                          color: Theme.of(
+                                            ctx,
+                                          ).colorScheme.primary,
+                                        ),
+                                        if (runningStatus != null || active)
+                                          const SizedBox(
+                                            width: HippoSpacing.s8,
+                                          ),
+                                      ],
                                       if (runningStatus != null) ...[
                                         _RunningChatBadge(
                                           key: ValueKey(
@@ -1365,7 +1432,7 @@ class _PromptTabState extends State<_PromptTab> {
     if (c.isPromptBusy || c.promptQueue.isNotEmpty) {
       c.enqueuePrompt(
         prompt: text,
-        mode: _mode,
+        mode: c.selectedSafetyMode,
         includeIdeContext: _includeIde,
         adapterId: c.selectedAdapterId,
         model: c.selectedModel,
@@ -1373,7 +1440,7 @@ class _PromptTabState extends State<_PromptTab> {
       _promptCtrl.clear();
       return;
     }
-    await c.runPrompt(text, _mode, _includeIde);
+    await c.runPrompt(text, c.selectedSafetyMode, _includeIde);
     _promptCtrl.clear();
   }
 
@@ -1575,6 +1642,11 @@ class _PromptTabState extends State<_PromptTab> {
 
   Future<void> _showConversationActionsSheet(ConversationSummary conv) {
     final theme = Theme.of(context);
+    final c = widget.client;
+    final isPinned = c.isConversationPinned(conv.id);
+    final canPin =
+        isPinned ||
+        c.pinnedConversationIds.length < HippoClient.maxPinnedConversations;
     return showModalBottomSheet<void>(
       context: context,
       builder: (ctx) => SafeArea(
@@ -1592,6 +1664,28 @@ class _PromptTabState extends State<_PromptTab> {
                   overflow: TextOverflow.ellipsis,
                   style: Theme.of(ctx).textTheme.titleMedium,
                 ),
+              ),
+              ListTile(
+                leading: Icon(
+                  isPinned ? Icons.push_pin : Icons.push_pin_outlined,
+                ),
+                title: Text(isPinned ? 'Unpin chat' : 'Pin chat'),
+                subtitle: !canPin
+                    ? const Text('Max 3 pinned chats reached')
+                    : null,
+                onTap: () async {
+                  Navigator.of(ctx).pop();
+                  final ok = await c.togglePinConversation(conv.id);
+                  if (!ok && mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text(
+                          'You can pin up to 3 chats. Unpin one first.',
+                        ),
+                      ),
+                    );
+                  }
+                },
               ),
               ListTile(
                 leading: const Icon(Icons.edit_outlined),
@@ -1694,6 +1788,7 @@ class _PromptTabState extends State<_PromptTab> {
 
   Widget _buildConversationTile(ThemeData theme, ConversationSummary conv) {
     final runningStatus = widget.client.conversationRunningStatus(conv.id);
+    final pinned = widget.client.isConversationPinned(conv.id);
     return _wrapConversationSwipe(
       context: context,
       conv: conv,
@@ -1707,6 +1802,10 @@ class _PromptTabState extends State<_PromptTab> {
         trailing: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
+            if (pinned) ...[
+              Icon(Icons.push_pin, size: 15, color: theme.colorScheme.primary),
+              const SizedBox(width: HippoSpacing.s8),
+            ],
             if (runningStatus != null) ...[
               _RunningChatBadge(
                 key: ValueKey('conv_running_${conv.id}'),
@@ -1725,7 +1824,7 @@ class _PromptTabState extends State<_PromptTab> {
 
   Widget _buildLanding(ThemeData theme) {
     final c = widget.client;
-    final recent = c.conversations.take(5).toList();
+    final recent = c.orderedConversations.take(5).toList();
 
     return RefreshIndicator(
       onRefresh: c.refreshPromptArea,
@@ -2131,15 +2230,25 @@ class _PromptTabState extends State<_PromptTab> {
         final willQueue = isBusy || c.promptQueue.isNotEmpty;
         final showLanding = c.promptHistory.isEmpty;
 
-        if (c.promptHistory.length != _lastTurnCount) {
+        final conversationChanged =
+            c.activeConversationId != _lastConversationId;
+        if (conversationChanged) {
+          _lastConversationId = c.activeConversationId;
           _lastTurnCount = c.promptHistory.length;
           WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (_scrollCtrl.hasClients) {
-              _scrollCtrl.animateTo(
-                _scrollCtrl.position.maxScrollExtent,
-                duration: const Duration(milliseconds: 200),
-                curve: Curves.easeOut,
-              );
+            if (!mounted) return;
+            // Opening a chat always lands on the most recent turn.
+            _jumpToLatest(animate: false);
+          });
+        } else if (c.promptHistory.length != _lastTurnCount) {
+          final followLatest = _isNearBottom;
+          _lastTurnCount = c.promptHistory.length;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            if (followLatest) {
+              _jumpToLatest();
+            } else if (_scrollCtrl.hasClients) {
+              _syncJumpButton(_scrollCtrl.position);
             }
           });
         }
@@ -2170,227 +2279,268 @@ class _PromptTabState extends State<_PromptTab> {
                     const SizedBox(width: HippoSpacing.s8),
                     _PillChip(
                       icon: Icons.shield_outlined,
-                      label: _mode.label,
+                      label: c.selectedSafetyMode.label,
                       onTap: _pickMode,
                     ),
                   ],
                 ),
               ),
             Expanded(
-              child: c.promptHistory.isEmpty
-                  ? _buildLanding(theme)
-                  : RefreshIndicator(
-                      onRefresh: c.refreshPromptArea,
-                      child: ListView.separated(
-                        physics: const AlwaysScrollableScrollPhysics(),
-                        controller: _scrollCtrl,
-                        padding: const EdgeInsets.fromLTRB(
-                          HippoSpacing.s16,
-                          HippoSpacing.s8,
-                          HippoSpacing.s16,
-                          HippoSpacing.s24,
-                        ),
-                        itemCount: c.promptHistory.length,
-                        separatorBuilder: (_, _) =>
-                            const SizedBox(height: HippoSpacing.s24),
-                        itemBuilder: (context, i) {
-                          final turn = c.promptHistory[i];
-                          final textOut = turn.output.toString();
-                          final maxBubbleWidth =
-                              MediaQuery.of(context).size.width * 0.82;
-                          final turnBusy =
-                              turn.status == 'running' ||
-                              turn.status == 'waiting_approval';
-                          final turnFinished = !turnBusy;
-                          return Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              Align(
-                                alignment: Alignment.centerRight,
-                                child: Container(
-                                  constraints: BoxConstraints(
-                                    maxWidth: maxBubbleWidth,
-                                  ),
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: HippoSpacing.s16,
-                                    vertical: 12,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: theme.colorScheme.primary.withValues(
-                                      alpha: 0.11,
-                                    ),
-                                    borderRadius: const BorderRadius.only(
-                                      topLeft: Radius.circular(20),
-                                      topRight: Radius.circular(20),
-                                      bottomLeft: Radius.circular(20),
-                                      bottomRight: Radius.circular(4),
-                                    ),
-                                  ),
-                                  child: Text(
-                                    turn.prompt,
-                                    style: theme.textTheme.bodyMedium?.copyWith(
-                                      height: 1.4,
-                                    ),
-                                  ),
+              child: Stack(
+                children: [
+                  Positioned.fill(
+                    child: c.promptHistory.isEmpty
+                        ? _buildLanding(theme)
+                        : NotificationListener<ScrollMetricsNotification>(
+                            onNotification: (notification) {
+                              _syncJumpButton(notification.metrics);
+                              return false;
+                            },
+                            child: RefreshIndicator(
+                              onRefresh: c.refreshPromptArea,
+                              child: ListView.separated(
+                                key: const ValueKey('chat_message_list'),
+                                physics: const AlwaysScrollableScrollPhysics(),
+                                controller: _scrollCtrl,
+                                padding: const EdgeInsets.fromLTRB(
+                                  HippoSpacing.s16,
+                                  HippoSpacing.s8,
+                                  HippoSpacing.s16,
+                                  HippoSpacing.s24,
                                 ),
-                              ),
-                              const SizedBox(height: HippoSpacing.s16),
-                              Row(
-                                children: [
-                                  AdapterLogo(
-                                    adapterId: turn.adapter,
-                                    size: 24,
-                                  ),
-                                  const SizedBox(width: HippoSpacing.s8),
-                                  Expanded(
-                                    child: Row(
-                                      children: [
-                                        Flexible(
-                                          child: Text(
-                                            [
-                                              _adapterLabel(c, turn.adapter),
-                                              if (turn.model != null)
-                                                c.modelLabelFor(
-                                                      turn.adapter,
-                                                      turn.model,
-                                                    ) ??
-                                                    turn.model!,
-                                            ].join(' • '),
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: theme.textTheme.labelLarge
-                                                ?.copyWith(
-                                                  fontWeight: FontWeight.w600,
-                                                ),
-                                          ),
-                                        ),
-                                        const SizedBox(width: HippoSpacing.s8),
-                                        _buildTurnStatusBadge(
-                                          theme,
-                                          turn.status,
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                  if (textOut.isNotEmpty)
-                                    IconButton(
-                                      visualDensity: VisualDensity.compact,
-                                      iconSize: 16,
-                                      padding: EdgeInsets.zero,
-                                      constraints: const BoxConstraints(
-                                        minWidth: 28,
-                                        minHeight: 28,
-                                      ),
-                                      tooltip: 'Copy output',
-                                      onPressed: () {
-                                        Clipboard.setData(
-                                          ClipboardData(text: textOut),
-                                        );
-                                        ScaffoldMessenger.of(
-                                          context,
-                                        ).showSnackBar(
-                                          const SnackBar(
-                                            content: Text('Copied output'),
-                                          ),
-                                        );
-                                      },
-                                      icon: const Icon(Icons.copy_outlined),
-                                    ),
-                                ],
-                              ),
-                              if (turn.tools.isNotEmpty) ...[
-                                const SizedBox(height: HippoSpacing.s8),
-                                Padding(
-                                  padding: const EdgeInsets.only(left: 32),
-                                  child: _CollapsibleToolsList(
-                                    key: ValueKey(
-                                      'turn_tools_${turn.requestId}',
-                                    ),
-                                    requestId: turn.requestId,
-                                    tools: turn.tools,
-                                  ),
-                                ),
-                              ],
-                              const SizedBox(height: HippoSpacing.s8),
-                              Padding(
-                                padding: const EdgeInsets.only(left: 32),
-                                child: Column(
-                                  crossAxisAlignment:
-                                      CrossAxisAlignment.stretch,
-                                  children: [
-                                    if (textOut.isEmpty && turnBusy) ...[
-                                      const LinearProgressIndicator(
-                                        minHeight: 2,
-                                      ),
-                                      const SizedBox(height: HippoSpacing.s8),
-                                      if (turn.status == 'running')
-                                        _StreamingIndicatorRow(
-                                          key: ValueKey(
-                                            'turn_streaming_${turn.requestId}',
-                                          ),
-                                          label:
-                                              'Thinking & streaming response...',
-                                        )
-                                      else
-                                        Text(
-                                          'Waiting for approval...',
-                                          style: theme.textTheme.bodySmall
-                                              ?.copyWith(
-                                                color: theme
-                                                    .colorScheme
-                                                    .onSurface
-                                                    .withValues(alpha: 0.65),
-                                              ),
-                                        ),
-                                    ] else ...[
-                                      MarkdownMessageBody(
-                                        text: textOut.isNotEmpty
-                                            ? textOut
-                                            : 'Completed (${turn.status}) with no text output.',
-                                        onLinkTap: widget.onOpenLink,
-                                      ),
-                                      if (turn.status == 'running') ...[
-                                        const SizedBox(height: HippoSpacing.s8),
-                                        _StreamingIndicatorRow(
-                                          key: ValueKey(
-                                            'turn_streaming_${turn.requestId}',
-                                          ),
-                                          label: 'Streaming response...',
-                                        ),
-                                      ],
-                                    ],
-                                    if (turn.status == 'waiting_approval') ...[
-                                      const SizedBox(height: HippoSpacing.s16),
-                                      Align(
-                                        alignment: Alignment.centerRight,
-                                        child: FilledButton.tonalIcon(
-                                          onPressed: widget.onOpenApprovals,
-                                          icon: const Icon(
-                                            Icons.verified_user_outlined,
-                                            size: 18,
-                                          ),
-                                          label: const Text('Review Approval'),
-                                        ),
-                                      ),
-                                    ],
-                                    if (turnFinished) ...[
-                                      const SizedBox(height: HippoSpacing.s8),
-                                      _TurnTimingFooter(
+                                itemCount: c.promptHistory.length,
+                                separatorBuilder: (_, _) =>
+                                    const SizedBox(height: HippoSpacing.s24),
+                                itemBuilder: (context, i) {
+                                  final turn = c.promptHistory[i];
+                                  final textOut = turn.output.toString();
+                                  final maxBubbleWidth =
+                                      MediaQuery.of(context).size.width * 0.82;
+                                  final turnBusy =
+                                      turn.status == 'running' ||
+                                      turn.status == 'waiting_approval';
+                                  final turnFinished = !turnBusy;
+                                  return Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: [
+                                      _UserPromptBubble(
                                         key: ValueKey(
-                                          'turn_timing_${turn.requestId}',
+                                          'user_prompt_${turn.requestId}',
                                         ),
-                                        startedAt: turn.startedAt,
-                                        duration: turn.duration,
+                                        prompt: turn.prompt,
+                                        maxWidth: maxBubbleWidth,
+                                      ),
+                                      const SizedBox(height: HippoSpacing.s16),
+                                      Row(
+                                        children: [
+                                          AdapterLogo(
+                                            adapterId: turn.adapter,
+                                            size: 24,
+                                          ),
+                                          const SizedBox(
+                                            width: HippoSpacing.s8,
+                                          ),
+                                          Expanded(
+                                            child: Row(
+                                              children: [
+                                                Flexible(
+                                                  child: Text(
+                                                    [
+                                                      _adapterLabel(
+                                                        c,
+                                                        turn.adapter,
+                                                      ),
+                                                      if (turn.model != null)
+                                                        c.modelLabelFor(
+                                                              turn.adapter,
+                                                              turn.model,
+                                                            ) ??
+                                                            turn.model!,
+                                                    ].join(' • '),
+                                                    maxLines: 1,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style: theme
+                                                        .textTheme
+                                                        .labelLarge
+                                                        ?.copyWith(
+                                                          fontWeight:
+                                                              FontWeight.w600,
+                                                        ),
+                                                  ),
+                                                ),
+                                                const SizedBox(
+                                                  width: HippoSpacing.s8,
+                                                ),
+                                                _buildTurnStatusBadge(
+                                                  theme,
+                                                  turn.status,
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                          if (textOut.isNotEmpty)
+                                            IconButton(
+                                              visualDensity:
+                                                  VisualDensity.compact,
+                                              iconSize: 16,
+                                              padding: EdgeInsets.zero,
+                                              constraints: const BoxConstraints(
+                                                minWidth: 28,
+                                                minHeight: 28,
+                                              ),
+                                              tooltip: 'Copy output',
+                                              onPressed: () {
+                                                Clipboard.setData(
+                                                  ClipboardData(text: textOut),
+                                                );
+                                                ScaffoldMessenger.of(
+                                                  context,
+                                                ).showSnackBar(
+                                                  const SnackBar(
+                                                    content: Text(
+                                                      'Copied output',
+                                                    ),
+                                                  ),
+                                                );
+                                              },
+                                              icon: const Icon(
+                                                Icons.copy_outlined,
+                                              ),
+                                            ),
+                                        ],
+                                      ),
+                                      if (turn.tools.isNotEmpty) ...[
+                                        const SizedBox(height: HippoSpacing.s8),
+                                        Padding(
+                                          padding: const EdgeInsets.only(
+                                            left: 32,
+                                          ),
+                                          child: _CollapsibleToolsList(
+                                            key: ValueKey(
+                                              'turn_tools_${turn.requestId}',
+                                            ),
+                                            requestId: turn.requestId,
+                                            tools: turn.tools,
+                                          ),
+                                        ),
+                                      ],
+                                      const SizedBox(height: HippoSpacing.s8),
+                                      Padding(
+                                        padding: const EdgeInsets.only(
+                                          left: 32,
+                                        ),
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.stretch,
+                                          children: [
+                                            if (textOut.isEmpty &&
+                                                turnBusy) ...[
+                                              const LinearProgressIndicator(
+                                                minHeight: 2,
+                                              ),
+                                              const SizedBox(
+                                                height: HippoSpacing.s8,
+                                              ),
+                                              if (turn.status == 'running')
+                                                _StreamingIndicatorRow(
+                                                  key: ValueKey(
+                                                    'turn_streaming_${turn.requestId}',
+                                                  ),
+                                                  label:
+                                                      'Thinking & streaming response...',
+                                                )
+                                              else
+                                                Text(
+                                                  'Waiting for approval...',
+                                                  style: theme
+                                                      .textTheme
+                                                      .bodySmall
+                                                      ?.copyWith(
+                                                        color: theme
+                                                            .colorScheme
+                                                            .onSurface
+                                                            .withValues(
+                                                              alpha: 0.65,
+                                                            ),
+                                                      ),
+                                                ),
+                                            ] else ...[
+                                              MarkdownMessageBody(
+                                                text: textOut.isNotEmpty
+                                                    ? textOut
+                                                    : 'Completed (${turn.status}) with no text output.',
+                                                onLinkTap: widget.onOpenLink,
+                                              ),
+                                              if (turn.status == 'running') ...[
+                                                const SizedBox(
+                                                  height: HippoSpacing.s8,
+                                                ),
+                                                _StreamingIndicatorRow(
+                                                  key: ValueKey(
+                                                    'turn_streaming_${turn.requestId}',
+                                                  ),
+                                                  label:
+                                                      'Streaming response...',
+                                                ),
+                                              ],
+                                            ],
+                                            if (turn.status ==
+                                                'waiting_approval') ...[
+                                              const SizedBox(
+                                                height: HippoSpacing.s16,
+                                              ),
+                                              Align(
+                                                alignment:
+                                                    Alignment.centerRight,
+                                                child: FilledButton.tonalIcon(
+                                                  onPressed:
+                                                      widget.onOpenApprovals,
+                                                  icon: const Icon(
+                                                    Icons
+                                                        .verified_user_outlined,
+                                                    size: 18,
+                                                  ),
+                                                  label: const Text(
+                                                    'Review Approval',
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                            if (turnFinished) ...[
+                                              const SizedBox(
+                                                height: HippoSpacing.s8,
+                                              ),
+                                              _TurnTimingFooter(
+                                                key: ValueKey(
+                                                  'turn_timing_${turn.requestId}',
+                                                ),
+                                                startedAt: turn.startedAt,
+                                                duration: turn.duration,
+                                              ),
+                                            ],
+                                          ],
+                                        ),
                                       ),
                                     ],
-                                  ],
-                                ),
+                                  );
+                                },
                               ),
-                            ],
-                          );
-                        },
+                            ),
+                          ),
+                  ),
+                  if (!showLanding && _showJumpToLatest)
+                    Positioned(
+                      right: HippoSpacing.s16,
+                      bottom: HippoSpacing.s16,
+                      child: _JumpToLatestButton(
+                        key: const ValueKey('chat_jump_to_latest'),
+                        onTap: () => _jumpToLatest(),
                       ),
                     ),
+                ],
+              ),
             ),
             SafeArea(
               top: false,
@@ -2427,7 +2577,7 @@ class _PromptTabState extends State<_PromptTab> {
                                 key: const ValueKey('landing_mode_pill'),
                                 width: pillWidth,
                                 icon: Icons.shield_outlined,
-                                label: _mode.label,
+                                label: c.selectedSafetyMode.label,
                                 onTap: _pickMode,
                               ),
                             ],
@@ -2510,6 +2660,53 @@ class _PromptTabState extends State<_PromptTab> {
           ],
         );
       },
+    );
+  }
+}
+
+class _JumpToLatestButton extends StatelessWidget {
+  final VoidCallback onTap;
+
+  const _JumpToLatestButton({super.key, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Tooltip(
+      message: 'Jump to latest',
+      child: Material(
+        elevation: 3,
+        color: theme.colorScheme.surface,
+        shape: StadiumBorder(side: BorderSide(color: theme.dividerColor)),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(
+              horizontal: HippoSpacing.s16,
+              vertical: 10,
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.arrow_downward_rounded,
+                  size: 18,
+                  color: theme.colorScheme.primary,
+                ),
+                const SizedBox(width: HippoSpacing.s8),
+                Text(
+                  'Latest',
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    color: theme.colorScheme.primary,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -2731,6 +2928,135 @@ class _StreamingIndicatorRowState extends State<_StreamingIndicatorRow>
           ),
         ),
       ],
+    );
+  }
+}
+
+class _UserPromptBubble extends StatefulWidget {
+  final String prompt;
+  final double maxWidth;
+
+  const _UserPromptBubble({
+    super.key,
+    required this.prompt,
+    required this.maxWidth,
+  });
+
+  @override
+  State<_UserPromptBubble> createState() => _UserPromptBubbleState();
+}
+
+class _UserPromptBubbleState extends State<_UserPromptBubble> {
+  bool _pressing = false;
+  bool _copied = false;
+  Timer? _resetTimer;
+
+  @override
+  void dispose() {
+    _resetTimer?.cancel();
+    super.dispose();
+  }
+
+  void _copyPrompt() {
+    if (widget.prompt.isEmpty) return;
+    Clipboard.setData(ClipboardData(text: widget.prompt));
+    HapticFeedback.mediumImpact();
+    _resetTimer?.cancel();
+    setState(() {
+      _pressing = false;
+      _copied = true;
+    });
+    _resetTimer = Timer(const Duration(milliseconds: 1400), () {
+      if (mounted) {
+        setState(() => _copied = false);
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Align(
+      alignment: Alignment.centerRight,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onLongPressStart: (_) => setState(() => _pressing = true),
+        onLongPressEnd: (_) => setState(() => _pressing = false),
+        onLongPressCancel: () => setState(() => _pressing = false),
+        onLongPress: _copyPrompt,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            AnimatedScale(
+              scale: _pressing ? 0.97 : 1.0,
+              duration: const Duration(milliseconds: 140),
+              curve: Curves.easeOutCubic,
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 220),
+                curve: Curves.easeOut,
+                constraints: BoxConstraints(maxWidth: widget.maxWidth),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: HippoSpacing.s16,
+                  vertical: 12,
+                ),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.primary.withValues(
+                    alpha: _copied ? 0.20 : 0.11,
+                  ),
+                  borderRadius: const BorderRadius.only(
+                    topLeft: Radius.circular(20),
+                    topRight: Radius.circular(20),
+                    bottomLeft: Radius.circular(20),
+                    bottomRight: Radius.circular(4),
+                  ),
+                ),
+                child: Text(
+                  widget.prompt,
+                  style: theme.textTheme.bodyMedium?.copyWith(height: 1.4),
+                ),
+              ),
+            ),
+            AnimatedSwitcher(
+              duration: const Duration(milliseconds: 200),
+              switchInCurve: Curves.easeOutBack,
+              switchOutCurve: Curves.easeIn,
+              transitionBuilder: (child, anim) => FadeTransition(
+                opacity: anim,
+                child: ScaleTransition(
+                  scale: Tween<double>(begin: 0.85, end: 1.0).animate(anim),
+                  alignment: Alignment.centerRight,
+                  child: child,
+                ),
+              ),
+              child: _copied
+                  ? Padding(
+                      key: const ValueKey('copied_badge'),
+                      padding: const EdgeInsets.only(top: 4, right: 2),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.check_rounded,
+                            size: 13,
+                            color: theme.colorScheme.primary,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            'Copied',
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: theme.colorScheme.primary,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    )
+                  : const SizedBox.shrink(key: ValueKey('not_copied')),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

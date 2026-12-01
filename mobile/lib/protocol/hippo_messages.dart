@@ -12,6 +12,12 @@ extension ApprovalModeWire on ApprovalMode {
     ApprovalMode.askBeforeWrite => 'Ask Before Write',
     ApprovalMode.autoSafe => 'Auto-Safe',
   };
+
+  static ApprovalMode fromWire(String? raw) => switch (raw) {
+    'read_only' => ApprovalMode.readOnly,
+    'auto_safe' => ApprovalMode.autoSafe,
+    _ => ApprovalMode.askBeforeWrite,
+  };
 }
 
 class WorkspaceInfo {

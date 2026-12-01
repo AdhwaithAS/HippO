@@ -83,10 +83,29 @@ class QueuedPrompt {
     required this.adapterId,
     this.model,
   });
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'prompt': prompt,
+    'mode': mode.wireValue,
+    'include_ide_context': includeIdeContext,
+    'adapter_id': adapterId,
+    'model': model,
+  };
+
+  factory QueuedPrompt.fromJson(Map<String, dynamic> map) => QueuedPrompt(
+    id: map['id'] as String,
+    prompt: map['prompt'] as String,
+    mode: ApprovalModeWire.fromWire(map['mode'] as String?),
+    includeIdeContext: map['include_ide_context'] as bool? ?? true,
+    adapterId: map['adapter_id'] as String? ?? 'agy',
+    model: map['model'] as String?,
+  );
 }
 
 class HippoClient extends ChangeNotifier {
   static const int _connectionBrokenNotifId = 5006;
+  static const int maxPinnedConversations = 3;
   static const Duration quotaPollInterval = Duration(minutes: 5);
   static const Duration keepalivePingInterval = Duration(seconds: 45);
   static const Duration keepalivePongTimeout = Duration(seconds: 15);
@@ -142,6 +161,12 @@ class HippoClient extends ChangeNotifier {
   List<AdapterInfo> adapters = [];
   String selectedAdapterId = 'agy';
   String? selectedModel;
+  ApprovalMode selectedSafetyMode = ApprovalMode.askBeforeWrite;
+  final Map<String, ({String adapter, String? model, ApprovalMode mode})>
+  _sessionSettings = {};
+  final Map<String, ({String adapter, String? model, ApprovalMode mode})>
+  _pendingRequestSettings = {};
+  final Map<String, List<QueuedPrompt>> _sessionQueues = {};
 
   String? modelLabelFor(String adapterId, String? modelId) {
     if (modelId == null) return null;
@@ -181,6 +206,7 @@ class HippoClient extends ChangeNotifier {
   String activeJobStatus = 'idle';
   String? activeConversationId;
   List<ConversationSummary> conversations = [];
+  List<String> pinnedConversationIds = [];
   final List<PromptTurn> promptHistory = [];
   final List<QueuedPrompt> promptQueue = [];
   final List<PendingApproval> pendingApprovals = [];
@@ -337,6 +363,56 @@ class HippoClient extends ChangeNotifier {
                 .toList();
       } catch (_) {
         selectedNotificationQuotaProviders = [];
+      }
+    }
+    final savedPinned = await _kv.read('hippo_pinned_conversations');
+    if (savedPinned != null && savedPinned.isNotEmpty) {
+      try {
+        pinnedConversationIds = (jsonDecode(savedPinned) as List)
+            .map((e) => e.toString())
+            .where((id) => id.isNotEmpty)
+            .take(maxPinnedConversations)
+            .toList();
+      } catch (_) {
+        pinnedConversationIds = [];
+      }
+    }
+    final savedSessionSettings = await _kv.read('hippo_session_settings');
+    if (savedSessionSettings != null && savedSessionSettings.isNotEmpty) {
+      try {
+        final rawMap = jsonDecode(savedSessionSettings) as Map<String, dynamic>;
+        for (final entry in rawMap.entries) {
+          final v = entry.value;
+          if (v is Map<String, dynamic>) {
+            _sessionSettings[entry.key] = (
+              adapter: v['adapter'] as String? ?? '',
+              model: v['model'] as String?,
+              mode: ApprovalModeWire.fromWire(v['mode'] as String?),
+            );
+          }
+        }
+      } catch (_) {
+        _sessionSettings.clear();
+      }
+    }
+    final savedSessionQueues = await _kv.read('hippo_session_queues');
+    if (savedSessionQueues != null && savedSessionQueues.isNotEmpty) {
+      try {
+        final rawMap = jsonDecode(savedSessionQueues) as Map<String, dynamic>;
+        for (final entry in rawMap.entries) {
+          final v = entry.value;
+          if (v is List) {
+            final items = v
+                .whereType<Map<String, dynamic>>()
+                .map(QueuedPrompt.fromJson)
+                .toList();
+            if (items.isNotEmpty) {
+              _sessionQueues[entry.key] = items;
+            }
+          }
+        }
+      } catch (_) {
+        _sessionQueues.clear();
       }
     }
 
@@ -525,6 +601,13 @@ class HippoClient extends ChangeNotifier {
     _pendingSaveContent = null;
     _resetChatState();
     conversations = [];
+    pinnedConversationIds = [];
+    _sessionSettings.clear();
+    _pendingRequestSettings.clear();
+    _sessionQueues.clear();
+    await _kv.delete('hippo_pinned_conversations');
+    await _kv.delete('hippo_session_settings');
+    await _kv.delete('hippo_session_queues');
     pendingApprovals.clear();
     _lastFiveHourSig = null;
     await _alerts.clearPersistentFiveHourQuota();
@@ -1308,13 +1391,29 @@ class HippoClient extends ChangeNotifier {
       case 'job_accepted':
         activeJobId = msg['job_id'] as String;
         final acceptedConvId = msg['conversation_id'] as String?;
+        final reqId = msg['request_id'] as String?;
+        final pendingSettings = reqId != null
+            ? _pendingRequestSettings.remove(reqId)
+            : null;
         if (acceptedConvId != null && acceptedConvId.isNotEmpty) {
           activeConversationId = acceptedConvId;
           _setLocalConversationStatus(acceptedConvId, 'running');
+          if (promptQueue.isNotEmpty) {
+            _saveActiveQueue();
+          }
+          if (pendingSettings != null) {
+            unawaited(
+              _saveSessionSettings(
+                acceptedConvId,
+                adapter: pendingSettings.adapter,
+                model: pendingSettings.model,
+                mode: pendingSettings.mode,
+              ),
+            );
+          }
         }
         _lastSeenSeq = 0;
         activeJobStatus = 'running';
-        final reqId = msg['request_id'] as String?;
         for (final t in promptHistory.reversed) {
           if (t.requestId == reqId) {
             t.jobId = activeJobId;
@@ -1337,8 +1436,23 @@ class HippoClient extends ChangeNotifier {
       case 'conversation_loaded':
         activeConversationId = msg['conversation_id'] as String?;
         final loadedAdapter = msg['adapter'] as String?;
-        if (loadedAdapter != null && loadedAdapter.isNotEmpty) {
-          selectedAdapterId = loadedAdapter;
+        final savedSession = activeConversationId != null
+            ? _sessionSettings[activeConversationId!]
+            : null;
+        if (savedSession != null) {
+          if (savedSession.adapter.isNotEmpty) {
+            selectedAdapterId = savedSession.adapter;
+          } else if (loadedAdapter != null && loadedAdapter.isNotEmpty) {
+            selectedAdapterId = loadedAdapter;
+          }
+          selectedModel = savedSession.model;
+          selectedSafetyMode = savedSession.mode;
+        } else {
+          if (loadedAdapter != null && loadedAdapter.isNotEmpty) {
+            selectedAdapterId = loadedAdapter;
+          }
+          selectedModel = null;
+          selectedSafetyMode = ApprovalMode.askBeforeWrite;
         }
         final turns = (msg['turns'] as List)
             .map((e) => ConversationTurn.fromJson(e as Map<String, dynamic>))
@@ -1368,7 +1482,20 @@ class HippoClient extends ChangeNotifier {
                     turns.last.status == 'waiting_approval'))
             ? turns.last.jobId
             : null;
+        promptQueue
+          ..clear()
+          ..addAll(
+            activeConversationId != null
+                ? (_sessionQueues[activeConversationId!] ?? const [])
+                : const [],
+          );
         _emitDomains(chat: true);
+        if (!isPromptBusy &&
+            promptQueue.isNotEmpty &&
+            activeJobStatus != 'failed' &&
+            activeJobStatus != 'cancelled') {
+          unawaited(dispatchNextQueuedPrompt());
+        }
         break;
       case 'job_event_envelope':
         final seq = msg['seq'] as int? ?? 0;
@@ -1521,21 +1648,105 @@ class HippoClient extends ChangeNotifier {
     activeJobStatus = 'idle';
   }
 
+  Future<void> _saveSessionSettings(
+    String conversationId, {
+    required String adapter,
+    required String? model,
+    required ApprovalMode mode,
+  }) async {
+    _sessionSettings[conversationId] = (
+      adapter: adapter,
+      model: model,
+      mode: mode,
+    );
+    await _persistSessionSettings();
+  }
+
+  Future<void> _persistSessionQueues() async {
+    final payload = <String, dynamic>{
+      for (final e in _sessionQueues.entries)
+        if (e.value.isNotEmpty) e.key: e.value.map((q) => q.toJson()).toList(),
+    };
+    await _kv.write('hippo_session_queues', jsonEncode(payload));
+  }
+
+  void _saveActiveQueue() {
+    final convId = activeConversationId;
+    if (convId == null || convId.isEmpty) return;
+    if (promptQueue.isEmpty) {
+      if (_sessionQueues.remove(convId) != null) {
+        unawaited(_persistSessionQueues());
+      }
+      return;
+    }
+    _sessionQueues[convId] = List<QueuedPrompt>.of(promptQueue);
+    unawaited(_persistSessionQueues());
+  }
+
+  Future<void> _persistSessionSettings() async {
+    final payload = <String, dynamic>{
+      for (final e in _sessionSettings.entries)
+        e.key: {
+          'adapter': e.value.adapter,
+          'model': e.value.model,
+          'mode': e.value.mode.wireValue,
+        },
+    };
+    await _kv.write('hippo_session_settings', jsonEncode(payload));
+  }
+
   void selectAdapter(String adapterId) {
     if (selectedAdapterId == adapterId) return;
     selectedAdapterId = adapterId;
     selectedModel = null;
+    if (activeConversationId != null) {
+      unawaited(
+        _saveSessionSettings(
+          activeConversationId!,
+          adapter: selectedAdapterId,
+          model: selectedModel,
+          mode: selectedSafetyMode,
+        ),
+      );
+    }
     _emitDomains(chat: true);
   }
 
   void selectModel(String? model) {
     if (selectedModel == model) return;
     selectedModel = model;
+    if (activeConversationId != null) {
+      unawaited(
+        _saveSessionSettings(
+          activeConversationId!,
+          adapter: selectedAdapterId,
+          model: selectedModel,
+          mode: selectedSafetyMode,
+        ),
+      );
+    }
+    _emitDomains(chat: true);
+  }
+
+  void selectSafetyMode(ApprovalMode mode) {
+    if (selectedSafetyMode == mode) return;
+    selectedSafetyMode = mode;
+    if (activeConversationId != null) {
+      unawaited(
+        _saveSessionSettings(
+          activeConversationId!,
+          adapter: selectedAdapterId,
+          model: selectedModel,
+          mode: selectedSafetyMode,
+        ),
+      );
+    }
     _emitDomains(chat: true);
   }
 
   Future<void> selectWorkspace(String workspaceId) async {
     if (selectedWorkspaceId == workspaceId) return;
+    _saveActiveQueue();
     selectedWorkspaceId = workspaceId;
     _resetChatState();
     conversations = [];
@@ -1560,6 +1771,7 @@ class HippoClient extends ChangeNotifier {
   }
 
   Future<void> loadConversation(String conversationId) async {
+    _saveActiveQueue();
     activeJobId = null;
     _lastSeenSeq = 0;
     activeJobStatus = 'idle';
@@ -1585,10 +1797,65 @@ class HippoClient extends ChangeNotifier {
     });
   }
 
+  bool isConversationPinned(String conversationId) =>
+      pinnedConversationIds.contains(conversationId);
+
+  List<ConversationSummary> get orderedConversations {
+    if (pinnedConversationIds.isEmpty || conversations.isEmpty) {
+      return conversations;
+    }
+    final byId = {for (final c in conversations) c.id: c};
+    final pinned = <ConversationSummary>[];
+    final pinnedSet = <String>{};
+    for (final id in pinnedConversationIds) {
+      final conv = byId[id];
+      if (conv != null && pinnedSet.add(id)) {
+        pinned.add(conv);
+      }
+    }
+    if (pinned.isEmpty) return conversations;
+    return [
+      ...pinned,
+      for (final c in conversations)
+        if (!pinnedSet.contains(c.id)) c,
+    ];
+  }
+
+  Future<bool> togglePinConversation(String conversationId) async {
+    final next = [...pinnedConversationIds];
+    if (next.contains(conversationId)) {
+      next.remove(conversationId);
+    } else {
+      if (next.length >= maxPinnedConversations) {
+        return false;
+      }
+      next.insert(0, conversationId);
+    }
+    pinnedConversationIds = next;
+    await _kv.write('hippo_pinned_conversations', jsonEncode(next));
+    _emitDomains(chat: true);
+    return true;
+  }
+
   Future<void> deleteConversation(String conversationId) async {
     conversations = conversations
         .where((conv) => conv.id != conversationId)
         .toList();
+    if (pinnedConversationIds.contains(conversationId)) {
+      pinnedConversationIds = pinnedConversationIds
+          .where((id) => id != conversationId)
+          .toList();
+      await _kv.write(
+        'hippo_pinned_conversations',
+        jsonEncode(pinnedConversationIds),
+      );
+    }
+    if (_sessionSettings.remove(conversationId) != null) {
+      await _persistSessionSettings();
+    }
+    if (_sessionQueues.remove(conversationId) != null) {
+      await _persistSessionQueues();
+    }
     if (activeConversationId == conversationId) {
       _resetChatState();
     }
@@ -1600,6 +1867,7 @@ class HippoClient extends ChangeNotifier {
   }
 
   Future<void> startNewChat() async {
+    _saveActiveQueue();
     _resetChatState();
     if (statusMessage == 'Started a new chat') {
       statusMessage = null;
@@ -1624,6 +1892,7 @@ class HippoClient extends ChangeNotifier {
       model: model,
     );
     promptQueue.add(item);
+    _saveActiveQueue();
     _emitDomains(chat: true);
     return item;
   }
@@ -1637,6 +1906,7 @@ class HippoClient extends ChangeNotifier {
         if (mode != null) {
           item.mode = mode;
         }
+        _saveActiveQueue();
         _emitDomains(chat: true);
         return;
       }
@@ -1647,6 +1917,7 @@ class HippoClient extends ChangeNotifier {
     for (final item in promptQueue) {
       if (item.id == id) {
         item.model = modelId;
+        _saveActiveQueue();
         _emitDomains(chat: true);
         return;
       }
@@ -1657,6 +1928,7 @@ class HippoClient extends ChangeNotifier {
     final before = promptQueue.length;
     promptQueue.removeWhere((item) => item.id == id);
     if (promptQueue.length != before) {
+      _saveActiveQueue();
       _emitDomains(chat: true);
     }
   }
@@ -1671,12 +1943,14 @@ class HippoClient extends ChangeNotifier {
     }
     final moved = promptQueue.removeAt(oldIndex);
     promptQueue.insert(newIndex, moved);
+    _saveActiveQueue();
     _emitDomains(chat: true);
   }
 
   Future<void> dispatchNextQueuedPrompt() async {
     if (isPromptBusy || promptQueue.isEmpty) return;
     final next = promptQueue.removeAt(0);
+    _saveActiveQueue();
     _emitDomains(chat: true);
     await runPrompt(
       next.prompt,
@@ -1701,6 +1975,21 @@ class HippoClient extends ChangeNotifier {
     final effectiveAdapter = adapterOverride ?? selectedAdapterId;
     final effectiveModel = useModelOverride ? modelOverride : selectedModel;
     final reqId = _uuid.v4();
+    _pendingRequestSettings[reqId] = (
+      adapter: effectiveAdapter,
+      model: effectiveModel,
+      mode: approvalMode,
+    );
+    if (activeConversationId != null) {
+      unawaited(
+        _saveSessionSettings(
+          activeConversationId!,
+          adapter: effectiveAdapter,
+          model: effectiveModel,
+          mode: approvalMode,
+        ),
+      );
+    }
     promptHistory.add(
       PromptTurn(
         requestId: reqId,

@@ -1226,6 +1226,83 @@ void main() {
     },
   );
 
+  testWidgets(
+    'long chat exposes a jump-to-latest arrow that returns to the newest turn',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(412, 700));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final kv = InMemoryKvStore();
+      await kv.write(
+        'hippo_paired_host',
+        jsonEncode({
+          'version': 1,
+          'host_id': '11111111-1111-1111-1111-111111111111',
+          'host_name': 'dev-box',
+          'host_ed25519_pk': base64Encode(List<int>.filled(32, 7)),
+          'direct_urls': ['ws://127.0.0.1:7749/ws'],
+          'relay_url': null,
+          'pairing_secret': 'sec',
+          'expires_at_unix': 2000000000,
+        }),
+      );
+      final client = HippoClient(
+        store: kv,
+        alerts: NoopAlerts(),
+        biometrics: AllowBiometrics(),
+      );
+      await client.init();
+      client.status = ConnectionStatus.connected;
+      client.workspaces = [
+        WorkspaceInfo(
+          id: 'ws1',
+          name: 'hippo',
+          rootPath: '/tmp/hippo',
+          ideConnected: false,
+        ),
+      ];
+      client.selectedWorkspaceId = 'ws1';
+      client.adapters = [
+        AdapterInfo(id: 'agy', displayName: 'Antigravity', available: true),
+      ];
+      client.selectedAdapterId = 'agy';
+
+      for (var i = 0; i < 10; i++) {
+        final turn = PromptTurn(
+          requestId: 'r_$i',
+          jobId: 'j_$i',
+          adapter: 'agy',
+          prompt: 'Prompt number $i',
+          status: 'completed',
+        );
+        turn.output.write(
+          List.generate(12, (line) => 'Line $line of answer $i').join('\n'),
+        );
+        client.promptHistory.add(turn);
+      }
+
+      await tester.pumpWidget(HippoApp(client: client));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Prompt'));
+      await tester.pumpAndSettle();
+
+      final list = find.byKey(const ValueKey('chat_message_list'));
+      final jump = find.byKey(const ValueKey('chat_jump_to_latest'));
+      expect(list, findsOneWidget);
+      expect(jump, findsNothing);
+
+      // Scroll up through the history; the arrow should appear.
+      await tester.drag(list, const Offset(0, 900));
+      await tester.pumpAndSettle();
+      expect(jump, findsOneWidget);
+
+      // One tap returns to the most recent turn and hides the arrow.
+      await tester.tap(jump);
+      await tester.pumpAndSettle();
+      expect(jump, findsNothing);
+    },
+  );
+
   test(
     '5m quota polling interval and background worker lifecycle controls',
     () async {
