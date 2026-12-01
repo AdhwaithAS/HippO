@@ -74,6 +74,28 @@ class AllowBiometrics implements BiometricGuard {
   Future<bool> confirmApproval(String title) async => true;
 }
 
+class _FakeBackgroundWorker implements BackgroundWorkerController {
+  int startCount = 0;
+  int stopCount = 0;
+  String? lastStatus;
+
+  @override
+  Future<void> start({String? statusText}) async {
+    startCount += 1;
+    lastStatus = statusText;
+  }
+
+  @override
+  Future<void> stop() async {
+    stopCount += 1;
+  }
+
+  @override
+  Future<void> updateStatus(String statusText) async {
+    lastStatus = statusText;
+  }
+}
+
 void main() {
   test('parses pairing URI bundle', () {
     final json = jsonEncode({
@@ -777,8 +799,22 @@ void main() {
   test(
     'queues follow-up prompts, edits, reorders, deletes, and dispatches per-prompt model without started-new-chat banner',
     () async {
+      final kv = InMemoryKvStore();
+      await kv.write(
+        'hippo_paired_host',
+        jsonEncode({
+          'version': 1,
+          'host_id': '11111111-1111-1111-1111-111111111111',
+          'host_name': 'dev-box',
+          'host_ed25519_pk': base64Encode(List<int>.filled(32, 7)),
+          'direct_urls': ['ws://127.0.0.1:7749/ws'],
+          'relay_url': null,
+          'pairing_secret': 'sec',
+          'expires_at_unix': 2000000000,
+        }),
+      );
       final client = HippoClient(
-        store: InMemoryKvStore(),
+        store: kv,
         alerts: NoopAlerts(),
         biometrics: AllowBiometrics(),
       );
@@ -1113,4 +1149,276 @@ void main() {
       expect(client.promptQueue, isEmpty);
     },
   );
+
+  testWidgets(
+    'prompt home view places model pill left and safety mode pill right with fixed equal widths',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(412, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final kv = InMemoryKvStore();
+      await kv.write(
+        'hippo_paired_host',
+        jsonEncode({
+          'version': 1,
+          'host_id': '11111111-1111-1111-1111-111111111111',
+          'host_name': 'dev-box',
+          'host_ed25519_pk': base64Encode(List<int>.filled(32, 7)),
+          'direct_urls': ['ws://127.0.0.1:7749/ws'],
+          'relay_url': null,
+          'pairing_secret': 'sec',
+          'expires_at_unix': 2000000000,
+        }),
+      );
+      final client = HippoClient(
+        store: kv,
+        alerts: NoopAlerts(),
+        biometrics: AllowBiometrics(),
+      );
+      await client.init();
+      client.status = ConnectionStatus.connected;
+      client.workspaces = [
+        WorkspaceInfo(
+          id: 'ws1',
+          name: 'hippo',
+          rootPath: '/tmp/hippo',
+          ideConnected: false,
+        ),
+      ];
+      client.selectedWorkspaceId = 'ws1';
+      client.adapters = [
+        AdapterInfo(
+          id: 'agy',
+          displayName: 'Antigravity',
+          available: true,
+          models: [
+            ModelOption(
+              id: 'very-long-model',
+              label:
+                  'Gemini 4 Hydrogen Ultra Experimental Preview Build With Very Long Name',
+            ),
+          ],
+        ),
+      ];
+      client.selectedAdapterId = 'agy';
+      client.selectedModel = 'very-long-model';
+
+      await tester.pumpWidget(HippoApp(client: client));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Prompt'));
+      await tester.pumpAndSettle();
+
+      final rowRect = tester.getRect(
+        find.byKey(const ValueKey('landing_composer_controls')),
+      );
+      final modelRect = tester.getRect(
+        find.byKey(const ValueKey('landing_model_pill')),
+      );
+      final modeRect = tester.getRect(
+        find.byKey(const ValueKey('landing_mode_pill')),
+      );
+
+      expect(modelRect.left, closeTo(rowRect.left, 0.5));
+      expect(modeRect.right, closeTo(rowRect.right, 0.5));
+      expect(modelRect.right, lessThan(modeRect.left));
+      expect(modelRect.width, closeTo(modeRect.width, 0.5));
+      expect(modelRect.width, closeTo(164.0, 0.5));
+    },
+  );
+
+  test(
+    '5m quota polling interval and background worker lifecycle controls',
+    () async {
+      expect(HippoClient.quotaPollInterval, const Duration(minutes: 5));
+      expect(HippoClient.keepalivePingInterval, const Duration(seconds: 45));
+
+      final kv = InMemoryKvStore();
+      await kv.write(
+        'hippo_paired_host',
+        jsonEncode({
+          'version': 1,
+          'host_id': 'h_test',
+          'host_name': 'desktop',
+          'host_ed25519_pk': 'pk',
+          'direct_urls': ['ws://127.0.0.1:8787/ws'],
+          'expires_at_unix': 9999999999,
+          'pairing_secret': '',
+        }),
+      );
+      final worker = _FakeBackgroundWorker();
+      final client = HippoClient(
+        store: kv,
+        alerts: NoopAlerts(),
+        biometrics: AllowBiometrics(),
+        worker: worker,
+      );
+      await client.init();
+      await Future.delayed(Duration.zero);
+
+      expect(client.backgroundWorkerEnabled, isTrue);
+      expect(worker.startCount, greaterThanOrEqualTo(1));
+
+      await client.setBackgroundWorker(false);
+      expect(client.backgroundWorkerEnabled, isFalse);
+      expect(await kv.read('hippo_background_worker'), 'false');
+      expect(worker.stopCount, greaterThanOrEqualTo(1));
+
+      await client.setBackgroundWorker(true);
+      expect(client.backgroundWorkerEnabled, isTrue);
+      expect(await kv.read('hippo_background_worker'), 'true');
+      expect(worker.startCount, greaterThanOrEqualTo(2));
+
+      await client.handleServerMessageForTest({'type': 'pong'});
+      await client.unpair();
+      expect(client.pairedHost, isNull);
+    },
+  );
+
+  testWidgets(
+    'OpenCode quota card hides local logs text and expands submodel reqs/tokens',
+    (tester) async {
+      final client = HippoClient(
+        store: InMemoryKvStore(),
+        alerts: NoopAlerts(),
+        biometrics: AllowBiometrics(),
+      );
+      await client.init();
+      client.pairedHost = PairingBundle(
+        version: 1,
+        hostId: 'h1',
+        hostName: 'desktop',
+        hostEd25519Pk: 'pk',
+        directUrls: ['ws://127.0.0.1:8787/ws'],
+        relayUrl: null,
+        expiresAtUnix: 9999999999,
+        pairingSecret: '',
+      );
+      client.status = ConnectionStatus.connected;
+      client.adapters = [
+        AdapterInfo(
+          id: 'opencode',
+          displayName: 'OpenCode',
+          available: true,
+          models: [
+            ModelOption(
+              id: 'opencode/deepseek-v4.1-flash-free',
+              label: 'opencode • Deepseek V4.1 Flash Free',
+            ),
+            ModelOption(
+              id: 'anthropic/claude-sonnet-4-5',
+              label: 'anthropic • Claude Sonnet 4.5',
+            ),
+          ],
+        ),
+      ];
+      client.quotas = [
+        QuotaStatus(
+          provider: 'opencode',
+          displayName: 'OpenCode',
+          remainingPercent: null,
+          usedRequestsWindow: 3,
+          estimatedTokensWindow: 41500,
+          resetAt: null,
+          confidence: 'local_usage',
+          sourceNote: 'Read from local ~/.local/share/opencode/opencode.db',
+        ),
+        QuotaStatus(
+          provider: 'opencode:opencode/deepseek-v4.1-flash-free',
+          displayName: 'OpenCode • opencode/deepseek-v4.1-flash-free',
+          remainingPercent: null,
+          usedRequestsWindow: 2,
+          estimatedTokensWindow: 19900,
+          resetAt: null,
+          confidence: 'local_usage',
+          sourceNote: '2 Hippo reqs in 5h window',
+        ),
+      ];
+
+      await tester.pumpWidget(HippoApp(client: client));
+      await tester.pumpAndSettle();
+
+      expect(find.text('LOCAL LOGS'), findsNothing);
+      expect(find.textContaining('Read from local'), findsNothing);
+      expect(find.text('3 reqs • 41.5k tokens'), findsOneWidget);
+      expect(find.text('Models (2)'), findsOneWidget);
+
+      await tester.tap(find.text('Models (2)'));
+      await tester.pumpAndSettle();
+      expect(find.text('opencode • Deepseek V4.1 Flash Free'), findsOneWidget);
+      expect(find.text('2 reqs • 19.9k tokens'), findsNothing);
+
+      await tester.tap(find.text('opencode • Deepseek V4.1 Flash Free'));
+      await tester.pumpAndSettle();
+      expect(find.text('2 reqs • 19.9k tokens'), findsOneWidget);
+    },
+  );
+
+  testWidgets('swipe down in Prompt and Code areas dispatches refresh RPCs', (
+    tester,
+  ) async {
+    final sent = <Map<String, dynamic>>[];
+    final client = HippoClient(
+      store: InMemoryKvStore(),
+      alerts: NoopAlerts(),
+      biometrics: AllowBiometrics(),
+    );
+    await client.init();
+    client.pairedHost = PairingBundle(
+      version: 1,
+      hostId: 'h1',
+      hostName: 'desktop',
+      hostEd25519Pk: 'pk',
+      directUrls: ['ws://127.0.0.1:8787/ws'],
+      relayUrl: null,
+      expiresAtUnix: 9999999999,
+      pairingSecret: '',
+    );
+    client.status = ConnectionStatus.connected;
+    client.workspaces = [
+      WorkspaceInfo(
+        id: 'ws1',
+        name: 'hippo',
+        rootPath: '/tmp/hippo',
+        ideConnected: false,
+      ),
+    ];
+    client.selectedWorkspaceId = 'ws1';
+    client.currentEntries = [
+      TreeEntry(
+        name: 'README.md',
+        path: 'README.md',
+        isDir: false,
+        sizeBytes: 128,
+      ),
+    ];
+    client.debugOnSendRpc = (msg) => sent.add(msg);
+
+    await tester.pumpWidget(HippoApp(client: client));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Prompt'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('prompt_refresh_btn')), findsNothing);
+    sent.clear();
+
+    await tester.fling(
+      find.text('Start a new chat'),
+      const Offset(0, 300),
+      1000,
+    );
+    await tester.pumpAndSettle();
+    expect(
+      sent.map((m) => m['type']),
+      containsAll(['list_workspaces', 'list_adapters', 'list_conversations']),
+    );
+
+    await tester.tap(find.text('Code'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('code_refresh_btn')), findsNothing);
+    sent.clear();
+
+    await tester.fling(find.text('README.md'), const Offset(0, 300), 1000);
+    await tester.pumpAndSettle();
+    expect(sent.map((m) => m['type']), contains('get_tree'));
+  });
 }

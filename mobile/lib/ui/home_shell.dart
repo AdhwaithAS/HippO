@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../protocol/hippo_messages.dart';
@@ -6,6 +7,7 @@ import '../services/hippo_client.dart';
 import '../theme/hippo_theme.dart';
 import 'adapter_logo.dart';
 import 'pairing_screen.dart';
+import 'widgets/code_viewer.dart';
 import 'widgets/hippo_shared_widgets.dart';
 import 'widgets/markdown_message_body.dart';
 
@@ -205,7 +207,7 @@ class _HomeShellState extends State<HomeShell> {
                             onOpenApprovals: () => setState(() => _tab = 3),
                             onOpenLink: _openChatLink,
                           ),
-                          _CodeTab(
+                          CodeTabWorkspace(
                             client: c,
                             showDiff: _codeShowDiff,
                             onShowDiffChanged: (v) =>
@@ -490,6 +492,9 @@ class _QuotaTabState extends State<_QuotaTab> {
     caseSensitive: false,
   );
 
+  bool _opencodeModelsExpanded = false;
+  final Set<String> _expandedOpencodeModels = {};
+
   String _formatTokens(int tokens) {
     if (tokens >= 1000000) return '${(tokens / 1000000).toStringAsFixed(1)}M';
     if (tokens >= 1000) return '${(tokens / 1000).toStringAsFixed(1)}k';
@@ -514,6 +519,12 @@ class _QuotaTabState extends State<_QuotaTab> {
         (key: 'agy:${m.id}', label: 'Antigravity • ${m.label}'),
       (key: 'claude', label: 'Claude Code'),
       (key: 'codex', label: 'OpenAI Codex'),
+      (key: 'opencode', label: 'OpenCode'),
+      for (final m
+          in c.adapters
+              .where((a) => a.id == 'opencode')
+              .expand((a) => a.models))
+        (key: 'opencode:${m.id}', label: 'OpenCode • ${m.label}'),
     ];
     String provider = options.first.key;
     final reqCtrl = TextEditingController(text: '30');
@@ -634,7 +645,9 @@ class _QuotaTabState extends State<_QuotaTab> {
   List<List<QuotaStatus>> _groupQuotas(List<QuotaStatus> quotas) {
     final groups = <String, List<QuotaStatus>>{};
     for (final q in quotas) {
-      final key = _isWindowQuota(q)
+      final key = q.provider == 'opencode' || q.provider.startsWith('opencode:')
+          ? 'opencode_group'
+          : _isWindowQuota(q)
           ? 'window:${_quotaTitle(q)}'
           : 'single:${q.provider}';
       groups.putIfAbsent(key, () => <QuotaStatus>[]).add(q);
@@ -672,10 +685,20 @@ class _QuotaTabState extends State<_QuotaTab> {
         .replaceAll(_liveNoteBulletRe, '')
         .replaceAll(_liveNoteRe, '')
         .trim();
-    return note.isEmpty ? null : note;
+    if (note.isEmpty || note.toLowerCase().startsWith('read from local ')) {
+      return null;
+    }
+    return note;
   }
 
   Widget _buildQuotaCard(ThemeData theme, List<QuotaStatus> items) {
+    final isOpenCodeGroup = items.any(
+      (q) => q.provider == 'opencode' || q.provider.startsWith('opencode:'),
+    );
+    if (isOpenCodeGroup) {
+      return _buildOpenCodeQuotaCard(theme, items);
+    }
+
     final sorted = [...items]
       ..sort((a, b) => _windowOrder(a).compareTo(_windowOrder(b)));
     final showWindowLabels = sorted.any(_isWindowQuota);
@@ -705,7 +728,8 @@ class _QuotaTabState extends State<_QuotaTab> {
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
-                if (sorted.first.confidence != 'exact') ...[
+                if (sorted.first.confidence != 'exact' &&
+                    sorted.first.confidence != 'local_usage') ...[
                   const SizedBox(width: HippoSpacing.s8),
                   Container(
                     padding: const EdgeInsets.symmetric(
@@ -740,6 +764,207 @@ class _QuotaTabState extends State<_QuotaTab> {
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildOpenCodeQuotaCard(ThemeData theme, List<QuotaStatus> items) {
+    final mainItem =
+        items.where((q) => q.provider == 'opencode').firstOrNull ?? items.first;
+    final quotaByModel = <String, QuotaStatus>{};
+    for (final q in items) {
+      if (q.provider.startsWith('opencode:')) {
+        quotaByModel[q.provider.substring('opencode:'.length)] = q;
+      }
+    }
+
+    final adapterModels = widget.client.adapters
+        .where((a) => a.id == 'opencode')
+        .expand((a) => a.models)
+        .toList();
+    final submodels = <({String id, String label, QuotaStatus? quota})>[];
+    final seenIds = <String>{};
+
+    for (final m in adapterModels) {
+      if (seenIds.add(m.id)) {
+        submodels.add((id: m.id, label: m.label, quota: quotaByModel[m.id]));
+      }
+    }
+    for (final entry in quotaByModel.entries) {
+      if (seenIds.add(entry.key)) {
+        final rawLabel = entry.value.displayName
+            .replaceFirst('OpenCode • ', '')
+            .trim();
+        submodels.add((
+          id: entry.key,
+          label: rawLabel.isEmpty ? entry.key : rawLabel,
+          quota: entry.value,
+        ));
+      }
+    }
+    submodels.sort((a, b) {
+      final aUsed =
+          (a.quota?.usedRequestsWindow ?? 0) > 0 ||
+          (a.quota?.estimatedTokensWindow ?? 0) > 0;
+      final bUsed =
+          (b.quota?.usedRequestsWindow ?? 0) > 0 ||
+          (b.quota?.estimatedTokensWindow ?? 0) > 0;
+      if (aUsed != bUsed) return aUsed ? -1 : 1;
+      return a.label.compareTo(b.label);
+    });
+
+    return Card(
+      child: Padding(
+        padding: HippoSpacing.p16,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const AdapterLogo(adapterId: 'opencode', size: 24),
+                const SizedBox(width: HippoSpacing.s8),
+                Expanded(
+                  child: Text(
+                    'OpenCode',
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                if (mainItem.confidence != 'exact' &&
+                    mainItem.confidence != 'local_usage') ...[
+                  const SizedBox(width: HippoSpacing.s8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: HippoSpacing.s8,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: theme.dividerColor),
+                    ),
+                    child: Text(
+                      _confidenceLabel(mainItem.confidence),
+                      style: theme.textTheme.labelSmall,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+            const SizedBox(height: HippoSpacing.s16),
+            _buildQuotaWindow(theme, mainItem, showLabel: false),
+            if (submodels.isNotEmpty) ...[
+              const SizedBox(height: HippoSpacing.s16),
+              Divider(height: 1, color: theme.dividerColor),
+              InkWell(
+                borderRadius: BorderRadius.circular(8),
+                onTap: () => setState(
+                  () => _opencodeModelsExpanded = !_opencodeModelsExpanded,
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 10),
+                  child: Row(
+                    children: [
+                      for (final m in submodels.take(4)) ...[
+                        AdapterLogo(adapterId: 'opencode:${m.id}', size: 16),
+                        const SizedBox(width: 4),
+                      ],
+                      const SizedBox(width: 4),
+                      Expanded(
+                        child: Text(
+                          'Models (${submodels.length})',
+                          style: theme.textTheme.labelLarge?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      Icon(
+                        _opencodeModelsExpanded
+                            ? Icons.expand_less
+                            : Icons.expand_more,
+                        size: 18,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              if (_opencodeModelsExpanded)
+                for (final m in submodels) ...[
+                  _buildOpenCodeSubmodelRow(theme, m),
+                ],
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildOpenCodeSubmodelRow(
+    ThemeData theme,
+    ({String id, String label, QuotaStatus? quota}) item,
+  ) {
+    final isExpanded = _expandedOpencodeModels.contains(item.id);
+    final reqs = item.quota?.usedRequestsWindow ?? 0;
+    final tokens = item.quota?.estimatedTokensWindow ?? 0;
+    final pct = item.quota?.remainingPercent;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        InkWell(
+          borderRadius: BorderRadius.circular(8),
+          onTap: () => setState(() {
+            if (isExpanded) {
+              _expandedOpencodeModels.remove(item.id);
+            } else {
+              _expandedOpencodeModels.add(item.id);
+            }
+          }),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
+            child: Row(
+              children: [
+                AdapterLogo(adapterId: 'opencode:${item.id}', size: 18),
+                const SizedBox(width: HippoSpacing.s8),
+                Expanded(
+                  child: Text(
+                    item.label,
+                    style: theme.textTheme.bodyMedium,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                Icon(
+                  isExpanded ? Icons.expand_less : Icons.expand_more,
+                  size: 16,
+                  color: theme.colorScheme.onSurface.withValues(alpha: 0.65),
+                ),
+              ],
+            ),
+          ),
+        ),
+        if (isExpanded)
+          Padding(
+            padding: const EdgeInsets.only(left: 30, right: 4, bottom: 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (pct != null) ...[
+                  _DecreasingQuotaBar(percent: pct),
+                  const SizedBox(height: 6),
+                ],
+                Text(
+                  '$reqs reqs • ${_formatTokens(tokens)} tokens'
+                  '${pct != null ? ' • ${pct.toStringAsFixed(0)}% left' : ''}',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurface.withValues(alpha: 0.78),
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ],
+            ),
+          ),
+      ],
     );
   }
 
@@ -806,7 +1031,7 @@ class _QuotaTabState extends State<_QuotaTab> {
           const SizedBox(height: HippoSpacing.s8),
           _CountdownText(resetAt: q.resetAt!, style: theme.textTheme.bodySmall),
         ],
-        if (hasUsage) ...[
+        if (hasUsage || q.remainingPercent == null) ...[
           const SizedBox(height: HippoSpacing.s8),
           Text(
             '${q.usedRequestsWindow} reqs • ${_formatTokens(q.estimatedTokensWindow)} tokens',
@@ -835,10 +1060,16 @@ class _QuotaTabState extends State<_QuotaTab> {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text(
-                    'Active Tools & Quotas',
-                    style: theme.textTheme.labelLarge?.copyWith(
-                      color: theme.colorScheme.onSurface.withValues(alpha: 0.7),
+                  Expanded(
+                    child: Text(
+                      'Active Tools & Quotas',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelLarge?.copyWith(
+                        color: theme.colorScheme.onSurface.withValues(
+                          alpha: 0.7,
+                        ),
+                      ),
                     ),
                   ),
                   TextButton.icon(
@@ -1496,91 +1727,95 @@ class _PromptTabState extends State<_PromptTab> {
     final c = widget.client;
     final recent = c.conversations.take(5).toList();
 
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(
-        HippoSpacing.s16,
-        HippoSpacing.s24,
-        HippoSpacing.s16,
-        HippoSpacing.s16,
-      ),
-      children: [
-        Text(
-          'Start a new chat',
-          style: theme.textTheme.headlineSmall?.copyWith(
-            fontWeight: FontWeight.w700,
-            letterSpacing: -0.4,
-          ),
+    return RefreshIndicator(
+      onRefresh: c.refreshPromptArea,
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(
+          HippoSpacing.s16,
+          HippoSpacing.s24,
+          HippoSpacing.s16,
+          HippoSpacing.s16,
         ),
-        const SizedBox(height: HippoSpacing.s8),
-        Text(
-          'Choose an AI tool or open a previous chat below.',
-          style: theme.textTheme.bodyMedium?.copyWith(
-            color: theme.colorScheme.onSurface.withValues(alpha: 0.65),
-            height: 1.4,
-          ),
-        ),
-        const SizedBox(height: HippoSpacing.s24),
-        _sectionLabel(theme, 'AI TOOL'),
-        const SizedBox(height: HippoSpacing.s8),
-        if (c.adapters.isEmpty)
+        children: [
           Text(
-            'Connect to your workstation to load AI tools.',
+            'Start a new chat',
+            style: theme.textTheme.headlineSmall?.copyWith(
+              fontWeight: FontWeight.w700,
+              letterSpacing: -0.4,
+            ),
+          ),
+          const SizedBox(height: HippoSpacing.s8),
+          Text(
+            'Choose an AI tool or open a previous chat below.',
             style: theme.textTheme.bodyMedium?.copyWith(
               color: theme.colorScheme.onSurface.withValues(alpha: 0.65),
+              height: 1.4,
             ),
-          )
-        else
-          _buildAdapterDropdown(theme),
-        const SizedBox(height: HippoSpacing.s24),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            _sectionLabel(theme, 'PREVIOUS CHATS'),
-            if (c.conversations.length > recent.length)
-              TextButton(
-                onPressed: _pickConversation,
-                child: const Text('View all'),
+          ),
+          const SizedBox(height: HippoSpacing.s24),
+          _sectionLabel(theme, 'AI TOOL'),
+          const SizedBox(height: HippoSpacing.s8),
+          if (c.adapters.isEmpty)
+            Text(
+              'Connect to your workstation to load AI tools.',
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: theme.colorScheme.onSurface.withValues(alpha: 0.65),
               ),
-          ],
-        ),
-        const SizedBox(height: HippoSpacing.s8),
-        if (recent.isEmpty)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: HippoSpacing.s8),
-            child: Row(
-              children: [
-                Icon(
-                  Icons.chat_bubble_outline,
-                  size: 18,
-                  color: theme.colorScheme.onSurface.withValues(alpha: 0.45),
+            )
+          else
+            _buildAdapterDropdown(theme),
+          const SizedBox(height: HippoSpacing.s24),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              _sectionLabel(theme, 'PREVIOUS CHATS'),
+              if (c.conversations.length > recent.length)
+                TextButton(
+                  onPressed: _pickConversation,
+                  child: const Text('View all'),
                 ),
-                const SizedBox(width: HippoSpacing.s8),
-                Expanded(
-                  child: Text(
-                    'No previous chats yet.',
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: theme.colorScheme.onSurface.withValues(
-                        alpha: 0.65,
+            ],
+          ),
+          const SizedBox(height: HippoSpacing.s8),
+          if (recent.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: HippoSpacing.s8),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.chat_bubble_outline,
+                    size: 18,
+                    color: theme.colorScheme.onSurface.withValues(alpha: 0.45),
+                  ),
+                  const SizedBox(width: HippoSpacing.s8),
+                  Expanded(
+                    child: Text(
+                      'No previous chats yet.',
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: theme.colorScheme.onSurface.withValues(
+                          alpha: 0.65,
+                        ),
                       ),
                     ),
                   ),
-                ),
-              ],
-            ),
-          )
-        else
-          Card(
-            clipBehavior: Clip.antiAlias,
-            child: Column(
-              children: [
-                for (var i = 0; i < recent.length; i++) ...[
-                  if (i > 0) Divider(height: 1, color: theme.dividerColor),
-                  _buildConversationTile(theme, recent[i]),
                 ],
-              ],
+              ),
+            )
+          else
+            Card(
+              clipBehavior: Clip.antiAlias,
+              child: Column(
+                children: [
+                  for (var i = 0; i < recent.length; i++) ...[
+                    if (i > 0) Divider(height: 1, color: theme.dividerColor),
+                    _buildConversationTile(theme, recent[i]),
+                  ],
+                ],
+              ),
             ),
-          ),
-      ],
+        ],
+      ),
     );
   }
 
@@ -1944,200 +2179,217 @@ class _PromptTabState extends State<_PromptTab> {
             Expanded(
               child: c.promptHistory.isEmpty
                   ? _buildLanding(theme)
-                  : ListView.separated(
-                      controller: _scrollCtrl,
-                      padding: const EdgeInsets.fromLTRB(
-                        HippoSpacing.s16,
-                        HippoSpacing.s8,
-                        HippoSpacing.s16,
-                        HippoSpacing.s24,
-                      ),
-                      itemCount: c.promptHistory.length,
-                      separatorBuilder: (_, _) =>
-                          const SizedBox(height: HippoSpacing.s24),
-                      itemBuilder: (context, i) {
-                        final turn = c.promptHistory[i];
-                        final textOut = turn.output.toString();
-                        final maxBubbleWidth =
-                            MediaQuery.of(context).size.width * 0.82;
-                        final turnBusy =
-                            turn.status == 'running' ||
-                            turn.status == 'waiting_approval';
-                        final turnFinished = !turnBusy;
-                        return Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            Align(
-                              alignment: Alignment.centerRight,
-                              child: Container(
-                                constraints: BoxConstraints(
-                                  maxWidth: maxBubbleWidth,
-                                ),
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: HippoSpacing.s16,
-                                  vertical: 12,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: theme.colorScheme.primary.withValues(
-                                    alpha: 0.11,
+                  : RefreshIndicator(
+                      onRefresh: c.refreshPromptArea,
+                      child: ListView.separated(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        controller: _scrollCtrl,
+                        padding: const EdgeInsets.fromLTRB(
+                          HippoSpacing.s16,
+                          HippoSpacing.s8,
+                          HippoSpacing.s16,
+                          HippoSpacing.s24,
+                        ),
+                        itemCount: c.promptHistory.length,
+                        separatorBuilder: (_, _) =>
+                            const SizedBox(height: HippoSpacing.s24),
+                        itemBuilder: (context, i) {
+                          final turn = c.promptHistory[i];
+                          final textOut = turn.output.toString();
+                          final maxBubbleWidth =
+                              MediaQuery.of(context).size.width * 0.82;
+                          final turnBusy =
+                              turn.status == 'running' ||
+                              turn.status == 'waiting_approval';
+                          final turnFinished = !turnBusy;
+                          return Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Align(
+                                alignment: Alignment.centerRight,
+                                child: Container(
+                                  constraints: BoxConstraints(
+                                    maxWidth: maxBubbleWidth,
                                   ),
-                                  borderRadius: const BorderRadius.only(
-                                    topLeft: Radius.circular(20),
-                                    topRight: Radius.circular(20),
-                                    bottomLeft: Radius.circular(20),
-                                    bottomRight: Radius.circular(4),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: HippoSpacing.s16,
+                                    vertical: 12,
                                   ),
-                                ),
-                                child: Text(
-                                  turn.prompt,
-                                  style: theme.textTheme.bodyMedium?.copyWith(
-                                    height: 1.4,
+                                  decoration: BoxDecoration(
+                                    color: theme.colorScheme.primary.withValues(
+                                      alpha: 0.11,
+                                    ),
+                                    borderRadius: const BorderRadius.only(
+                                      topLeft: Radius.circular(20),
+                                      topRight: Radius.circular(20),
+                                      bottomLeft: Radius.circular(20),
+                                      bottomRight: Radius.circular(4),
+                                    ),
+                                  ),
+                                  child: Text(
+                                    turn.prompt,
+                                    style: theme.textTheme.bodyMedium?.copyWith(
+                                      height: 1.4,
+                                    ),
                                   ),
                                 ),
                               ),
-                            ),
-                            const SizedBox(height: HippoSpacing.s16),
-                            Row(
-                              children: [
-                                AdapterLogo(adapterId: turn.adapter, size: 24),
-                                const SizedBox(width: HippoSpacing.s8),
-                                Expanded(
-                                  child: Row(
-                                    children: [
-                                      Flexible(
-                                        child: Text(
-                                          [
-                                            _adapterLabel(c, turn.adapter),
-                                            if (turn.model != null)
-                                              c.modelLabelFor(
-                                                    turn.adapter,
-                                                    turn.model,
-                                                  ) ??
-                                                  turn.model!,
-                                          ].join(' • '),
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: theme.textTheme.labelLarge
-                                              ?.copyWith(
-                                                fontWeight: FontWeight.w600,
-                                              ),
+                              const SizedBox(height: HippoSpacing.s16),
+                              Row(
+                                children: [
+                                  AdapterLogo(
+                                    adapterId: turn.adapter,
+                                    size: 24,
+                                  ),
+                                  const SizedBox(width: HippoSpacing.s8),
+                                  Expanded(
+                                    child: Row(
+                                      children: [
+                                        Flexible(
+                                          child: Text(
+                                            [
+                                              _adapterLabel(c, turn.adapter),
+                                              if (turn.model != null)
+                                                c.modelLabelFor(
+                                                      turn.adapter,
+                                                      turn.model,
+                                                    ) ??
+                                                    turn.model!,
+                                            ].join(' • '),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: theme.textTheme.labelLarge
+                                                ?.copyWith(
+                                                  fontWeight: FontWeight.w600,
+                                                ),
+                                          ),
                                         ),
+                                        const SizedBox(width: HippoSpacing.s8),
+                                        _buildTurnStatusBadge(
+                                          theme,
+                                          turn.status,
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  if (textOut.isNotEmpty)
+                                    IconButton(
+                                      visualDensity: VisualDensity.compact,
+                                      iconSize: 16,
+                                      padding: EdgeInsets.zero,
+                                      constraints: const BoxConstraints(
+                                        minWidth: 28,
+                                        minHeight: 28,
                                       ),
-                                      const SizedBox(width: HippoSpacing.s8),
-                                      _buildTurnStatusBadge(theme, turn.status),
-                                    ],
+                                      tooltip: 'Copy output',
+                                      onPressed: () {
+                                        Clipboard.setData(
+                                          ClipboardData(text: textOut),
+                                        );
+                                        ScaffoldMessenger.of(
+                                          context,
+                                        ).showSnackBar(
+                                          const SnackBar(
+                                            content: Text('Copied output'),
+                                          ),
+                                        );
+                                      },
+                                      icon: const Icon(Icons.copy_outlined),
+                                    ),
+                                ],
+                              ),
+                              if (turn.tools.isNotEmpty) ...[
+                                const SizedBox(height: HippoSpacing.s8),
+                                Padding(
+                                  padding: const EdgeInsets.only(left: 32),
+                                  child: _CollapsibleToolsList(
+                                    key: ValueKey(
+                                      'turn_tools_${turn.requestId}',
+                                    ),
+                                    requestId: turn.requestId,
+                                    tools: turn.tools,
                                   ),
                                 ),
-                                if (textOut.isNotEmpty)
-                                  IconButton(
-                                    visualDensity: VisualDensity.compact,
-                                    iconSize: 16,
-                                    padding: EdgeInsets.zero,
-                                    constraints: const BoxConstraints(
-                                      minWidth: 28,
-                                      minHeight: 28,
-                                    ),
-                                    tooltip: 'Copy output',
-                                    onPressed: () {
-                                      Clipboard.setData(
-                                        ClipboardData(text: textOut),
-                                      );
-                                      ScaffoldMessenger.of(
-                                        context,
-                                      ).showSnackBar(
-                                        const SnackBar(
-                                          content: Text('Copied output'),
-                                        ),
-                                      );
-                                    },
-                                    icon: const Icon(Icons.copy_outlined),
-                                  ),
                               ],
-                            ),
-                            if (turn.tools.isNotEmpty) ...[
                               const SizedBox(height: HippoSpacing.s8),
                               Padding(
                                 padding: const EdgeInsets.only(left: 32),
-                                child: _CollapsibleToolsList(
-                                  key: ValueKey('turn_tools_${turn.requestId}'),
-                                  requestId: turn.requestId,
-                                  tools: turn.tools,
-                                ),
-                              ),
-                            ],
-                            const SizedBox(height: HippoSpacing.s8),
-                            Padding(
-                              padding: const EdgeInsets.only(left: 32),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  if (textOut.isEmpty && turnBusy) ...[
-                                    const LinearProgressIndicator(minHeight: 2),
-                                    const SizedBox(height: HippoSpacing.s8),
-                                    if (turn.status == 'running')
-                                      _StreamingIndicatorRow(
-                                        key: ValueKey(
-                                          'turn_streaming_${turn.requestId}',
-                                        ),
-                                        label:
-                                            'Thinking & streaming response...',
-                                      )
-                                    else
-                                      Text(
-                                        'Waiting for approval...',
-                                        style: theme.textTheme.bodySmall
-                                            ?.copyWith(
-                                              color: theme.colorScheme.onSurface
-                                                  .withValues(alpha: 0.65),
-                                            ),
+                                child: Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    if (textOut.isEmpty && turnBusy) ...[
+                                      const LinearProgressIndicator(
+                                        minHeight: 2,
                                       ),
-                                  ] else ...[
-                                    MarkdownMessageBody(
-                                      text: textOut.isNotEmpty
-                                          ? textOut
-                                          : 'Completed (${turn.status}) with no text output.',
-                                      onLinkTap: widget.onOpenLink,
-                                    ),
-                                    if (turn.status == 'running') ...[
                                       const SizedBox(height: HippoSpacing.s8),
-                                      _StreamingIndicatorRow(
-                                        key: ValueKey(
-                                          'turn_streaming_${turn.requestId}',
+                                      if (turn.status == 'running')
+                                        _StreamingIndicatorRow(
+                                          key: ValueKey(
+                                            'turn_streaming_${turn.requestId}',
+                                          ),
+                                          label:
+                                              'Thinking & streaming response...',
+                                        )
+                                      else
+                                        Text(
+                                          'Waiting for approval...',
+                                          style: theme.textTheme.bodySmall
+                                              ?.copyWith(
+                                                color: theme
+                                                    .colorScheme
+                                                    .onSurface
+                                                    .withValues(alpha: 0.65),
+                                              ),
                                         ),
-                                        label: 'Streaming response...',
+                                    ] else ...[
+                                      MarkdownMessageBody(
+                                        text: textOut.isNotEmpty
+                                            ? textOut
+                                            : 'Completed (${turn.status}) with no text output.',
+                                        onLinkTap: widget.onOpenLink,
+                                      ),
+                                      if (turn.status == 'running') ...[
+                                        const SizedBox(height: HippoSpacing.s8),
+                                        _StreamingIndicatorRow(
+                                          key: ValueKey(
+                                            'turn_streaming_${turn.requestId}',
+                                          ),
+                                          label: 'Streaming response...',
+                                        ),
+                                      ],
+                                    ],
+                                    if (turn.status == 'waiting_approval') ...[
+                                      const SizedBox(height: HippoSpacing.s16),
+                                      Align(
+                                        alignment: Alignment.centerRight,
+                                        child: FilledButton.tonalIcon(
+                                          onPressed: widget.onOpenApprovals,
+                                          icon: const Icon(
+                                            Icons.verified_user_outlined,
+                                            size: 18,
+                                          ),
+                                          label: const Text('Review Approval'),
+                                        ),
+                                      ),
+                                    ],
+                                    if (turnFinished) ...[
+                                      const SizedBox(height: HippoSpacing.s8),
+                                      _TurnTimingFooter(
+                                        key: ValueKey(
+                                          'turn_timing_${turn.requestId}',
+                                        ),
+                                        startedAt: turn.startedAt,
+                                        duration: turn.duration,
                                       ),
                                     ],
                                   ],
-                                  if (turn.status == 'waiting_approval') ...[
-                                    const SizedBox(height: HippoSpacing.s16),
-                                    Align(
-                                      alignment: Alignment.centerRight,
-                                      child: FilledButton.tonalIcon(
-                                        onPressed: widget.onOpenApprovals,
-                                        icon: const Icon(
-                                          Icons.verified_user_outlined,
-                                          size: 18,
-                                        ),
-                                        label: const Text('Review Approval'),
-                                      ),
-                                    ),
-                                  ],
-                                  if (turnFinished) ...[
-                                    const SizedBox(height: HippoSpacing.s8),
-                                    _TurnTimingFooter(
-                                      key: ValueKey(
-                                        'turn_timing_${turn.requestId}',
-                                      ),
-                                      startedAt: turn.startedAt,
-                                      duration: turn.duration,
-                                    ),
-                                  ],
-                                ],
+                                ),
                               ),
-                            ),
-                          ],
-                        );
-                      },
+                            ],
+                          );
+                        },
+                      ),
                     ),
             ),
             SafeArea(
@@ -2154,24 +2406,33 @@ class _PromptTabState extends State<_PromptTab> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     if (showLanding) ...[
-                      SingleChildScrollView(
+                      LayoutBuilder(
                         key: const ValueKey('landing_composer_controls'),
-                        scrollDirection: Axis.horizontal,
-                        child: Row(
-                          children: [
-                            _PillChip(
-                              icon: Icons.auto_awesome_outlined,
-                              label: c.selectedModelLabel ?? 'Default model',
-                              onTap: _pickModel,
-                            ),
-                            const SizedBox(width: HippoSpacing.s8),
-                            _PillChip(
-                              icon: Icons.shield_outlined,
-                              label: _mode.label,
-                              onTap: _pickMode,
-                            ),
-                          ],
-                        ),
+                        builder: (context, constraints) {
+                          final pillWidth = math.min(
+                            164.0,
+                            (constraints.maxWidth - HippoSpacing.s8) / 2,
+                          );
+                          return Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              _PillChip(
+                                key: const ValueKey('landing_model_pill'),
+                                width: pillWidth,
+                                icon: Icons.auto_awesome_outlined,
+                                label: c.selectedModelLabel ?? 'Default model',
+                                onTap: _pickModel,
+                              ),
+                              _PillChip(
+                                key: const ValueKey('landing_mode_pill'),
+                                width: pillWidth,
+                                icon: Icons.shield_outlined,
+                                label: _mode.label,
+                                onTap: _pickMode,
+                              ),
+                            ],
+                          );
+                        },
                       ),
                       const SizedBox(height: HippoSpacing.s8),
                     ],
@@ -2257,11 +2518,14 @@ class _PillChip extends StatelessWidget {
   final IconData icon;
   final String label;
   final VoidCallback onTap;
+  final double? width;
 
   const _PillChip({
+    super.key,
     required this.icon,
     required this.label,
     required this.onTap,
+    this.width,
   });
 
   @override
@@ -2271,29 +2535,38 @@ class _PillChip extends StatelessWidget {
       borderRadius: BorderRadius.circular(20),
       onTap: onTap,
       child: Container(
-        padding: const EdgeInsets.symmetric(
-          horizontal: HippoSpacing.s16 / 1.3,
-          vertical: 6,
-        ),
+        width: width,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
         decoration: BoxDecoration(
           color: theme.colorScheme.surface,
           borderRadius: BorderRadius.circular(20),
           border: Border.all(color: theme.dividerColor),
         ),
         child: Row(
-          mainAxisSize: MainAxisSize.min,
+          mainAxisSize: width != null ? MainAxisSize.max : MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.center,
           children: [
             Icon(icon, size: 15),
-            const SizedBox(width: HippoSpacing.s8),
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 160),
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.labelMedium,
+            const SizedBox(width: 6),
+            if (width != null)
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.labelMedium,
+                ),
+              )
+            else
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 160),
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.labelMedium,
+                ),
               ),
-            ),
           ],
         ),
       ),
@@ -2656,195 +2929,6 @@ class _TurnTimingFooter extends StatelessWidget {
             ],
           ),
       ],
-    );
-  }
-}
-
-class _CodeTab extends StatefulWidget {
-  final HippoClient client;
-  final bool showDiff;
-  final ValueChanged<bool> onShowDiffChanged;
-  const _CodeTab({
-    required this.client,
-    required this.showDiff,
-    required this.onShowDiffChanged,
-  });
-
-  @override
-  State<_CodeTab> createState() => _CodeTabState();
-}
-
-class _CodeTabState extends State<_CodeTab> {
-  final _editCtrl = TextEditingController();
-  String? _loadedSha;
-
-  @override
-  void dispose() {
-    _editCtrl.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final c = widget.client;
-    return ListenableBuilder(
-      listenable: c.codeNotifier,
-      builder: (context, _) {
-        final theme = Theme.of(context);
-        final file = c.openFile;
-        if (file != null && _loadedSha != file.sha256) {
-          _loadedSha = file.sha256;
-          _editCtrl.text = file.content;
-        }
-
-        return Padding(
-          padding: HippoSpacing.p16,
-          child: Column(
-            children: [
-              Row(
-                children: [
-                  OutlinedButton.icon(
-                    icon: const Icon(Icons.folder_outlined, size: 18),
-                    label: Text(
-                      c.currentTreePath.isEmpty ? 'Root' : c.currentTreePath,
-                    ),
-                    onPressed: () {
-                      widget.onShowDiffChanged(false);
-                      c.openFile = null;
-                      _loadedSha = null;
-                      c.loadTree('');
-                    },
-                  ),
-                  const Spacer(),
-                  SegmentedButton<bool>(
-                    showSelectedIcon: false,
-                    segments: const [
-                      ButtonSegment(value: false, label: Text('Files')),
-                      ButtonSegment(value: true, label: Text('Diff')),
-                    ],
-                    selected: {widget.showDiff},
-                    onSelectionChanged: (s) {
-                      widget.onShowDiffChanged(s.first);
-                      if (s.first) c.loadDiff();
-                    },
-                  ),
-                ],
-              ),
-              const SizedBox(height: HippoSpacing.s16),
-              if (widget.showDiff)
-                Expanded(
-                  child: Container(
-                    width: double.infinity,
-                    padding: HippoSpacing.p16,
-                    decoration: BoxDecoration(
-                      color: theme.colorScheme.surface,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: theme.dividerColor),
-                    ),
-                    child: SingleChildScrollView(
-                      child: SelectableText(
-                        (c.currentDiff == null || c.currentDiff!.isEmpty)
-                            ? 'Clean working tree.'
-                            : c.currentDiff!,
-                        style: const TextStyle(
-                          fontFamily: 'monospace',
-                          fontSize: 12,
-                        ),
-                      ),
-                    ),
-                  ),
-                )
-              else if (file != null)
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              file.path,
-                              style: theme.textTheme.titleSmall,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                          if (file.dirtyInIde) ...[
-                            const Chip(label: Text('Unsaved in IDE')),
-                            const SizedBox(width: HippoSpacing.s8),
-                          ],
-                          IconButton(
-                            icon: const Icon(Icons.save_outlined),
-                            tooltip: 'Save edit',
-                            onPressed: () => c.saveOpenFile(_editCtrl.text),
-                          ),
-                          IconButton(
-                            icon: const Icon(Icons.close),
-                            onPressed: () {
-                              c.openFile = null;
-                              _loadedSha = null;
-                              setState(() {});
-                            },
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: HippoSpacing.s8),
-                      Expanded(
-                        child: TextField(
-                          controller: _editCtrl,
-                          maxLines: null,
-                          expands: true,
-                          style: const TextStyle(
-                            fontFamily: 'monospace',
-                            fontSize: 12,
-                            height: 1.45,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                )
-              else
-                Expanded(
-                  child: Container(
-                    decoration: BoxDecoration(
-                      color: theme.colorScheme.surface,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: theme.dividerColor),
-                    ),
-                    child: ListView.separated(
-                      itemCount: c.currentEntries.length,
-                      separatorBuilder: (_, _) =>
-                          Divider(height: 1, color: theme.dividerColor),
-                      itemBuilder: (context, i) {
-                        final entry = c.currentEntries[i];
-                        return ListTile(
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: HippoSpacing.s16,
-                            vertical: 0,
-                          ),
-                          leading: Icon(
-                            entry.isDir
-                                ? Icons.folder_outlined
-                                : Icons.description_outlined,
-                            size: 20,
-                          ),
-                          title: Text(entry.name),
-                          onTap: () {
-                            if (entry.isDir) {
-                              c.loadTree(entry.path);
-                            } else {
-                              c.readFile(entry.path);
-                            }
-                          },
-                        );
-                      },
-                    ),
-                  ),
-                ),
-            ],
-          ),
-        );
-      },
     );
   }
 }
