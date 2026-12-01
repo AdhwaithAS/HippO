@@ -49,6 +49,45 @@ class CodeTabWorkspace extends StatefulWidget {
 }
 
 class _CodeTabWorkspaceState extends State<CodeTabWorkspace> {
+  late final PageController _pageCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _pageCtrl = PageController(initialPage: widget.showDiff ? 1 : 0);
+  }
+
+  @override
+  void didUpdateWidget(covariant CodeTabWorkspace oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.showDiff != widget.showDiff && _pageCtrl.hasClients) {
+      final targetPage = widget.showDiff ? 1 : 0;
+      final currentPage = _pageCtrl.page?.round();
+      if (currentPage != targetPage) {
+        _pageCtrl.animateToPage(
+          targetPage,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+        );
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _pageCtrl.dispose();
+    super.dispose();
+  }
+
+  void _setShowDiff(bool wantDiff) {
+    if (wantDiff != widget.showDiff) {
+      widget.onShowDiffChanged(wantDiff);
+    }
+    if (wantDiff && !widget.client.gitHistoryLoading) {
+      widget.client.loadDiff();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = widget.client;
@@ -118,13 +157,7 @@ class _CodeTabWorkspaceState extends State<CodeTabWorkspace> {
                         ),
                       ],
                       selected: {widget.showDiff},
-                      onSelectionChanged: (s) {
-                        final wantDiff = s.first;
-                        widget.onShowDiffChanged(wantDiff);
-                        if (wantDiff && !c.gitHistoryLoading) {
-                          c.loadDiff();
-                        }
-                      },
+                      onSelectionChanged: (s) => _setShowDiff(s.first),
                     ),
                   ),
                 ],
@@ -132,21 +165,26 @@ class _CodeTabWorkspaceState extends State<CodeTabWorkspace> {
             ),
             Divider(height: 1, color: theme.dividerColor),
             Expanded(
-              child: widget.showDiff
-                  ? GitDiffExplorer(
-                      client: c,
-                      onOpenInCodeViewer: (path, targetLine) async {
-                        widget.onShowDiffChanged(false);
-                        await c.readFile(path, targetLine: targetLine);
-                      },
-                    )
-                  : _FilesAndCodeArea(
-                      client: c,
-                      onOpenDiffForFile: () {
-                        widget.onShowDiffChanged(true);
-                        c.loadDiff();
-                      },
-                    ),
+              child: PageView(
+                controller: _pageCtrl,
+                onPageChanged: (page) => _setShowDiff(page == 1),
+                children: [
+                  _FilesAndCodeArea(
+                    client: c,
+                    onOpenDiffForFile: () {
+                      widget.onShowDiffChanged(true);
+                      c.loadDiff();
+                    },
+                  ),
+                  GitDiffExplorer(
+                    client: c,
+                    onOpenInCodeViewer: (path, targetLine) async {
+                      widget.onShowDiffChanged(false);
+                      await c.readFile(path, targetLine: targetLine);
+                    },
+                  ),
+                ],
+              ),
             ),
           ],
         );
