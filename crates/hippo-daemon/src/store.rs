@@ -88,6 +88,50 @@ impl Store {
         Ok(res)
     }
 
+    pub fn import_external_conversation(
+        &self,
+        id: &str,
+        workspace_id: &str,
+        adapter: &str,
+        title: &str,
+        external_session_id: &str,
+    ) -> Result<()> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare_cached(
+            "INSERT OR IGNORE INTO conversations (id, workspace_id, adapter, title, external_session_id, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        )?;
+        stmt.execute(params![
+            id,
+            workspace_id,
+            adapter,
+            make_chat_title(title),
+            external_session_id,
+            now
+        ])?;
+        Ok(())
+    }
+
+    pub fn list_external_session_ids(
+        &self,
+        workspace_id: &str,
+    ) -> Result<std::collections::HashSet<String>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare_cached(
+            "SELECT external_session_id FROM conversations
+             WHERE workspace_id = ?1 AND external_session_id IS NOT NULL",
+        )?;
+        let rows = stmt.query_map(params![workspace_id], |r| r.get::<_, String>(0))?;
+        let mut out = std::collections::HashSet::new();
+        for id in rows.flatten() {
+            if !id.trim().is_empty() {
+                out.insert(id);
+            }
+        }
+        Ok(out)
+    }
+
     pub fn set_conversation_external_id(
         &self,
         conversation_id: &str,

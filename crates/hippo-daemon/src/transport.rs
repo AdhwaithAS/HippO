@@ -8,7 +8,10 @@ use crate::{
     quota::QuotaManager,
     runner::JobRunner,
     store::Store,
-    workspace::{git_diff, list_tree, read_file_checked, write_file_optimistic},
+    workspace::{
+        git_commit_file_diff, git_diff, git_history, git_working_file_diff, list_tree,
+        read_file_checked, write_file_optimistic,
+    },
 };
 use axum::{
     extract::{
@@ -713,6 +716,63 @@ where
     }
 }
 
+async fn merge_ide_conversations(
+    state: &DaemonState,
+    workspace_id: &str,
+    mut list: Vec<hippo_proto::ConversationSummary>,
+    known_external_ids: std::collections::HashSet<String>,
+) -> Vec<hippo_proto::ConversationSummary> {
+    let Some(ws) = state.find_workspace(workspace_id).await else {
+        return list;
+    };
+    let ws_id = workspace_id.to_string();
+    let root = ws.root_path.clone();
+    let root_oc = ws.root_path.clone();
+    let known_oc = known_external_ids.clone();
+    let (ide_items, oc_items) = tokio::join!(
+        tokio::task::spawn_blocking(move || {
+            crate::agy_history::list_workspace_ide_conversations(&root, &known_external_ids)
+        }),
+        tokio::task::spawn_blocking(move || {
+            crate::opencode_history::list_workspace_opencode_sessions(&root_oc, &known_oc)
+        })
+    );
+
+    for item in ide_items.unwrap_or_default() {
+        list.push(hippo_proto::ConversationSummary {
+            id: format!(
+                "{}{}",
+                crate::agy_history::AGY_IDE_CONV_PREFIX,
+                item.conversation_id
+            ),
+            workspace_id: ws_id.clone(),
+            adapter: "agy".to_string(),
+            title: item.title,
+            updated_at: item.updated_at,
+            message_count: item.message_count,
+            active_status: None,
+        });
+    }
+    for item in oc_items.unwrap_or_default() {
+        list.push(hippo_proto::ConversationSummary {
+            id: format!(
+                "{}{}",
+                crate::opencode_history::OPENCODE_SYS_CONV_PREFIX,
+                item.session_id
+            ),
+            workspace_id: ws_id.clone(),
+            adapter: "opencode".to_string(),
+            title: item.title,
+            updated_at: item.updated_at,
+            message_count: item.message_count,
+            active_status: None,
+        });
+    }
+    list.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
+    list.truncate(40);
+    list
+}
+
 async fn mutate_and_list_conversations<F>(state: &DaemonState, op: F) -> Vec<HostMessage>
 where
     F: FnOnce(&crate::store::Store) -> anyhow::Result<Option<String>> + Send + 'static,
@@ -723,14 +783,19 @@ where
             return Ok(None);
         };
         let list = store.list_conversations(&ws_id)?;
-        Ok(Some((ws_id, list)))
+        let known_ext = store.list_external_session_ids(&ws_id)?;
+        Ok(Some((ws_id, list, known_ext)))
     })
     .await
     {
-        Ok(Some((workspace_id, conversations))) => vec![HostMessage::ConversationsList {
-            workspace_id,
-            conversations,
-        }],
+        Ok(Some((workspace_id, list, known_ext))) => {
+            let conversations =
+                merge_ide_conversations(state, &workspace_id, list, known_ext).await;
+            vec![HostMessage::ConversationsList {
+                workspace_id,
+                conversations,
+            }]
+        }
         Ok(None) => vec![err_msg(None, ErrorCode::NotFound, "unknown conversation")],
         Err(e) => vec![*e],
     }
@@ -839,6 +904,67 @@ async fn handle_rpc(state: &DaemonState, msg: ClientMessage) -> Vec<HostMessage>
                 Err(e) => vec![err_msg(None, ErrorCode::Internal, e.to_string())],
             }
         }
+        ClientMessage::GetGitHistory {
+            workspace_id,
+            limit,
+            offset,
+        } => {
+            let Some(ws) = state.find_workspace(&workspace_id).await else {
+                return vec![err_msg(None, ErrorCode::NotFound, "unknown workspace")];
+            };
+            let off = offset.unwrap_or(0);
+            match git_history(&ws.root_path, limit.unwrap_or(25), off).await {
+                Ok(data) => vec![HostMessage::GitHistory {
+                    workspace_id,
+                    is_git_repo: data.is_git_repo,
+                    branch: data.branch,
+                    working_files: data.working_files,
+                    working_diff: data.working_diff,
+                    commits: data.commits,
+                    has_more_commits: data.has_more_commits,
+                    offset: off,
+                }],
+                Err(e) => vec![err_msg(None, ErrorCode::Internal, e.to_string())],
+            }
+        }
+        ClientMessage::GetCommitFileDiff {
+            workspace_id,
+            commit_hash,
+            path,
+            old_path,
+        } => {
+            let Some(ws) = state.find_workspace(&workspace_id).await else {
+                return vec![err_msg(None, ErrorCode::NotFound, "unknown workspace")];
+            };
+            match git_commit_file_diff(&ws.root_path, &commit_hash, &path, old_path.as_deref())
+                .await
+            {
+                Ok((diff, file_content, truncated)) => vec![HostMessage::CommitFileDiff {
+                    workspace_id,
+                    commit_hash,
+                    path,
+                    diff,
+                    file_content,
+                    truncated,
+                }],
+                Err(e) => vec![err_msg(None, e.code, e.message)],
+            }
+        }
+        ClientMessage::GetWorkingFileDiff { workspace_id, path } => {
+            let Some(ws) = state.find_workspace(&workspace_id).await else {
+                return vec![err_msg(None, ErrorCode::NotFound, "unknown workspace")];
+            };
+            match git_working_file_diff(&ws.root_path, &path).await {
+                Ok((diff, file_content, truncated)) => vec![HostMessage::WorkingFileDiff {
+                    workspace_id,
+                    path,
+                    diff,
+                    file_content,
+                    truncated,
+                }],
+                Err(e) => vec![err_msg(None, e.code, e.message)],
+            }
+        }
         ClientMessage::RunPrompt {
             request_id,
             workspace_id,
@@ -892,15 +1018,154 @@ async fn handle_rpc(state: &DaemonState, msg: ClientMessage) -> Vec<HostMessage>
             }
             let store = state.store.clone();
             let ws_clone = workspace_id.clone();
-            match run_blocking_store(move || store.list_conversations(&ws_clone)).await {
-                Ok(conversations) => vec![HostMessage::ConversationsList {
-                    workspace_id,
-                    conversations,
-                }],
+            match run_blocking_store(move || {
+                let list = store.list_conversations(&ws_clone)?;
+                let known_ext = store.list_external_session_ids(&ws_clone)?;
+                Ok((list, known_ext))
+            })
+            .await
+            {
+                Ok((list, known_ext)) => {
+                    let conversations =
+                        merge_ide_conversations(state, &workspace_id, list, known_ext).await;
+                    vec![HostMessage::ConversationsList {
+                        workspace_id,
+                        conversations,
+                    }]
+                }
                 Err(e) => vec![*e],
             }
         }
         ClientMessage::LoadConversation { conversation_id } => {
+            if let Some(agy_id) =
+                conversation_id.strip_prefix(crate::agy_history::AGY_IDE_CONV_PREFIX)
+            {
+                let agy_id = agy_id.to_string();
+                let store = state.store.clone();
+                let cid = conversation_id.clone();
+                let stored = run_blocking_store(move || store.load_conversation(&cid)).await;
+                if let Ok(Some((workspace_id, adapter, mobile_turns))) = stored {
+                    let Some(ws) = state.find_workspace(&workspace_id).await else {
+                        return vec![err_msg(
+                            None,
+                            ErrorCode::PathForbidden,
+                            "workspace not registered",
+                        )];
+                    };
+                    let root = ws.root_path.clone();
+                    let ide_turns = tokio::task::spawn_blocking(move || {
+                        crate::agy_history::load_ide_conversation_turns(&root, &agy_id)
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                    let known_prompts: std::collections::HashSet<&str> =
+                        mobile_turns.iter().map(|t| t.prompt.trim()).collect();
+                    let mut turns: Vec<hippo_proto::ConversationTurn> = ide_turns
+                        .into_iter()
+                        .filter(|t| !known_prompts.contains(t.prompt.trim()))
+                        .collect();
+                    turns.extend(mobile_turns);
+                    return vec![HostMessage::ConversationLoaded {
+                        conversation_id,
+                        workspace_id,
+                        adapter,
+                        turns,
+                    }];
+                }
+
+                let workspaces = state.get_workspaces().await.workspaces;
+                let found = tokio::task::spawn_blocking(move || {
+                    for w in workspaces {
+                        if let Some(turns) =
+                            crate::agy_history::load_ide_conversation_turns(&w.root_path, &agy_id)
+                        {
+                            return Some((w.id, turns));
+                        }
+                    }
+                    None
+                })
+                .await
+                .ok()
+                .flatten();
+
+                return match found {
+                    Some((workspace_id, turns)) => vec![HostMessage::ConversationLoaded {
+                        conversation_id,
+                        workspace_id,
+                        adapter: "agy".to_string(),
+                        turns,
+                    }],
+                    None => vec![err_msg(None, ErrorCode::NotFound, "unknown conversation")],
+                };
+            }
+
+            if let Some(oc_id) =
+                conversation_id.strip_prefix(crate::opencode_history::OPENCODE_SYS_CONV_PREFIX)
+            {
+                let oc_id = oc_id.to_string();
+                let store = state.store.clone();
+                let cid = conversation_id.clone();
+                let stored = run_blocking_store(move || store.load_conversation(&cid)).await;
+                if let Ok(Some((workspace_id, adapter, mobile_turns))) = stored {
+                    let Some(ws) = state.find_workspace(&workspace_id).await else {
+                        return vec![err_msg(
+                            None,
+                            ErrorCode::PathForbidden,
+                            "workspace not registered",
+                        )];
+                    };
+                    let root = ws.root_path.clone();
+                    let sys_turns = tokio::task::spawn_blocking(move || {
+                        crate::opencode_history::load_opencode_session_turns(&root, &oc_id)
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                    let known_prompts: std::collections::HashSet<&str> =
+                        mobile_turns.iter().map(|t| t.prompt.trim()).collect();
+                    let mut turns: Vec<hippo_proto::ConversationTurn> = sys_turns
+                        .into_iter()
+                        .filter(|t| !known_prompts.contains(t.prompt.trim()))
+                        .collect();
+                    turns.extend(mobile_turns);
+                    return vec![HostMessage::ConversationLoaded {
+                        conversation_id,
+                        workspace_id,
+                        adapter,
+                        turns,
+                    }];
+                }
+
+                let workspaces = state.get_workspaces().await.workspaces;
+                let found = tokio::task::spawn_blocking(move || {
+                    for w in workspaces {
+                        if let Some(turns) = crate::opencode_history::load_opencode_session_turns(
+                            &w.root_path,
+                            &oc_id,
+                        ) {
+                            return Some((w.id, turns));
+                        }
+                    }
+                    None
+                })
+                .await
+                .ok()
+                .flatten();
+
+                return match found {
+                    Some((workspace_id, turns)) => vec![HostMessage::ConversationLoaded {
+                        conversation_id,
+                        workspace_id,
+                        adapter: "opencode".to_string(),
+                        turns,
+                    }],
+                    None => vec![err_msg(None, ErrorCode::NotFound, "unknown conversation")],
+                };
+            }
+
             let store = state.store.clone();
             let cid = conversation_id.clone();
             match run_blocking_store(move || store.load_conversation(&cid)).await {

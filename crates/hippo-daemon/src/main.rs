@@ -1,5 +1,7 @@
+mod agy_history;
 mod config;
 mod ide_bridge;
+mod opencode_history;
 mod quota;
 mod runner;
 mod service;
@@ -12,9 +14,9 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use chrono::Utc;
 use clap::{Parser, Subcommand};
 use config::{
-    load_devices, load_or_init_host_config, load_workspaces, resolve_agy_bin, save_devices,
-    save_host_config, save_workspaces, write_lockfile, DaemonLockfile, HippoPaths, PendingPairing,
-    QuotaBudgetConfig, RegisteredWorkspace,
+    load_devices, load_or_init_host_config, load_workspaces, resolve_agy_bin, resolve_opencode_bin,
+    save_devices, save_host_config, save_workspaces, write_lockfile, DaemonLockfile, HippoPaths,
+    PendingPairing, QuotaBudgetConfig, RegisteredWorkspace,
 };
 use hippo_proto::PairingBundle;
 use ide_bridge::{serve_ide_bridge_on_listener, IdeBridgeState};
@@ -179,6 +181,7 @@ async fn main() -> Result<()> {
                     .unwrap_or("(none — direct mode only)")
             );
             let agy_cmd = resolve_agy_bin(cfg.agy_bin.as_deref());
+            let opencode_cmd = resolve_opencode_bin(cfg.opencode_bin.as_deref());
             for (label, bin, flag) in [
                 ("agy CLI", agy_cmd.as_str(), "--help"),
                 (
@@ -191,6 +194,7 @@ async fn main() -> Result<()> {
                     cfg.codex_bin.as_deref().unwrap_or("codex"),
                     "--version",
                 ),
+                ("opencode CLI", opencode_cmd.as_str(), "--version"),
                 (
                     "cloudflared",
                     resolve_cloudflared_bin().as_str(),
