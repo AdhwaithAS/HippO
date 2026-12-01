@@ -827,8 +827,21 @@ pre code {
 
 /* ---------- Hero Section (Split Asymmetric Composition) ------------------- */
 .hero {
+  position: relative;
+  overflow: hidden;
   padding-block: var(--s-48) var(--s-64);
   border-bottom: 1px solid var(--line);
+  background:
+    radial-gradient(
+      680px 360px at 85% 18%,
+      color-mix(in srgb, var(--accent) 12%, transparent),
+      transparent 70%
+    ),
+    radial-gradient(
+      520px 300px at 12% 88%,
+      color-mix(in srgb, var(--accent) 7%, transparent),
+      transparent 72%
+    );
 }
 
 @media (min-width: 960px) {
@@ -846,7 +859,7 @@ pre code {
 
 @media (min-width: 960px) {
   .hero-grid {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
     gap: var(--s-48);
   }
 }
@@ -878,13 +891,25 @@ pre code {
   height: var(--s-8);
   border-radius: 50%;
   background: var(--accent);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 20%, transparent);
   flex-shrink: 0;
 }
 
 .hero-title {
   font-size: var(--text-hero);
-  line-height: 1.06;
-  letter-spacing: -0.02em;
+  line-height: 1.05;
+  letter-spacing: -0.025em;
+}
+
+.hero-accent {
+  color: var(--accent);
+}
+
+.hero-stage {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-16);
 }
 
 .hero-lead {
@@ -1660,6 +1685,62 @@ pre code {
 
 .spec-card p {
   font-size: var(--text-sm);
+}
+
+/* ---------- Component Download Cards -------------------------------------- */
+.downloads-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s-16);
+  margin-bottom: var(--s-32);
+}
+
+@media (min-width: 960px) {
+  .downloads-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.download-card {
+  padding: var(--s-24);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: var(--s-16);
+}
+
+.download-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-8);
+}
+
+.download-card h3 {
+  font-size: var(--text-lg);
+}
+
+.download-card p {
+  font-size: var(--text-sm);
+  color: var(--ink-muted);
+}
+
+.download-meta {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-8);
+  font-size: var(--text-sm);
+  color: var(--ink-muted);
+}
+
+.download-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-8);
+  padding-top: var(--s-8);
 }
 
 /* ---------- Docs Directory Cards ------------------------------------------ */

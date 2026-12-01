@@ -71,18 +71,18 @@
             height="32"
           >
           <span>hippo</span>
-          <span class="brand-version">v0.1.0</span>
+          <span class="brand-version">v0.1.0 Beta</span>
         </a>
 
         <nav class="site-nav" aria-label="Primary">
           <ul class="nav-list">
             <li><a href="index.html" aria-current="page">Overview</a></li>
+            <li><a href="#downloads">Downloads</a></li>
             <li><a href="#walkthrough">Walkthrough</a></li>
-            <li><a href="#install">Install</a></li>
+            <li><a href="#install">Setup</a></li>
             <li><a href="docs/cli.html">CLI</a></li>
             <li><a href="docs/security.html">Security</a></li>
             <li><a href="docs/protocol.html">Protocol</a></li>
-            <li><a href="docs/contributing.html">Contributing</a></li>
           </ul>
 
           <div class="header-actions">
@@ -175,9 +175,10 @@
       <nav aria-label="Mobile navigation">
         <ul class="mobile-nav-list">
           <li><a href="index.html" aria-current="page">Overview</a></li>
+          <li><a href="#downloads">Downloads</a></li>
           <li><a href="#walkthrough">Walkthrough</a></li>
           <li><a href="#architecture">Architecture</a></li>
-          <li><a href="#install">Quick Start</a></li>
+          <li><a href="#install">Setup Guide</a></li>
           <li><a href="docs/cli.html">CLI Reference</a></li>
           <li><a href="docs/security.html">Security Model</a></li>
           <li><a href="docs/protocol.html">Wire Protocol</a></li>
@@ -193,27 +194,28 @@
           <div class="hero-copy">
             <div class="hero-kicker">
               <span class="status-dot" aria-hidden="true"></span>
-              <span>Open Source, MIT Licensed, Self-Hosted</span>
+              <span
+                >Public Beta &middot; Open Source (MIT) &middot;
+                Self-Hosted</span
+              >
             </div>
 
             <h1 id="main-heading" tabindex="-1" class="hero-title">
-              Carry your workstation's AI coding agents in your pocket.
+              Your workstation's AI coding agents,
+              <span class="hero-accent">in your pocket.</span>
             </h1>
 
             <p class="hero-lead">
-              Hippo pairs your phone with your running workstation over an
-              end-to-end encrypted WebSocket. Run prompts through Antigravity,
-              Claude Code, Codex, or OpenCode, review diffs, approve edits, and
-              watch rolling quota resets without sending source code to a cloud
-              IDE.
+              Pair your phone with your running workstation over an end-to-end
+              encrypted WebSocket. Dispatch Antigravity, Claude Code, Codex, or
+              OpenCode, review commit diffs, approve edits, and get notified
+              when desktop tasks finish.
             </p>
 
             <div class="hero-actions">
-              <a class="btn btn-primary" href="#install">Install daemon</a>
-              <a class="btn btn-secondary" href="docs/cli.html"
-                >Explore CLI docs</a
-              >
-              <a class="btn btn-ghost" href="#walkthrough">See workflow</a>
+              <a class="btn btn-primary" href="#downloads">Download Beta</a>
+              <a class="btn btn-secondary" href="#install">Setup guide</a>
+              <a class="btn btn-ghost" href="docs/cli.html">CLI docs</a>
             </div>
 
             <dl class="hero-facts">
@@ -236,49 +238,50 @@
             </dl>
           </div>
 
-          <div class="terminal-card" data-tabs>
-            <div class="terminal-header">
-              <div class="terminal-dots" aria-hidden="true">
-                <span></span><span></span><span></span>
-              </div>
-              <div
-                class="terminal-tabs"
-                role="tablist"
-                aria-label="Quick start operating system"
-              >
-                <button
-                  type="button"
-                  class="terminal-tab"
-                  role="tab"
-                  id="hero-tab-unix"
-                  data-panel="hero-panel-unix"
-                  aria-selected="true"
-                  tabindex="0"
+          <div class="hero-stage">
+            <div class="terminal-card" data-tabs>
+              <div class="terminal-header">
+                <div class="terminal-dots" aria-hidden="true">
+                  <span></span><span></span><span></span>
+                </div>
+                <div
+                  class="terminal-tabs"
+                  role="tablist"
+                  aria-label="Quick start operating system"
                 >
-                  Linux / macOS
-                </button>
-                <button
-                  type="button"
-                  class="terminal-tab"
-                  role="tab"
-                  id="hero-tab-win"
-                  data-panel="hero-panel-win"
-                  aria-selected="false"
-                  tabindex="-1"
-                >
-                  Windows
-                </button>
+                  <button
+                    type="button"
+                    class="terminal-tab"
+                    role="tab"
+                    id="hero-tab-unix"
+                    data-panel="hero-panel-unix"
+                    aria-selected="true"
+                    tabindex="0"
+                  >
+                    Linux / macOS
+                  </button>
+                  <button
+                    type="button"
+                    class="terminal-tab"
+                    role="tab"
+                    id="hero-tab-win"
+                    data-panel="hero-panel-win"
+                    aria-selected="false"
+                    tabindex="-1"
+                  >
+                    Windows
+                  </button>
+                </div>
               </div>
-            </div>
 
-            <div
-              id="hero-panel-unix"
-              role="tabpanel"
-              aria-labelledby="hero-tab-unix"
-              tabindex="0"
-            >
-              <pre
-              ><code><span class="t-comment"># 1. Install daemon, init keys, start service</span>
+              <div
+                id="hero-panel-unix"
+                role="tabpanel"
+                aria-labelledby="hero-tab-unix"
+                tabindex="0"
+              >
+                <pre
+                ><code><span class="t-comment"># 1. Install daemon, init keys, start service</span>
 $ curl -fsSL \
   https://raw.githubusercontent.com/adhwaithAS/hippo/main/install.sh \
   | bash
@@ -291,16 +294,16 @@ $ hippo workspace add ~/projects/api-server
 $ hippo pair
 <span class="t-out">Direct URLs: ["wss://gentle-hippo-1234.trycloudflare.com/ws"]</span>
 <span class="t-out">Pairing URI (valid 300s): hippo://pair?d=eyJ2ZXJzaW9uIjox...</span></code></pre>
-            </div>
+              </div>
 
-            <div
-              id="hero-panel-win"
-              role="tabpanel"
-              aria-labelledby="hero-tab-win"
-              hidden
-            >
-              <pre
-              ><code><span class="t-comment"># 1. Install hippo.exe &amp; HippoDaemon task</span>
+              <div
+                id="hero-panel-win"
+                role="tabpanel"
+                aria-labelledby="hero-tab-win"
+                hidden
+              >
+                <pre
+                ><code><span class="t-comment"># 1. Install hippo.exe &amp; HippoDaemon task</span>
 $ irm https://raw.githubusercontent.com/adhwaithAS/hippo/main/install.ps1 \
   | iex
 
@@ -311,12 +314,152 @@ $ hippo workspace add C:\work\api-server
 <span class="t-comment"># 3. Check installed CLIs &amp; print QR</span>
 $ hippo doctor
 $ hippo pair</code></pre>
+              </div>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- 2. Interactive 4-Step Walkthrough & Video Slot -->
+      <!-- 2. Downloads & Components -->
+      <section
+        class="section"
+        id="downloads"
+        aria-labelledby="downloads-heading"
+      >
+        <div class="container">
+          <div class="section-head">
+            <span class="section-num">01 / Downloads (Beta)</span>
+            <h2 id="downloads-heading" class="section-title">
+              Three lightweight components, one encrypted workflow.
+            </h2>
+            <p class="section-desc">
+              Install the desktop daemon on your workstation and the mobile app
+              on your phone. Add the IDE extension if you want live editor
+              context and unsaved-buffer protection.
+            </p>
+          </div>
+
+          <div class="downloads-grid" data-reveal>
+            <article class="download-card">
+              <div>
+                <div class="download-card-head">
+                  <span class="spec-card-tag">Required &middot; Desktop</span>
+                  <span class="pill-badge">Linux / macOS / Win</span>
+                </div>
+                <h3>Desktop Host Daemon (<code>hippo</code>)</h3>
+                <p>
+                  Runs locally on your workstation to execute AI CLI tools (<code
+                    >agy</code
+                  >, <code>claude</code>, <code>codex</code>,
+                  <code>opencode</code>), serve allowlisted repos &amp; git
+                  diffs, import desktop sessions, and push task-completion
+                  alerts.
+                </p>
+                <div class="download-meta">
+                  <span
+                    ><strong>Use:</strong> Executes prompts &amp; secures repo
+                    access.</span
+                  >
+                  <span
+                    ><strong>How to:</strong> Run <code>install.sh</code> /
+                    <code>.deb</code>, then
+                    <code>hippo workspace add</code> &amp;
+                    <code>hippo pair</code>.</span
+                  >
+                </div>
+              </div>
+              <div class="download-actions">
+                <a
+                  class="btn btn-primary"
+                  href="https://github.com/adhwaithAS/hippo/releases/latest"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  >Download Daemon</a
+                >
+                <a class="btn btn-secondary" href="#install">Install steps</a>
+              </div>
+            </article>
+
+            <article class="download-card">
+              <div>
+                <div class="download-card-head">
+                  <span class="spec-card-tag">Required &middot; Mobile</span>
+                  <span class="pill-badge">Android APK / iOS</span>
+                </div>
+                <h3>Mobile App (<code>hippo-app</code>)</h3>
+                <p>
+                  Your pocket remote for prompting agents, browsing files &amp;
+                  commit diffs, approving edits with biometrics, and keeping a
+                  low-resource background worker alive for 5m quotas &amp;
+                  alerts.
+                </p>
+                <div class="download-meta">
+                  <span
+                    ><strong>Use:</strong> Remote control, diff review &amp;
+                    notifications.</span
+                  >
+                  <span
+                    ><strong>How to:</strong> Install the Android release APK
+                    (or build iOS) and scan the <code>hippo pair</code> QR
+                    code.</span
+                  >
+                </div>
+              </div>
+              <div class="download-actions">
+                <a
+                  class="btn btn-primary"
+                  href="https://github.com/adhwaithAS/hippo/releases/latest"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  >Download APK</a
+                >
+                <a class="btn btn-secondary" href="#walkthrough">See app</a>
+              </div>
+            </article>
+
+            <article class="download-card">
+              <div>
+                <div class="download-card-head">
+                  <span class="spec-card-tag"
+                    >Optional &middot; IDE Bridge</span
+                  >
+                  <span class="pill-badge">VS Code / Antigravity</span>
+                </div>
+                <h3>IDE Extension (<code>hippo-ext</code>)</h3>
+                <p>
+                  Connects VS Code, Antigravity, Cursor, or Windsurf to your
+                  local daemon over <code>127.0.0.1:7750</code> to attach active
+                  file/diagnostics context and block overwrites on dirty
+                  buffers.
+                </p>
+                <div class="download-meta">
+                  <span
+                    ><strong>Use:</strong> Live editor context &amp;
+                    unsaved-file safety.</span
+                  >
+                  <span
+                    ><strong>How to:</strong> Install the <code>.vsix</code> and
+                    confirm <code>Hippo: Connected</code> in the status
+                    bar.</span
+                  >
+                </div>
+              </div>
+              <div class="download-actions">
+                <a
+                  class="btn btn-primary"
+                  href="https://github.com/adhwaithAS/hippo/releases/latest"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  >Download .vsix</a
+                >
+                <a class="btn btn-secondary" href="#install">Extension setup</a>
+              </div>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. Interactive 4-Step Walkthrough -->
       <section
         class="section section-surface"
         id="walkthrough"
@@ -324,15 +467,14 @@ $ hippo pair</code></pre>
       >
         <div class="container">
           <div class="section-head">
-            <span class="section-num">01 / Workflow</span>
+            <span class="section-num">02 / Workflow</span>
             <h2 id="walkthrough-heading" class="section-title">
               From terminal QR pairing to biometric diff approval.
             </h2>
             <p class="section-desc">
-              Inspect the four core tabs inside <code>hippo-app</code>, or
-              configure a recorded demo video in
-              <code>assets/config.js</code> to render a native HTML5 player
-              below.
+              Explore the four core tabs inside <code>hippo-app</code> to see
+              how pairing, prompting, code review, and quota tracking work
+              together.
             </p>
           </div>
 
@@ -685,35 +827,15 @@ $ hippo pair</code></pre>
                 </div>
               </div>
             </div>
-
-            <!-- Optional Video Mount -->
-            <div id="video-demo-slot" class="video-stage">
-              <div>
-                <strong
-                  >Want to embed a recorded walkthrough video here?</strong
-                >
-                <p>
-                  Add <code>demo.mp4</code> (and optional WebVTT captions) to
-                  <code>docs-site/assets/</code> and set
-                  <code>videoSrc: "assets/demo.mp4"</code> in
-                  <code>docs-site/assets/config.js</code>.
-                </p>
-              </div>
-              <a
-                class="btn btn-secondary"
-                href="docs/contributing.html#video-setup"
-                >Video setup guide</a
-              >
-            </div>
           </div>
         </div>
       </section>
 
-      <!-- 3. Architecture & Connectivity Explorer -->
+      <!-- 4. Architecture & Connectivity Explorer -->
       <section class="section" id="architecture" aria-labelledby="arch-heading">
         <div class="container">
           <div class="section-head">
-            <span class="section-num">02 / Architecture</span>
+            <span class="section-num">03 / Architecture</span>
             <h2 id="arch-heading" class="section-title">
               One daemon at your desk, three ways to reach it off-LAN.
             </h2>
@@ -897,7 +1019,7 @@ $ hippo pair --relay-url wss://relay.yourdomain.net/ws</code></pre>
       >
         <div class="container">
           <div class="section-head">
-            <span class="section-num">03 / Capabilities</span>
+            <span class="section-num">04 / Capabilities</span>
             <h2 id="overview-heading" class="section-title">
               Designed for mobile ergonomics, bounded by design.
             </h2>
@@ -1068,11 +1190,12 @@ $ hippo pair --relay-url wss://relay.yourdomain.net/ws</code></pre>
                   </svg>
                 </div>
                 <div class="capability-body">
-                  <h3>Focused Flutter client on an 8px scale</h3>
+                  <h3>Background worker &amp; desktop completion alerts</h3>
                   <p>
-                    Four tabs (Quotas, Prompt, Code, Approvals), White / Dark /
-                    Auto themes, four accent presets (Slate Teal, Monochrome,
-                    Cobalt, Amber), and offline-aware Direct/Relay switching.
+                    Low-resource Android foreground worker keeps the encrypted
+                    connection and 5-minute quota updates alive, and notifies
+                    your phone when desktop Antigravity or OpenCode tasks
+                    finish.
                   </p>
                 </div>
               </article>
@@ -1160,7 +1283,7 @@ $ hippo pair --relay-url wss://relay.yourdomain.net/ws</code></pre>
       <section class="section" id="install" aria-labelledby="install-heading">
         <div class="container">
           <div class="section-head">
-            <span class="section-num">04 / Quick Start</span>
+            <span class="section-num">05 / Setup Guide</span>
             <h2 id="install-heading" class="section-title">
               Install the daemon, allowlist a repo, and scan the QR.
             </h2>
@@ -1333,7 +1456,7 @@ flutter run</code></pre>
       >
         <div class="container">
           <div class="section-head">
-            <span class="section-num">05 / Security</span>
+            <span class="section-num">06 / Security</span>
             <h2 id="sec-heading" class="section-title">
               Application-layer guarantees on untrusted networks.
             </h2>
@@ -1396,7 +1519,7 @@ flutter run</code></pre>
       <section class="section" id="docs" aria-labelledby="docs-heading">
         <div class="container">
           <div class="section-head">
-            <span class="section-num">06 / Reference</span>
+            <span class="section-num">07 / Reference</span>
             <h2 id="docs-heading" class="section-title">
               Technical documentation.
             </h2>
@@ -1477,10 +1600,10 @@ flutter run</code></pre>
 
             <a class="doc-tile" href="docs/contributing.html">
               <div class="doc-tile-text">
-                <span class="doc-tile-title">Contributing &amp; Media</span>
+                <span class="doc-tile-title">Contributing</span>
                 <span class="doc-tile-desc"
-                  >Test suites across Rust/TS/Flutter, adding CLI adapters, and
-                  embedding demo videos.</span
+                  >Test suites across Rust/TS/Flutter and adding new CLI
+                  adapters.</span
                 >
               </div>
               <svg
@@ -1516,7 +1639,7 @@ flutter run</code></pre>
                 height="32"
               >
               <span>hippo</span>
-              <span class="brand-version">v0.1.0</span>
+              <span class="brand-version">v0.1.0 Beta</span>
             </a>
             <p>
               Self-hosted mobile companion for local AI coding agents. MIT
@@ -1566,9 +1689,7 @@ flutter run</code></pre>
         </div>
 
         <div class="footer-bottom">
-          <p class="footer-meta">
-            MIT License. Built on an 8px grid matching hippo-app.
-          </p>
+          <p class="footer-meta">MIT License &middot; Public Beta.</p>
           <div
             class="theme-segmented"
             role="group"
