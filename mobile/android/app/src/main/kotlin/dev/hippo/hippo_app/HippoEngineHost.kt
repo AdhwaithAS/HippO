@@ -1,6 +1,8 @@
 package dev.hippo.hippo_app
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import io.flutter.FlutterInjector
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.FlutterEngineCache
@@ -89,6 +91,22 @@ object HippoEngineHost {
                     }
                     "isWorkerRunning" -> {
                         result.success(HippoKeepAliveService.isRunning)
+                    }
+                    "openUrl" -> {
+                        val url = call.argument<String>("url")
+                        if (url.isNullOrBlank()) {
+                            result.success(false)
+                        } else {
+                            try {
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                appCtx.startActivity(intent)
+                                result.success(true)
+                            } catch (_: Throwable) {
+                                result.success(false)
+                            }
+                        }
                     }
                     else -> result.notImplemented()
                 }

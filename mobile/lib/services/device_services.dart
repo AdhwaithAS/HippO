@@ -330,6 +330,19 @@ class LocalBackgroundWorkerController implements BackgroundWorkerController {
   }
 }
 
+Future<bool> openExternalUrl(String url) async {
+  if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+    return false;
+  }
+  try {
+    final ok = await LocalBackgroundWorkerController._channel
+        .invokeMethod<bool>('openUrl', {'url': url});
+    return ok ?? false;
+  } catch (_) {
+    return false;
+  }
+}
+
 class LocalBiometricGuard implements BiometricGuard {
   final LocalAuthentication _auth = LocalAuthentication();
 

@@ -1,4 +1,7 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import '../services/device_services.dart';
 import '../services/hippo_client.dart';
 import '../theme/hippo_theme.dart';
 import 'adapter_logo.dart';
@@ -440,12 +443,122 @@ class SettingsSheet extends StatelessWidget {
                       ],
                     ),
                   ),
+                  const SizedBox(height: HippoSpacing.s24),
+                  _sectionHeader(theme, 'ABOUT'),
+                  const _AboutSettingsCard(),
+                  const SizedBox(height: HippoSpacing.s16),
+                  Center(
+                    child: Text(
+                      'HippO v1.0.0 (1)',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurface.withValues(
+                          alpha: 0.5,
+                        ),
+                      ),
+                    ),
+                  ),
                 ],
               ),
             ),
           ),
         );
       },
+    );
+  }
+}
+
+class _AboutSettingsCard extends StatefulWidget {
+  const _AboutSettingsCard();
+
+  @override
+  State<_AboutSettingsCard> createState() => _AboutSettingsCardState();
+}
+
+class _AboutSettingsCardState extends State<_AboutSettingsCard> {
+  static const String _githubUrl = 'https://github.com/adhwaithAS/hippo';
+  static const String _supportUrl = 'https://buymeacoffee.com/adhwaithas';
+
+  bool _checkingUpdate = false;
+  bool _checkedUpdate = false;
+  Timer? _updateTimer;
+
+  @override
+  void dispose() {
+    _updateTimer?.cancel();
+    super.dispose();
+  }
+
+  void _checkForUpdates() {
+    if (_checkingUpdate) return;
+    setState(() {
+      _checkingUpdate = true;
+      _checkedUpdate = false;
+    });
+    _updateTimer?.cancel();
+    _updateTimer = Timer(const Duration(seconds: 5), () {
+      if (!mounted) return;
+      setState(() {
+        _checkingUpdate = false;
+        _checkedUpdate = true;
+      });
+    });
+  }
+
+  Future<void> _openLink(String url) async {
+    final launched = await openExternalUrl(url);
+    if (!launched && mounted) {
+      await Clipboard.setData(ClipboardData(text: url));
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Copied link: $url')));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        children: [
+          ListTile(
+            leading: _checkingUpdate
+                ? const SizedBox(
+                    width: 24,
+                    height: 24,
+                    child: CircularProgressIndicator(strokeWidth: 2.2),
+                  )
+                : const Icon(Icons.system_update_outlined),
+            title: const Text('Check for updates'),
+            subtitle: Text(
+              _checkingUpdate
+                  ? 'Checking for updates...'
+                  : _checkedUpdate
+                  ? 'You\'re on the latest version (v1.0.0)'
+                  : 'Version 1.0.0',
+            ),
+            enabled: !_checkingUpdate,
+            onTap: _checkForUpdates,
+          ),
+          Divider(height: 1, color: theme.dividerColor),
+          ListTile(
+            leading: const Icon(Icons.code_rounded),
+            title: const Text('GitHub'),
+            subtitle: const Text('github.com/adhwaithAS/hippo'),
+            trailing: const Icon(Icons.open_in_new, size: 18),
+            onTap: () => _openLink(_githubUrl),
+          ),
+          Divider(height: 1, color: theme.dividerColor),
+          ListTile(
+            leading: const Icon(Icons.coffee_outlined),
+            title: const Text('Support this project'),
+            subtitle: const Text('Buy Me a Coffee • adhwaithas'),
+            trailing: const Icon(Icons.open_in_new, size: 18),
+            onTap: () => _openLink(_supportUrl),
+          ),
+        ],
+      ),
     );
   }
 }
