@@ -107,6 +107,22 @@ class HippoClient extends ChangeNotifier {
   final DomainNotifier codeNotifier = DomainNotifier();
   final DomainNotifier approvalsNotifier = DomainNotifier();
 
+  /// Stable merged listeners for widgets that need more than one domain.
+  /// (Creating `Listenable.merge` inside `build` rewires listeners every frame.)
+  late final Listenable settingsNotifier = Listenable.merge([
+    connectionNotifier,
+    quotaNotifier,
+    approvalsNotifier,
+  ]);
+  late final Listenable chatPickerNotifier = Listenable.merge([
+    chatNotifier,
+    connectionNotifier,
+  ]);
+  late final Listenable quotaTabNotifier = Listenable.merge([
+    quotaNotifier,
+    connectionNotifier,
+  ]);
+
   ThemeMode themeMode = ThemeMode.system;
   HippoAccentTheme accentTheme = HippoAccentTheme.monochrome;
   bool requireBiometricApproval = true;
@@ -280,7 +296,9 @@ class HippoClient extends ChangeNotifier {
     if (chat) chatNotifier.emit();
     if (code) codeNotifier.emit();
     if (approvals) approvalsNotifier.emit();
-    notifyListeners();
+    // Deliberately no root notifyListeners(): the root notifier rebuilds every
+    // listener (the whole app) on each 50 ms chat stream tick. Widgets listen to
+    // the domain notifiers above instead.
   }
 
   void _scheduleStreamChatNotify() {
@@ -970,11 +988,14 @@ class HippoClient extends ChangeNotifier {
           return;
         }
         if (type == 'peer_offline') {
-          _handshakeTimer?.cancel();
-          status = ConnectionStatus.offline;
-          statusMessage = 'Desktop host offline on relay';
-          _notifyConnectionBroken('Desktop host went offline on relay');
-          _emitDomains(connection: true);
+          final epochBefore = _connectEpoch;
+          await _closeTransportOnly(preserveData: true);
+          if (epochBefore != _connectEpoch || _manualDisconnect) return;
+          _handleUnexpectedDisconnect(
+            'Desktop host offline on relay',
+            notifReason: 'Desktop host went offline on relay',
+            offline: true,
+          );
           return;
         }
         if (type == 'route') {

@@ -1048,7 +1048,7 @@ class _QuotaTabState extends State<_QuotaTab> {
   Widget build(BuildContext context) {
     final c = widget.client;
     return ListenableBuilder(
-      listenable: Listenable.merge([c.quotaNotifier, c.connectionNotifier]),
+      listenable: c.quotaTabNotifier,
       builder: (context, _) {
         final theme = Theme.of(context);
         final quotas = c.quotas;
@@ -1242,7 +1242,7 @@ class _PromptTabState extends State<_PromptTab> {
       context: context,
       isScrollControlled: true,
       builder: (ctx) => ListenableBuilder(
-        listenable: c,
+        listenable: c.chatPickerNotifier,
         builder: (ctx, _) => SafeArea(
           child: DraggableScrollableSheet(
             expand: false,
@@ -2121,7 +2121,7 @@ class _PromptTabState extends State<_PromptTab> {
   Widget build(BuildContext context) {
     final c = widget.client;
     return ListenableBuilder(
-      listenable: Listenable.merge([c.chatNotifier, c.connectionNotifier]),
+      listenable: c.chatPickerNotifier,
       builder: (context, _) {
         final theme = Theme.of(context);
         final selectedWs = c.workspaces

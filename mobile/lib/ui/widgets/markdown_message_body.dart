@@ -26,6 +26,17 @@ class _MarkdownMessageBodyState extends State<MarkdownMessageBody> {
   List<_MdBlock> _stableBlocks = const [];
   List<_MdBlock> _cachedBlocks = const [];
 
+  // Reuse identical `_MdBlockView` widget instances for unchanged blocks.
+  // Flutter's Element.updateChild short-circuits when the widget is identical,
+  // so a streaming append only rebuilds the tail instead of every block.
+  final List<Widget> _blockWidgets = <Widget>[];
+  final List<_MdBlock> _blockWidgetBlocks = <_MdBlock>[];
+  final List<_MdBlock?> _blockWidgetPrev = <_MdBlock?>[];
+  TextStyle? _blockWidgetStyle;
+  ValueChanged<String>? _blockWidgetOnLinkTap;
+
+  void _handleLinkTap(String url) => widget.onLinkTap(url);
+
   @override
   void initState() {
     super.initState();
@@ -176,25 +187,55 @@ class _MarkdownMessageBodyState extends State<MarkdownMessageBody> {
         const TextStyle(fontSize: 14, height: 1.55);
     final blocks = _cachedBlocks;
 
+    final children = <Widget>[];
+    if (_blockWidgets.length > blocks.length) {
+      _blockWidgets.removeRange(blocks.length, _blockWidgets.length);
+      _blockWidgetBlocks.removeRange(blocks.length, _blockWidgetBlocks.length);
+      _blockWidgetPrev.removeRange(blocks.length, _blockWidgetPrev.length);
+    }
+    for (var i = 0; i < blocks.length; i++) {
+      final block = blocks[i];
+      final prev = i > 0 ? blocks[i - 1] : null;
+      final reusable =
+          i < _blockWidgets.length &&
+          identical(_blockWidgetBlocks[i], block) &&
+          identical(_blockWidgetPrev[i], prev) &&
+          identical(_blockWidgetOnLinkTap, widget.onLinkTap) &&
+          _blockWidgetStyle == bodyStyle;
+      if (reusable) {
+        children.add(_blockWidgets[i]);
+        continue;
+      }
+      final gap = i == 0
+          ? 0.0
+          : (block.isListItem && prev != null && prev.isListItem ? 4.0 : 10.0);
+      final widget_ = Padding(
+        padding: EdgeInsets.only(top: gap),
+        child: _MdBlockView(
+          key: ValueKey('blk_$i'),
+          block: block,
+          bodyStyle: bodyStyle,
+          onLinkTap: _handleLinkTap,
+        ),
+      );
+      if (i < _blockWidgets.length) {
+        _blockWidgets[i] = widget_;
+        _blockWidgetBlocks[i] = block;
+        _blockWidgetPrev[i] = prev;
+      } else {
+        _blockWidgets.add(widget_);
+        _blockWidgetBlocks.add(block);
+        _blockWidgetPrev.add(prev);
+      }
+      children.add(widget_);
+    }
+    _blockWidgetStyle = bodyStyle;
+    _blockWidgetOnLinkTap = widget.onLinkTap;
+
     return SelectionArea(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          for (var i = 0; i < blocks.length; i++) ...[
-            if (i > 0)
-              SizedBox(
-                height: blocks[i].isListItem && blocks[i - 1].isListItem
-                    ? 4
-                    : 10,
-              ),
-            _MdBlockView(
-              key: ValueKey('blk_$i'),
-              block: blocks[i],
-              bodyStyle: bodyStyle,
-              onLinkTap: widget.onLinkTap,
-            ),
-          ],
-        ],
+        children: children,
       ),
     );
   }

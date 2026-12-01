@@ -70,6 +70,8 @@ class _GitDiffExplorerState extends State<GitDiffExplorer> {
   bool _initializedAutoExpand = false;
   String? _lastWorkspaceId;
   _SelectedDiffTarget? _selectedTarget;
+  String? _fallbackDiffSource;
+  GitHistorySnapshot? _fallbackSnapshot;
 
   @override
   void dispose() {
@@ -81,8 +83,14 @@ class _GitDiffExplorerState extends State<GitDiffExplorer> {
     final hist = c.gitHistory;
     if (hist != null) return hist;
     final rawDiff = c.currentDiff ?? '';
+    final cached = _fallbackSnapshot;
+    if (cached != null &&
+        (identical(_fallbackDiffSource, rawDiff) ||
+            _fallbackDiffSource == rawDiff)) {
+      return cached;
+    }
     final parsedFiles = changedFilesFromUnifiedDiff(rawDiff);
-    return GitHistorySnapshot(
+    final snapshot = GitHistorySnapshot(
       workspaceId: c.selectedWorkspaceId ?? '',
       isGitRepo: true,
       branch: null,
@@ -91,6 +99,9 @@ class _GitDiffExplorerState extends State<GitDiffExplorer> {
       commits: const [],
       hasMoreCommits: false,
     );
+    _fallbackDiffSource = rawDiff;
+    _fallbackSnapshot = snapshot;
+    return snapshot;
   }
 
   void _openFileTarget(_SelectedDiffTarget target) {
@@ -941,12 +952,39 @@ class _FileDiffDetailViewState extends State<_FileDiffDetailView> {
   final Map<int, int> _expandedCounts = {};
   String? _activeKey;
   int _currentHunkNavIdx = 0;
+  String? _parsedSource;
+  List<ParsedFileDiff> _parsedFiles = const [];
+  String? _fullLinesSource;
+  List<String>? _fullLines;
+  int? _rowsSignature;
+  List<DiffDisplayRow> _rowsCache = const [];
+  List<int> _hunkRowIndicesCache = const [];
 
   @override
   void dispose() {
     _vCtrl.dispose();
     _hCtrl.dispose();
     super.dispose();
+  }
+
+  // Parsing the whole diff on every setState (wrap toggle, expand gap, font
+  // size, hunk navigation) dominated the diff screen. Keyed by source identity.
+  List<ParsedFileDiff> _parseDiff(String raw) {
+    if (identical(_parsedSource, raw)) return _parsedFiles;
+    final parsed = parseUnifiedDiff(raw);
+    _parsedSource = raw;
+    _parsedFiles = parsed;
+    return parsed;
+  }
+
+  List<String> _splitFullLines(String content) {
+    if (identical(_fullLinesSource, content) && _fullLines != null) {
+      return _fullLines!;
+    }
+    final lines = splitFileLinesPreservingContent(content);
+    _fullLinesSource = content;
+    _fullLines = lines;
+    return lines;
   }
 
   void _syncKey(String key) {
@@ -969,7 +1007,7 @@ class _FileDiffDetailViewState extends State<_FileDiffDetailView> {
         detail?.diff ??
         (widget.target.commitHash == null ? snap.workingDiff : '');
     if (raw.trim().isEmpty) return null;
-    final parsed = parseUnifiedDiff(raw);
+    final parsed = _parseDiff(raw);
     for (final p in parsed) {
       if (p.newPath == file.path ||
           p.oldPath == file.path ||
@@ -1016,42 +1054,58 @@ class _FileDiffDetailViewState extends State<_FileDiffDetailView> {
     final isLoading = c.loadingDiffFileKey == cacheKey && detail == null;
     final parsedFile = _findParsedDiff(file, detail, widget.snapshot);
     final fileContent = detail?.fileContent;
-    final fullLines = fileContent != null
-        ? splitFileLinesPreservingContent(fileContent)
-        : null;
+    final fullLines = fileContent != null ? _splitFullLines(fileContent) : null;
 
-    final rows = <DiffDisplayRow>[];
-    final hunkRowIndices = <int>[];
-
-    if (_showFullFile) {
-      final fullDiffLines = buildFullFileWithDiff(
-        fullContent: fileContent,
-        fileDiff: parsedFile,
-        status: file.status,
-      );
-      var inChange = false;
-      for (var i = 0; i < fullDiffLines.length; i++) {
-        final l = fullDiffLines[i];
-        rows.add(DiffCodeDisplayRow(l));
-        final changed = l.kind != DiffLineKind.context;
-        if (changed && !inChange) {
-          hunkRowIndices.add(i);
+    final rowsSignature = Object.hash(
+      parsedFile,
+      fullLines,
+      _showFullFile,
+      file.status,
+      Object.hashAll(
+        _expandedCounts.entries.map((e) => Object.hash(e.key, e.value)),
+      ),
+    );
+    List<DiffDisplayRow> rows;
+    List<int> hunkRowIndices;
+    if (_rowsSignature == rowsSignature) {
+      rows = _rowsCache;
+      hunkRowIndices = _hunkRowIndicesCache;
+    } else {
+      rows = <DiffDisplayRow>[];
+      hunkRowIndices = <int>[];
+      if (_showFullFile) {
+        final fullDiffLines = buildFullFileWithDiff(
+          fullContent: fileContent,
+          fileDiff: parsedFile,
+          status: file.status,
+        );
+        var inChange = false;
+        for (var i = 0; i < fullDiffLines.length; i++) {
+          final l = fullDiffLines[i];
+          rows.add(DiffCodeDisplayRow(l));
+          final changed = l.kind != DiffLineKind.context;
+          if (changed && !inChange) {
+            hunkRowIndices.add(i);
+          }
+          inChange = changed;
         }
-        inChange = changed;
-      }
-    } else if (parsedFile != null) {
-      final built = buildExpandableHunkRows(
-        fileDiff: parsedFile,
-        fullNewLines: fullLines,
-        expandedCounts: _expandedCounts,
-      );
-      rows.addAll(built);
-      for (var i = 0; i < rows.length; i++) {
-        if (rows[i] is DiffHunkDividerRow &&
-            !(rows[i] as DiffHunkDividerRow).isTrailing) {
-          hunkRowIndices.add(i);
+      } else if (parsedFile != null) {
+        final built = buildExpandableHunkRows(
+          fileDiff: parsedFile,
+          fullNewLines: fullLines,
+          expandedCounts: _expandedCounts,
+        );
+        rows.addAll(built);
+        for (var i = 0; i < rows.length; i++) {
+          if (rows[i] is DiffHunkDividerRow &&
+              !(rows[i] as DiffHunkDividerRow).isTrailing) {
+            hunkRowIndices.add(i);
+          }
         }
       }
+      _rowsSignature = rowsSignature;
+      _rowsCache = rows;
+      _hunkRowIndicesCache = hunkRowIndices;
     }
 
     final additions = parsedFile?.additions ?? file.additions;
@@ -1313,6 +1367,13 @@ class _GitHubDiffTable extends StatelessWidget {
   final ScrollController hCtrl;
   final void Function(int gapIndex, int amount) onExpandGap;
 
+  // Only one diff detail is visible at a time, and its row list is stable
+  // across rebuilds (see `_FileDiffDetailViewState`), so cache the O(rows)
+  // width and max-line-number scans here instead of redoing them every build.
+  static List<DiffDisplayRow>? _measuredRowsRef;
+  static double _measuredContentWidth = 0;
+  static int _measuredMaxLineNum = 1;
+
   const _GitHubDiffTable({
     required this.rows,
     required this.language,
@@ -1367,10 +1428,18 @@ class _GitHubDiffTable extends StatelessWidget {
       height: 1.48,
     );
 
-    final maxLineNum = rows.fold<int>(1, (acc, r) {
-      if (r is! DiffCodeDisplayRow) return acc;
-      return math.max(acc, math.max(r.line.oldLine ?? 0, r.line.newLine ?? 0));
-    });
+    if (!identical(_measuredRowsRef, rows)) {
+      _measuredRowsRef = rows;
+      _measuredContentWidth = _measureMaxWidth(baseStyle);
+      _measuredMaxLineNum = rows.fold<int>(1, (acc, r) {
+        if (r is! DiffCodeDisplayRow) return acc;
+        return math.max(
+          acc,
+          math.max(r.line.oldLine ?? 0, r.line.newLine ?? 0),
+        );
+      });
+    }
+    final maxLineNum = _measuredMaxLineNum;
     final digits = math.max(3, maxLineNum.toString().length);
     final numColWidth = digits * 7.6 + 10;
 
@@ -1561,7 +1630,7 @@ class _GitHubDiffTable extends StatelessWidget {
       builder: (context, constraints) {
         final contentWidth = math.max(
           constraints.maxWidth,
-          _measureMaxWidth(baseStyle) + numColWidth * 2 + 24,
+          _measuredContentWidth + numColWidth * 2 + 24,
         );
         return Scrollbar(
           controller: hCtrl,

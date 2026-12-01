@@ -126,7 +126,7 @@ class SettingsSheet extends StatelessWidget {
     await showModalBottomSheet<void>(
       context: context,
       builder: (ctx) => ListenableBuilder(
-        listenable: client,
+        listenable: client.settingsNotifier,
         builder: (ctx, _) {
           final items = client.availableFiveHourQuotas;
           return SafeArea(
@@ -194,7 +194,7 @@ class SettingsSheet extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: client,
+      listenable: client.settingsNotifier,
       builder: (context, _) {
         final theme = Theme.of(context);
         final host = client.pairedHost;

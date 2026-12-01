@@ -47,7 +47,10 @@ class _HippoAppState extends State<HippoApp> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final client = widget.client;
     return ListenableBuilder(
-      listenable: client,
+      // The root only depends on connection/theme changes. Listening to the
+      // client itself rebuilds the whole MaterialApp on every 50 ms chat
+      // stream tick.
+      listenable: client.connectionNotifier,
       builder: (context, _) {
         return MaterialApp(
           title: 'HippO',

@@ -676,6 +676,9 @@ class _CodeFileViewerState extends State<_CodeFileViewer> {
   CodeDocumentHighlighter? _highlighter;
   String? _lastHandledErrorCode;
   int? _lastAppliedTargetLine;
+  List<String>? _measuredLines;
+  double _measuredFontSize = -1;
+  double _measuredMaxWidth = 240;
 
   @override
   void initState() {
@@ -980,6 +983,11 @@ class _CodeFileViewerState extends State<_CodeFileViewer> {
   }
 
   double _measureMaxLineWidth(BuildContext context, TextStyle style) {
+    if (identical(_measuredLines, _lines) &&
+        _measuredFontSize == _fontSize &&
+        _measuredMaxWidth > 0) {
+      return _measuredMaxWidth;
+    }
     if (_lines.isEmpty) return 240;
     final candidates = <String>[];
     for (final l in _lines) {
@@ -1004,7 +1012,10 @@ class _CodeFileViewerState extends State<_CodeFileViewer> {
       painter.layout();
       if (painter.width > maxW) maxW = painter.width;
     }
-    return maxW + 48;
+    _measuredLines = _lines;
+    _measuredFontSize = _fontSize;
+    _measuredMaxWidth = maxW + 48;
+    return _measuredMaxWidth;
   }
 
   @override
