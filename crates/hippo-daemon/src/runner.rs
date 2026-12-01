@@ -1,5 +1,5 @@
 use crate::{
-    config::{resolve_agy_bin, HostConfig},
+    config::{resolve_agy_bin, resolve_opencode_bin, HostConfig},
     quota::QuotaManager,
     store::Store,
 };
@@ -32,6 +32,7 @@ pub enum AdapterKind {
     Antigravity,
     Claude,
     Codex,
+    OpenCode,
 }
 
 impl AdapterKind {
@@ -40,6 +41,7 @@ impl AdapterKind {
             "agy" | "antigravity" => Some(Self::Antigravity),
             "claude" => Some(Self::Claude),
             "codex" => Some(Self::Codex),
+            "opencode" | "open-code" | "open_code" => Some(Self::OpenCode),
             _ => None,
         }
     }
@@ -49,6 +51,7 @@ impl AdapterKind {
             Self::Antigravity => "agy",
             Self::Claude => "claude",
             Self::Codex => "codex",
+            Self::OpenCode => "opencode",
         }
     }
 
@@ -57,6 +60,7 @@ impl AdapterKind {
             Self::Antigravity => "Antigravity CLI",
             Self::Claude => "Claude Code",
             Self::Codex => "OpenAI Codex",
+            Self::OpenCode => "OpenCode",
         }
     }
 
@@ -156,6 +160,21 @@ impl AdapterKind {
                 "--sandbox".into(),
                 "workspace-write".into(),
             ],
+            (Self::OpenCode, ExecutionPhase::Plan) => vec![
+                "run".into(),
+                "--format".into(),
+                "json".into(),
+                "--agent".into(),
+                "plan".into(),
+            ],
+            (Self::OpenCode, ExecutionPhase::AutoSafe | ExecutionPhase::ApprovedFull) => vec![
+                "run".into(),
+                "--format".into(),
+                "json".into(),
+                "--agent".into(),
+                "build".into(),
+                "--auto".into(),
+            ],
             (Self::Antigravity, _) => unreachable!(),
         };
 
@@ -165,9 +184,16 @@ impl AdapterKind {
         }
 
         if let Some(cid) = sanitize_cli_arg_value(conversation_id) {
-            if self == Self::Claude {
-                args.push("--resume".into());
-                args.push(cid);
+            match self {
+                Self::Claude => {
+                    args.push("--resume".into());
+                    args.push(cid);
+                }
+                Self::OpenCode => {
+                    args.push("--session".into());
+                    args.push(cid);
+                }
+                Self::Codex | Self::Antigravity => {}
             }
         }
 
@@ -176,7 +202,7 @@ impl AdapterKind {
                 args.push("-p".into());
                 args.push(prompt.into());
             }
-            Self::Codex => {
+            Self::Codex | Self::OpenCode => {
                 args.push("--".into());
                 args.push(prompt.into());
             }
@@ -280,6 +306,7 @@ impl ChunkCoalescer {
 }
 
 type InstalledCache = Arc<Mutex<Option<(Instant, HashMap<String, bool>)>>>;
+type ModelsCache = Arc<Mutex<Option<(Instant, Vec<ModelOption>)>>>;
 
 #[derive(Clone)]
 pub struct JobRunner {
@@ -290,6 +317,8 @@ pub struct JobRunner {
     pending_approvals: Arc<Mutex<HashMap<Uuid, oneshot::Sender<bool>>>>,
     agy_pool: Arc<Mutex<HashMap<AgyPoolKey, PersistentAgySession>>>,
     installed_cache: InstalledCache,
+    agy_models_cache: ModelsCache,
+    opencode_models_cache: ModelsCache,
     event_tx: broadcast::Sender<JobEventEnvelope>,
 }
 
@@ -306,6 +335,10 @@ impl JobRunner {
             "codex".into(),
             cfg.codex_bin.clone().unwrap_or_else(|| "codex".into()),
         );
+        bins.insert(
+            "opencode".into(),
+            resolve_opencode_bin(cfg.opencode_bin.as_deref()),
+        );
         Self {
             store,
             quota,
@@ -314,6 +347,8 @@ impl JobRunner {
             pending_approvals: Arc::new(Mutex::new(HashMap::new())),
             agy_pool: Arc::new(Mutex::new(HashMap::new())),
             installed_cache: Arc::new(Mutex::new(None)),
+            agy_models_cache: Arc::new(Mutex::new(None)),
+            opencode_models_cache: Arc::new(Mutex::new(None)),
             event_tx,
         }
     }
@@ -351,27 +386,33 @@ impl JobRunner {
         }
     }
 
-    pub async fn available_adapters(&self, ide_contexts: &[IdeContext]) -> Vec<AdapterInfo> {
+    pub async fn available_adapters(&self, _ide_contexts: &[IdeContext]) -> Vec<AdapterInfo> {
         let map = self.installed_map().await;
-        let mut agy_models = default_models(AdapterKind::Antigravity);
-        let mut seen: HashSet<String> = agy_models.iter().map(|m| m.id.clone()).collect();
-        for ctx in ide_contexts {
-            for tool in &ctx.ai_tools {
-                for m in &tool.models {
-                    if seen.insert(m.clone()) {
-                        agy_models.push(ModelOption {
-                            id: m.clone(),
-                            label: humanize_model_name(m),
-                        });
-                    }
+        let agy_available = map.get("agy").copied().unwrap_or(false);
+        let opencode_available = map.get("opencode").copied().unwrap_or(false);
+
+        let (agy_models, opencode_models) = tokio::join!(
+            async {
+                if agy_available {
+                    self.agy_models().await
+                } else {
+                    default_models(AdapterKind::Antigravity)
+                }
+            },
+            async {
+                if opencode_available {
+                    self.opencode_models().await
+                } else {
+                    default_models(AdapterKind::OpenCode)
                 }
             }
-        }
+        );
 
         [
             AdapterKind::Antigravity,
             AdapterKind::Claude,
             AdapterKind::Codex,
+            AdapterKind::OpenCode,
         ]
         .into_iter()
         .map(|kind| AdapterInfo {
@@ -380,10 +421,67 @@ impl JobRunner {
             available: map.get(kind.id()).copied().unwrap_or(false),
             models: match kind {
                 AdapterKind::Antigravity => agy_models.clone(),
+                AdapterKind::OpenCode => opencode_models.clone(),
                 _ => default_models(kind),
             },
         })
         .collect()
+    }
+
+    async fn agy_models(&self) -> Vec<ModelOption> {
+        self.cached_cli_models(
+            &self.agy_models_cache,
+            "agy",
+            "agy",
+            AdapterKind::Antigravity,
+            Duration::from_secs(5),
+            parse_agy_models_output,
+        )
+        .await
+    }
+
+    async fn opencode_models(&self) -> Vec<ModelOption> {
+        self.cached_cli_models(
+            &self.opencode_models_cache,
+            "opencode",
+            "opencode",
+            AdapterKind::OpenCode,
+            Duration::from_secs(2),
+            parse_opencode_models_output,
+        )
+        .await
+    }
+
+    async fn cached_cli_models(
+        &self,
+        cache: &ModelsCache,
+        bin_key: &str,
+        fallback_bin: &str,
+        kind: AdapterKind,
+        timeout: Duration,
+        parser: fn(&str) -> Vec<ModelOption>,
+    ) -> Vec<ModelOption> {
+        {
+            let guard = cache.lock().await;
+            if let Some((ts, ref cached)) = *guard {
+                if ts.elapsed() < INSTALLED_CACHE_TTL {
+                    return cached.clone();
+                }
+            }
+        }
+        let bin = self
+            .bins
+            .get(bin_key)
+            .cloned()
+            .unwrap_or_else(|| fallback_bin.into());
+        let discovered = probe_cli_models(&bin, timeout, parser).await;
+        let resolved = if discovered.is_empty() {
+            default_models(kind)
+        } else {
+            discovered
+        };
+        *cache.lock().await = Some((Instant::now(), resolved.clone()));
+        resolved
     }
 
     pub async fn installed_map(&self) -> HashMap<String, bool> {
@@ -411,17 +509,24 @@ impl JobRunner {
             .get("codex")
             .cloned()
             .unwrap_or_else(|| "codex".into());
+        let opencode_bin = self
+            .bins
+            .get("opencode")
+            .cloned()
+            .unwrap_or_else(|| "opencode".into());
 
-        let (agy_ok, claude_ok, codex_ok) = tokio::join!(
+        let (agy_ok, claude_ok, codex_ok, opencode_ok) = tokio::join!(
             probe_cli(&agy_bin, "--help"),
             probe_cli(&claude_bin, "--version"),
             probe_cli(&codex_bin, "--version"),
+            probe_cli(&opencode_bin, "--version"),
         );
 
-        let mut map = HashMap::with_capacity(3);
+        let mut map = HashMap::with_capacity(4);
         map.insert("agy".into(), agy_ok);
         map.insert("claude".into(), claude_ok);
         map.insert("codex".into(), codex_ok);
+        map.insert("opencode".into(), opencode_ok);
 
         *self.installed_cache.lock().await = Some((Instant::now(), map.clone()));
         map
@@ -475,6 +580,45 @@ impl JobRunner {
             .filter(|s| !s.is_empty())
         {
             Some(cid) => {
+                if let Some(agy_id) = cid.strip_prefix(crate::agy_history::AGY_IDE_CONV_PREFIX) {
+                    if self.store.get_conversation_meta(cid)?.is_none() {
+                        if adapter != "agy" {
+                            bail!("Antigravity IDE conversations can only be resumed with the Antigravity adapter");
+                        }
+                        let summary = crate::agy_history::find_workspace_ide_conversation(
+                            &workspace_root,
+                            agy_id,
+                        )
+                        .ok_or_else(|| anyhow::anyhow!("unknown conversation '{cid}'"))?;
+                        self.store.import_external_conversation(
+                            cid,
+                            &workspace_id,
+                            "agy",
+                            &summary.title,
+                            agy_id,
+                        )?;
+                    }
+                } else if let Some(oc_id) =
+                    cid.strip_prefix(crate::opencode_history::OPENCODE_SYS_CONV_PREFIX)
+                {
+                    if self.store.get_conversation_meta(cid)?.is_none() {
+                        if adapter != "opencode" {
+                            bail!("OpenCode system sessions can only be resumed with the OpenCode adapter");
+                        }
+                        let summary = crate::opencode_history::find_workspace_opencode_session(
+                            &workspace_root,
+                            oc_id,
+                        )
+                        .ok_or_else(|| anyhow::anyhow!("unknown conversation '{cid}'"))?;
+                        self.store.import_external_conversation(
+                            cid,
+                            &workspace_id,
+                            "opencode",
+                            &summary.title,
+                            oc_id,
+                        )?;
+                    }
+                }
                 let meta = self
                     .store
                     .get_conversation_meta(cid)?
@@ -1163,11 +1307,20 @@ impl TurnTracker {
                 warn!("failed to persist external session id: {}", e);
             }
         }
-        if parsed.input_tokens.is_some() {
-            self.input_tokens = parsed.input_tokens;
-        }
-        if parsed.output_tokens.is_some() {
-            self.output_tokens = parsed.output_tokens;
+        if parsed.accumulate_tokens {
+            if let Some(add_in) = parsed.input_tokens {
+                self.input_tokens = Some(self.input_tokens.unwrap_or(0) + add_in);
+            }
+            if let Some(add_out) = parsed.output_tokens {
+                self.output_tokens = Some(self.output_tokens.unwrap_or(0) + add_out);
+            }
+        } else {
+            if parsed.input_tokens.is_some() {
+                self.input_tokens = parsed.input_tokens;
+            }
+            if parsed.output_tokens.is_some() {
+                self.output_tokens = parsed.output_tokens;
+            }
         }
         if let Some(event) = parsed.event {
             match &event {
@@ -1274,6 +1427,87 @@ async fn probe_cli(bin: &str, flag: &str) -> bool {
     }
 }
 
+async fn probe_cli_models(
+    bin: &str,
+    timeout: Duration,
+    parser: fn(&str) -> Vec<ModelOption>,
+) -> Vec<ModelOption> {
+    let fut = Command::new(bin)
+        .arg("models")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    match tokio::time::timeout(timeout, fut).await {
+        Ok(Ok(out)) if out.status.success() => parser(&String::from_utf8_lossy(&out.stdout)),
+        _ => Vec::new(),
+    }
+}
+
+pub fn parse_agy_models_output(raw: &str) -> Vec<ModelOption> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let last_cr = line.rsplit('\r').next().unwrap_or("");
+        let trimmed = last_cr.trim();
+        if trimmed.is_empty() || trimmed.starts_with("Fetching") {
+            continue;
+        }
+        let Some((id_raw, label_raw)) = trimmed.split_once(char::is_whitespace) else {
+            continue;
+        };
+        let id = id_raw.trim();
+        let label = label_raw.trim();
+        if id.is_empty()
+            || label.is_empty()
+            || id.starts_with('-')
+            || !id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'))
+        {
+            continue;
+        }
+        if seen.insert(id.to_string()) {
+            out.push(ModelOption {
+                id: id.to_string(),
+                label: label.to_string(),
+            });
+        }
+    }
+    out
+}
+
+pub fn parse_opencode_models_output(raw: &str) -> Vec<ModelOption> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty()
+            || !trimmed.contains('/')
+            || trimmed.starts_with('-')
+            || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+        {
+            continue;
+        }
+        if seen.insert(trimmed.to_string()) {
+            out.push(ModelOption {
+                id: trimmed.to_string(),
+                label: format_opencode_model_label(trimmed),
+            });
+        }
+    }
+    out
+}
+
+fn format_opencode_model_label(id: &str) -> String {
+    if let Some((provider, model)) = id.split_once('/') {
+        format!("{provider} • {}", humanize_model_name(model))
+    } else {
+        humanize_model_name(id)
+    }
+}
+
 #[derive(Debug, Default)]
 struct ExecOutcome {
     succeeded: bool,
@@ -1287,6 +1521,7 @@ pub struct ParsedLine {
     pub event: Option<JobEvent>,
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
+    pub accumulate_tokens: bool,
     pub final_response: Option<String>,
     pub conversation_id: Option<String>,
     pub is_result: bool,
@@ -1296,44 +1531,20 @@ fn default_models(kind: AdapterKind) -> Vec<ModelOption> {
     match kind {
         AdapterKind::Antigravity => vec![
             ModelOption {
-                id: "Gemini 4 Hydrogen (High)".into(),
+                id: "gemini-4-hydrogen-high".into(),
                 label: "Gemini 4 Hydrogen (High)".into(),
             },
             ModelOption {
-                id: "Gemini 4 Hydrogen (XHigh)".into(),
+                id: "gemini-4-hydrogen-xhigh".into(),
                 label: "Gemini 4 Hydrogen (XHigh)".into(),
             },
             ModelOption {
-                id: "Gemini 4 Hydrogen (Medium)".into(),
+                id: "gemini-4-hydrogen-medium".into(),
                 label: "Gemini 4 Hydrogen (Medium)".into(),
             },
             ModelOption {
-                id: "Gemini 4 Hydrogen (Low)".into(),
+                id: "gemini-4-hydrogen-low".into(),
                 label: "Gemini 4 Hydrogen (Low)".into(),
-            },
-            ModelOption {
-                id: "Gemini 3.8 Flash (High)".into(),
-                label: "Gemini 3.8 Flash (High)".into(),
-            },
-            ModelOption {
-                id: "Gemini 3.8 Flash (Medium)".into(),
-                label: "Gemini 3.8 Flash (Medium)".into(),
-            },
-            ModelOption {
-                id: "Gemini 3.8 Flash (Low)".into(),
-                label: "Gemini 3.8 Flash (Low)".into(),
-            },
-            ModelOption {
-                id: "Claude Sonnet 4.6 (Thinking)".into(),
-                label: "Claude Sonnet 4.6 (Thinking)".into(),
-            },
-            ModelOption {
-                id: "Claude Opus 4.6 (Thinking)".into(),
-                label: "Claude Opus 4.6 (Thinking)".into(),
-            },
-            ModelOption {
-                id: "GPT-OSS 120B (Medium)".into(),
-                label: "GPT-OSS 120B (Medium)".into(),
             },
         ],
         AdapterKind::Claude => vec![
@@ -1362,6 +1573,20 @@ fn default_models(kind: AdapterKind) -> Vec<ModelOption> {
             ModelOption {
                 id: "gpt-5.2-codex".into(),
                 label: "GPT-5.2 Codex".into(),
+            },
+        ],
+        AdapterKind::OpenCode => vec![
+            ModelOption {
+                id: "opencode/big-pickle".into(),
+                label: "opencode • Big Pickle".into(),
+            },
+            ModelOption {
+                id: "opencode/deepseek-v4.1-flash-free".into(),
+                label: "opencode • Deepseek V4.1 Flash Free".into(),
+            },
+            ModelOption {
+                id: "opencode/mimo-v2.6-flash-free".into(),
+                label: "opencode • Mimo V2.6 Flash Free".into(),
             },
         ],
     }
@@ -1447,7 +1672,7 @@ fn build_prompt_with_context(prompt: &str, ctx: Option<&IdeContext>) -> String {
     format!("{prefix}{prompt}")
 }
 
-/// Parses one JSONL line from Antigravity, Claude, or Codex CLI headless streams.
+/// Parses one JSONL line from Antigravity, Claude, Codex, or OpenCode CLI headless streams.
 pub fn parse_adapter_stream_line(kind: AdapterKind, line: &str) -> ParsedLine {
     let Ok(val) = serde_json::from_str::<Value>(line) else {
         if line.trim().is_empty() {
@@ -1466,6 +1691,7 @@ pub fn parse_adapter_stream_line(kind: AdapterKind, line: &str) -> ParsedLine {
         AdapterKind::Antigravity => parse_agy_json(&val),
         AdapterKind::Claude => parse_claude_json(&val),
         AdapterKind::Codex => parse_codex_json(&val),
+        AdapterKind::OpenCode => parse_opencode_json(&val),
     }
 }
 
@@ -1515,6 +1741,7 @@ fn parse_agy_json(val: &Value) -> ParsedLine {
                     final_response: None,
                     conversation_id: conv_id,
                     is_result: true,
+                    ..Default::default()
                 };
             }
 
@@ -1532,6 +1759,7 @@ fn parse_agy_json(val: &Value) -> ParsedLine {
                 final_response: resp_txt,
                 conversation_id: conv_id,
                 is_result: true,
+                ..Default::default()
             }
         }
         "step_update" => parse_agy_step_update(val, conv_id),
@@ -1713,6 +1941,7 @@ fn parse_claude_json(val: &Value) -> ParsedLine {
                     final_response: None,
                     conversation_id: conv_id,
                     is_result: true,
+                    ..Default::default()
                 };
             }
             ParsedLine {
@@ -1722,6 +1951,7 @@ fn parse_claude_json(val: &Value) -> ParsedLine {
                 final_response: res_txt,
                 conversation_id: conv_id,
                 is_result: true,
+                ..Default::default()
             }
         }
         "error" => ParsedLine {
@@ -1772,6 +2002,7 @@ fn parse_codex_json(val: &Value) -> ParsedLine {
                 final_response: None,
                 conversation_id: None,
                 is_result: true,
+                ..Default::default()
             }
         }
         "error" | "turn.failed" => ParsedLine {
@@ -1783,6 +2014,118 @@ fn parse_codex_json(val: &Value) -> ParsedLine {
             ..Default::default()
         },
         _ => ParsedLine::default(),
+    }
+}
+
+fn parse_opencode_json(val: &Value) -> ParsedLine {
+    let kind = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    let conv_id = val
+        .get("sessionID")
+        .or_else(|| val.pointer("/part/sessionID"))
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+
+    match kind {
+        "step_start" => ParsedLine {
+            conversation_id: conv_id,
+            ..Default::default()
+        },
+        "text" => {
+            let txt = val
+                .pointer("/part/text")
+                .or_else(|| val.get("text"))
+                .and_then(|v| v.as_str())
+                .filter(|t| !t.is_empty())
+                .map(|t| {
+                    if t.ends_with('\n') {
+                        t.to_string()
+                    } else {
+                        format!("{t}\n")
+                    }
+                });
+            ParsedLine {
+                event: txt.map(|text| JobEvent::OutputChunk {
+                    text,
+                    is_stderr: false,
+                }),
+                conversation_id: conv_id,
+                ..Default::default()
+            }
+        }
+        "tool_use" | "tool" => {
+            let part = val.get("part").unwrap_or(val);
+            let tool_name = part
+                .get("tool")
+                .or_else(|| part.get("name"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("tool")
+                .to_string();
+            if part.pointer("/state/status").and_then(|v| v.as_str()) == Some("error") {
+                if let Some(err_str) = part.pointer("/state/error").and_then(|v| v.as_str()) {
+                    if is_permission_denial_msg(err_str) {
+                        return ParsedLine {
+                            event: Some(JobEvent::Error {
+                                message: err_str.to_string(),
+                            }),
+                            conversation_id: conv_id,
+                            ..Default::default()
+                        };
+                    }
+                }
+            }
+            let summary = part
+                .pointer("/state/input")
+                .or_else(|| part.pointer("/state/rawInput"))
+                .map(|v| v.to_string())
+                .unwrap_or_default();
+            ParsedLine {
+                event: Some(JobEvent::ToolUse { tool_name, summary }),
+                conversation_id: conv_id,
+                ..Default::default()
+            }
+        }
+        "step_finish" => {
+            let part = val.get("part").unwrap_or(val);
+            let reason = part.get("reason").and_then(|v| v.as_str());
+            let tokens = part.get("tokens");
+            let in_t = tokens.map(|t| {
+                t.get("input").and_then(|v| v.as_u64()).unwrap_or(0)
+                    + t.pointer("/cache/read")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0)
+                    + t.pointer("/cache/write")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0)
+            });
+            let out_t = tokens.map(|t| {
+                t.get("output").and_then(|v| v.as_u64()).unwrap_or(0)
+                    + t.get("reasoning").and_then(|v| v.as_u64()).unwrap_or(0)
+            });
+            ParsedLine {
+                event: None,
+                input_tokens: in_t,
+                output_tokens: out_t,
+                accumulate_tokens: true,
+                final_response: None,
+                conversation_id: conv_id,
+                is_result: reason == Some("stop"),
+            }
+        }
+        "error" => ParsedLine {
+            event: err_chunk(
+                val.pointer("/error/message")
+                    .or_else(|| val.pointer("/error/data/message"))
+                    .or_else(|| val.get("message"))
+                    .and_then(|v| v.as_str()),
+            ),
+            conversation_id: conv_id,
+            is_result: true,
+            ..Default::default()
+        },
+        _ => ParsedLine {
+            conversation_id: conv_id,
+            ..Default::default()
+        },
     }
 }
 
@@ -1873,5 +2216,107 @@ mod tests {
             )
             .unwrap_err();
         assert!(err.to_string().contains("workspace or adapter"));
+    }
+
+    #[test]
+    fn parses_opencode_args_models_and_json_stream() {
+        assert_eq!(AdapterKind::parse("opencode"), Some(AdapterKind::OpenCode));
+        assert_eq!(AdapterKind::OpenCode.id(), "opencode");
+        assert_eq!(AdapterKind::OpenCode.display_name(), "OpenCode");
+
+        let plan_args = AdapterKind::OpenCode.build_args(
+            "--inspect-only",
+            ExecutionPhase::Plan,
+            Some("opencode/mimo-v2.6-flash-free"),
+            Some("ses_123"),
+        );
+        assert_eq!(
+            plan_args,
+            vec![
+                "run",
+                "--format",
+                "json",
+                "--agent",
+                "plan",
+                "--model",
+                "opencode/mimo-v2.6-flash-free",
+                "--session",
+                "ses_123",
+                "--",
+                "--inspect-only",
+            ]
+        );
+
+        let build_args =
+            AdapterKind::OpenCode.build_args("apply edit", ExecutionPhase::AutoSafe, None, None);
+        assert_eq!(
+            build_args,
+            vec![
+                "run",
+                "--format",
+                "json",
+                "--agent",
+                "build",
+                "--auto",
+                "--",
+                "apply edit",
+            ]
+        );
+
+        let text_ev = parse_adapter_stream_line(
+            AdapterKind::OpenCode,
+            r#"{"type":"text","sessionID":"ses_abc","part":{"type":"text","text":"ok"}}"#,
+        );
+        assert_eq!(text_ev.conversation_id.as_deref(), Some("ses_abc"));
+        assert!(matches!(
+            text_ev.event,
+            Some(JobEvent::OutputChunk { text, is_stderr: false }) if text == "ok\n"
+        ));
+
+        let tool_ev = parse_adapter_stream_line(
+            AdapterKind::OpenCode,
+            r#"{"type":"tool_use","sessionID":"ses_abc","part":{"type":"tool","tool":"glob","state":{"status":"completed","input":{"pattern":"*"}}}}"#,
+        );
+        assert!(matches!(
+            tool_ev.event,
+            Some(JobEvent::ToolUse { tool_name, .. }) if tool_name == "glob"
+        ));
+
+        let step_ev = parse_adapter_stream_line(
+            AdapterKind::OpenCode,
+            r#"{"type":"step_finish","sessionID":"ses_abc","part":{"reason":"stop","tokens":{"input":100,"output":25,"reasoning":5,"cache":{"read":400,"write":10}}}}"#,
+        );
+        assert!(step_ev.is_result);
+        assert!(step_ev.accumulate_tokens);
+        assert_eq!(step_ev.input_tokens, Some(510));
+        assert_eq!(step_ev.output_tokens, Some(30));
+
+        let err_ev = parse_adapter_stream_line(
+            AdapterKind::OpenCode,
+            r#"{"type":"error","sessionID":"ses_abc","error":{"message":"Model unavailable"}}"#,
+        );
+        assert!(err_ev.is_result);
+        assert!(matches!(
+            err_ev.event,
+            Some(JobEvent::Error { message }) if message == "Model unavailable"
+        ));
+
+        let models = parse_opencode_models_output(
+            "opencode/mimo-v2.6-flash-free\nanthropic/claude-sonnet-4-5\n",
+        );
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0].id, "opencode/mimo-v2.6-flash-free");
+        assert_eq!(models[0].label, "opencode • Mimo V2.6 Flash Free");
+    }
+
+    #[test]
+    fn parses_agy_models_output_stripping_spinner() {
+        let raw = "\r⠋ Fetching available models...\r⠙ Fetching available models...\ngemini-4-hydrogen-high    Gemini 4 Hydrogen (High)\ngemini-4-hydrogen-medium  Gemini 4 Hydrogen (Medium)\n";
+        let models = parse_agy_models_output(raw);
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0].id, "gemini-4-hydrogen-high");
+        assert_eq!(models[0].label, "Gemini 4 Hydrogen (High)");
+        assert_eq!(models[1].id, "gemini-4-hydrogen-medium");
+        assert_eq!(models[1].label, "Gemini 4 Hydrogen (Medium)");
     }
 }

@@ -9,7 +9,50 @@ class AdapterLogo extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final baseId = adapterId.split(':').first.trim().toLowerCase();
+    final rawLower = adapterId.trim().toLowerCase();
+    final baseId = rawLower.split(':').first.trim();
+
+    if (rawLower.startsWith('opencode:')) {
+      final sub = rawLower.substring('opencode:'.length);
+      final subProv = sub.split('/').first.trim();
+      if (subProv == 'google' || sub.contains('gemini')) {
+        return ClipRRect(
+          borderRadius: BorderRadius.circular(size * 0.25),
+          child: Image.asset(
+            'assets/antigravity-logo.png',
+            width: size,
+            height: size,
+            fit: BoxFit.contain,
+            errorBuilder: (_, _, _) =>
+                _iconBadge(theme, Icons.auto_awesome_mosaic_outlined, size),
+          ),
+        );
+      }
+      if (subProv == 'anthropic' || sub.contains('claude')) {
+        return _iconBadge(theme, Icons.auto_awesome, size);
+      }
+      if (subProv == 'openai' || sub.contains('gpt') || sub.contains('codex')) {
+        return _iconBadge(theme, Icons.terminal, size);
+      }
+      if (subProv == 'deepseek' || sub.contains('deepseek')) {
+        return _iconBadge(theme, Icons.psychology_outlined, size);
+      }
+      if (subProv != 'opencode' && subProv.isNotEmpty) {
+        return _iconBadge(theme, Icons.hub_outlined, size);
+      }
+      return Container(
+        width: size,
+        height: size,
+        decoration: BoxDecoration(
+          color: theme.colorScheme.primary.withValues(alpha: 0.12),
+          borderRadius: BorderRadius.circular(size * 0.28),
+        ),
+        child: CustomPaint(
+          size: Size.square(size),
+          painter: _OpenCodeLogoPainter(color: theme.colorScheme.primary),
+        ),
+      );
+    }
 
     if (baseId == 'agy' ||
         baseId == 'antigravity' ||
@@ -39,12 +82,33 @@ class AdapterLogo extends StatelessWidget {
       );
     }
 
+    if (baseId == 'opencode' ||
+        baseId == 'open-code' ||
+        baseId == 'open_code') {
+      return Container(
+        width: size,
+        height: size,
+        decoration: BoxDecoration(
+          color: theme.colorScheme.primary.withValues(alpha: 0.12),
+          borderRadius: BorderRadius.circular(size * 0.28),
+        ),
+        child: CustomPaint(
+          size: Size.square(size),
+          painter: _OpenCodeLogoPainter(color: theme.colorScheme.primary),
+        ),
+      );
+    }
+
     final IconData iconData = switch (baseId) {
       'claude' => Icons.auto_awesome,
       'codex' => Icons.terminal,
       _ => Icons.smart_toy_outlined,
     };
 
+    return _iconBadge(theme, iconData, size);
+  }
+
+  Widget _iconBadge(ThemeData theme, IconData iconData, double size) {
     return Container(
       width: size,
       height: size,
@@ -59,4 +123,45 @@ class AdapterLogo extends StatelessWidget {
       ),
     );
   }
+}
+
+class _OpenCodeLogoPainter extends CustomPainter {
+  final Color color;
+
+  const _OpenCodeLogoPainter({required this.color});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final s = size.shortestSide;
+    final stroke = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = (s * 0.11).clamp(1.6, 3.0)
+      ..strokeJoin = StrokeJoin.miter;
+
+    final outerInset = s * 0.22;
+    final outerRect = Rect.fromLTWH(
+      outerInset,
+      outerInset,
+      s - outerInset * 2,
+      s - outerInset * 2,
+    );
+    canvas.drawRect(outerRect, stroke);
+
+    final innerInset = s * 0.37;
+    final innerFill = Paint()
+      ..color = color.withValues(alpha: 0.85)
+      ..style = PaintingStyle.fill;
+    final innerRect = Rect.fromLTWH(
+      innerInset,
+      innerInset,
+      s - innerInset * 2,
+      s - innerInset * 2,
+    );
+    canvas.drawRect(innerRect, innerFill);
+  }
+
+  @override
+  bool shouldRepaint(covariant _OpenCodeLogoPainter oldDelegate) =>
+      oldDelegate.color != color;
 }

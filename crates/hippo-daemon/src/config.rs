@@ -32,6 +32,8 @@ pub struct HostConfig {
     #[serde(default)]
     pub codex_bin: Option<String>,
     #[serde(default)]
+    pub opencode_bin: Option<String>,
+    #[serde(default)]
     pub alert_webhook_url: Option<String>,
     #[serde(default = "default_true")]
     pub cloudflare_tunnel: bool,
@@ -162,6 +164,7 @@ pub fn load_or_init_host_config(paths: &HippoPaths) -> Result<(HostConfig, bool)
         agy_bin: None,
         claude_bin: None,
         codex_bin: None,
+        opencode_bin: None,
         alert_webhook_url: None,
         cloudflare_tunnel: true,
         quota_budgets: HashMap::new(),
@@ -174,26 +177,53 @@ pub fn save_host_config(paths: &HippoPaths, cfg: &HostConfig) -> Result<()> {
     save_toml_restricted(&paths.config_file(), cfg)
 }
 
-pub fn resolve_agy_bin(configured: Option<&str>) -> String {
+fn resolve_local_cli_bin(
+    configured: Option<&str>,
+    home_rel_candidates: &[&[&str]],
+    fallback: &str,
+) -> String {
     if let Some(c) = configured {
         if !c.is_empty() {
             return c.to_string();
         }
     }
     if let Some(base) = BaseDirs::new() {
-        let local_agy = base.home_dir().join(".gemini").join("bin").join("agy");
-        if local_agy.exists() {
-            return local_agy.to_string_lossy().into_owned();
-        }
-        #[cfg(windows)]
-        {
-            let local_agy_exe = base.home_dir().join(".gemini").join("bin").join("agy.exe");
-            if local_agy_exe.exists() {
-                return local_agy_exe.to_string_lossy().into_owned();
+        for rel in home_rel_candidates {
+            let mut p = base.home_dir().to_path_buf();
+            for seg in *rel {
+                p.push(seg);
+            }
+            if p.exists() {
+                return p.to_string_lossy().into_owned();
             }
         }
     }
-    "agy".to_string()
+    fallback.to_string()
+}
+
+pub fn resolve_agy_bin(configured: Option<&str>) -> String {
+    resolve_local_cli_bin(
+        configured,
+        &[
+            &[".gemini", "bin", "agy"],
+            #[cfg(windows)]
+            &[".gemini", "bin", "agy.exe"],
+        ],
+        "agy",
+    )
+}
+
+pub fn resolve_opencode_bin(configured: Option<&str>) -> String {
+    resolve_local_cli_bin(
+        configured,
+        &[
+            &[".opencode", "bin", "opencode"],
+            #[cfg(windows)]
+            &[".opencode", "bin", "opencode.exe"],
+            &[".local", "bin", "opencode"],
+        ],
+        "opencode",
+    )
 }
 
 pub fn load_devices(paths: &HippoPaths) -> Result<DevicesRegistry> {

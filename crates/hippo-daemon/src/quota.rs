@@ -54,6 +54,7 @@ struct ObservedLimit {
 struct LocalProviderStats {
     requests_in_window: u64,
     tokens_in_window: u64,
+    per_model: HashMap<String, (u64, u64)>,
     exact_used_pct: Option<f32>,
     exact_reset_at: Option<DateTime<Utc>>,
     source_note: Option<String>,
@@ -189,6 +190,11 @@ const PROVIDERS: &[ProviderMeta] = &[
         display_name: "OpenAI Codex",
         default_window_hours: 5,
     },
+    ProviderMeta {
+        id: "opencode",
+        display_name: "OpenCode",
+        default_window_hours: 5,
+    },
 ];
 
 #[derive(Clone)]
@@ -232,7 +238,7 @@ impl QuotaManager {
     }
 
     /// Kicks off an async `agy -p "/usage" --output-format json` fetch if the cached data
-    /// is missing or older than 30s, broadcasting an updated `QuotasSnapshot` when ready.
+    /// is missing or older than ~5 minutes, broadcasting an updated `QuotasSnapshot` when ready.
     pub fn trigger_agy_refresh_if_stale(&self, cfg: HostConfig) {
         if self.home_override.is_some() {
             return;
@@ -244,7 +250,8 @@ impl QuotaManager {
                 return;
             }
             if let Some(ts) = cache.fetched_at {
-                if (now - ts) < Duration::seconds(30) {
+                // Leave a 15s margin under 5m so 5-minute client polls aren't skipped due to CLI latency.
+                if (now - ts) < Duration::seconds(285) {
                     return;
                 }
             }
@@ -412,6 +419,7 @@ impl QuotaManager {
             let local = match (meta.id, home.as_deref()) {
                 ("codex", Some(h)) => self.read_codex_sessions(h, since, now),
                 ("claude", Some(h)) => self.read_claude_sessions(h, since),
+                ("opencode", Some(h)) => self.read_opencode_sessions(h, since),
                 _ => LocalProviderStats::default(),
             };
 
@@ -469,7 +477,10 @@ impl QuotaManager {
                     total_tokens,
                     now,
                 ));
-            } else if total_reqs > 0 || total_tokens > 0 {
+            } else if total_reqs > 0
+                || total_tokens > 0
+                || (meta.id == "opencode" && local.source_note.is_some())
+            {
                 emitted_keys.insert(meta.id.into());
                 let note = local.source_note.unwrap_or_else(|| {
                     format!("{total_reqs} Hippo reqs in {window_hours}h window")
@@ -486,11 +497,25 @@ impl QuotaManager {
                 });
             }
 
-            let per_model = self
+            let mut merged_models: std::collections::BTreeMap<String, (u64, u64)> =
+                std::collections::BTreeMap::new();
+            for (model_id, m_reqs, m_tokens) in self
                 .store
                 .model_usage_since(meta.id, since)
-                .unwrap_or_default();
-            for (model_id, m_reqs, m_tokens) in per_model {
+                .unwrap_or_default()
+            {
+                merged_models.insert(model_id, (m_reqs, m_tokens));
+            }
+            for (model_id, (l_reqs, l_tokens)) in &local.per_model {
+                merged_models
+                    .entry(model_id.clone())
+                    .and_modify(|(r, t)| {
+                        *r = (*r).max(*l_reqs);
+                        *t = (*t).max(*l_tokens);
+                    })
+                    .or_insert((*l_reqs, *l_tokens));
+            }
+            for (model_id, (m_reqs, m_tokens)) in merged_models {
                 let key = format!("{}:{model_id}", meta.id);
                 let display = format!("{} • {model_id}", meta.display_name);
 
@@ -653,6 +678,129 @@ impl QuotaManager {
         }
         stats
     }
+
+    fn read_opencode_sessions(&self, home: &Path, since: DateTime<Utc>) -> LocalProviderStats {
+        let mut db_path = home
+            .join(".local")
+            .join("share")
+            .join("opencode")
+            .join("opencode.db");
+        if !db_path.exists() && self.home_override.is_none() {
+            if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
+                if !xdg.trim().is_empty() {
+                    let alt = PathBuf::from(xdg).join("opencode").join("opencode.db");
+                    if alt.exists() {
+                        db_path = alt;
+                    }
+                }
+            }
+        }
+        if !db_path.exists() {
+            return LocalProviderStats::default();
+        }
+
+        let flags =
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let Ok(conn) = rusqlite::Connection::open_with_flags(&db_path, flags) else {
+            return LocalProviderStats::default();
+        };
+        let _ = conn.busy_timeout(std::time::Duration::from_millis(200));
+        let since_ms = since.timestamp_millis();
+        let mut stats = LocalProviderStats::default();
+
+        if let Ok(mut stmt) =
+            conn.prepare("SELECT type, data FROM session_message WHERE time_created >= ?1")
+        {
+            if let Ok(rows) = stmt.query_map([since_ms], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            }) {
+                for (msg_type, raw) in rows.flatten() {
+                    match msg_type.as_str() {
+                        "user" => stats.requests_in_window += 1,
+                        "assistant" => {
+                            if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                                let tokens = extract_opencode_tokens(&val);
+                                stats.tokens_in_window += tokens;
+                                if let Some(model_key) = extract_opencode_model_id(&val) {
+                                    let entry = stats.per_model.entry(model_key).or_insert((0, 0));
+                                    entry.0 += 1;
+                                    entry.1 += tokens;
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        if let Ok(mut stmt) = conn.prepare("SELECT data FROM message WHERE time_created >= ?1") {
+            if let Ok(rows) = stmt.query_map([since_ms], |row| row.get::<_, String>(0)) {
+                for raw in rows.flatten() {
+                    let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+                        continue;
+                    };
+                    match val.get("role").and_then(|v| v.as_str()) {
+                        Some("user") => stats.requests_in_window += 1,
+                        Some("assistant") => {
+                            let tokens = extract_opencode_tokens(&val);
+                            stats.tokens_in_window += tokens;
+                            if let Some(model_key) = extract_opencode_model_id(&val) {
+                                let entry = stats.per_model.entry(model_key).or_insert((0, 0));
+                                entry.0 += 1;
+                                entry.1 += tokens;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        stats.source_note = Some("Read from local ~/.local/share/opencode/opencode.db".into());
+        stats
+    }
+}
+
+fn extract_opencode_model_id(val: &Value) -> Option<String> {
+    if let (Some(prov), Some(id)) = (
+        val.pointer("/model/providerID").and_then(|v| v.as_str()),
+        val.pointer("/model/id").and_then(|v| v.as_str()),
+    ) {
+        if !prov.trim().is_empty() && !id.trim().is_empty() {
+            return Some(format!("{}/{}", prov.trim(), id.trim()));
+        }
+    }
+    if let (Some(prov), Some(id)) = (
+        val.get("providerID").and_then(|v| v.as_str()),
+        val.get("modelID").and_then(|v| v.as_str()),
+    ) {
+        if !prov.trim().is_empty() && !id.trim().is_empty() {
+            return Some(format!("{}/{}", prov.trim(), id.trim()));
+        }
+    }
+    None
+}
+
+fn extract_opencode_tokens(val: &Value) -> u64 {
+    let Some(tok) = val.get("tokens") else {
+        return 0;
+    };
+    tok.get("total")
+        .and_then(|v| v.as_u64())
+        .unwrap_or_else(|| {
+            tok.get("input").and_then(|v| v.as_u64()).unwrap_or(0)
+                + tok.get("output").and_then(|v| v.as_u64()).unwrap_or(0)
+                + tok.get("reasoning").and_then(|v| v.as_u64()).unwrap_or(0)
+                + tok
+                    .pointer("/cache/read")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0)
+                + tok
+                    .pointer("/cache/write")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0)
+        })
 }
 
 fn scan_lines_from_offset(path: &Path, offset: u64, mut on_line: impl FnMut(&str)) -> u64 {
@@ -1065,7 +1213,9 @@ mod tests {
         let store = Store::open(&paths.db_file()).unwrap();
 
         let home = dir.path().join("home");
-        let sess_dir = home.join(".codex/sessions/2026/11/27");
+        let sess_dir = home
+            .join(".codex/sessions")
+            .join(Utc::now().date_naive().format("%Y/%m/%d").to_string());
         fs::create_dir_all(&sess_dir).unwrap();
         let future_reset = (Utc::now() + Duration::hours(2)).timestamp();
         let now_iso = Utc::now().to_rfc3339();
@@ -1123,5 +1273,72 @@ mod tests {
             "Antigravity Claude / GPT • Weekly Limit"
         );
         assert_eq!(claude_wk.remaining_percent, Some(100.0));
+    }
+
+    #[test]
+    fn reads_opencode_usage_from_local_sqlite_db() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = HippoPaths::resolve(Some(dir.path().join("state"))).unwrap();
+        let (cfg, _) = load_or_init_host_config(&paths).unwrap();
+        let store = Store::open(&paths.db_file()).unwrap();
+
+        let home = dir.path().join("home");
+        let oc_dir = home.join(".local/share/opencode");
+        fs::create_dir_all(&oc_dir).unwrap();
+        let conn = rusqlite::Connection::open(oc_dir.join("opencode.db")).unwrap();
+        conn.execute(
+            "CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT)",
+            [],
+        )
+        .unwrap();
+        let now_ms = Utc::now().timestamp_millis();
+        let old_ms = (Utc::now() - Duration::hours(10)).timestamp_millis();
+        conn.execute(
+            "INSERT INTO message VALUES (?1, ?2, ?3, ?3, ?4)",
+            rusqlite::params!["m1", "s1", now_ms, r#"{"role":"user"}"#],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO message VALUES (?1, ?2, ?3, ?3, ?4)",
+            rusqlite::params![
+                "m2",
+                "s1",
+                now_ms,
+                r#"{"role":"assistant","tokens":{"total":4200,"input":1000,"output":200,"cache":{"read":3000,"write":0}}}"#
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO message VALUES (?1, ?2, ?3, ?3, ?4)",
+            rusqlite::params!["m_old", "s0", old_ms, r#"{"role":"user"}"#],
+        )
+        .unwrap();
+        conn.execute(
+            "CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, time_updated INTEGER, data TEXT)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session_message VALUES ('sm1', 's2', 'user', 0, ?1, ?1, '{}')",
+            rusqlite::params![now_ms],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session_message VALUES ('sm2', 's2', 'assistant', 1, ?1, ?1, ?2)",
+            rusqlite::params![
+                now_ms,
+                r#"{"tokens":{"input":500,"output":100,"reasoning":50,"cache":{"read":150,"write":0}}}"#
+            ],
+        )
+        .unwrap();
+        drop(conn);
+
+        let mgr = QuotaManager::with_home(store, home);
+        let snap = mgr.snapshot(&cfg);
+        let oc = snap.iter().find(|q| q.provider == "opencode").unwrap();
+        assert_eq!(oc.display_name, "OpenCode");
+        assert_eq!(oc.used_requests_window, 2);
+        assert_eq!(oc.estimated_tokens_window, 5000);
+        assert_eq!(oc.confidence, QuotaConfidence::LocalUsage);
     }
 }

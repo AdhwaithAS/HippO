@@ -119,9 +119,10 @@ void main() {
         await client.pairFromUri(uriLine.trim());
 
         // Wait for E2EE handshake + initial RPCs (list_workspaces, get_quotas).
-        final deadline = DateTime.now().add(const Duration(seconds: 5));
+        final deadline = DateTime.now().add(const Duration(seconds: 12));
         while (DateTime.now().isBefore(deadline) &&
             (client.status != ConnectionStatus.connected ||
+                client.adapters.isEmpty ||
                 client.quotas.isEmpty)) {
           await Future.delayed(const Duration(milliseconds: 50));
         }
@@ -131,13 +132,20 @@ void main() {
           ConnectionStatus.connected,
           reason: 'statusMessage=${client.statusMessage}',
         );
-        expect(client.adapters.length, 3);
+        expect(client.adapters.length, 4);
         expect(client.adapters.first.id, 'agy');
+        expect(
+          client.adapters.map((a) => a.id),
+          containsAll(['agy', 'claude', 'codex', 'opencode']),
+        );
         expect(client.adapters.first.models, isNotEmpty);
         expect(
           client.adapters.first.models.first.label,
           'Gemini 4 Hydrogen (High)',
         );
+        final oc = client.adapters.firstWhere((a) => a.id == 'opencode');
+        expect(oc.displayName, 'OpenCode');
+        expect(oc.models, isNotEmpty);
         await client.setQuotaBudget(
           provider: 'agy',
           maxRequests: 60,
@@ -154,7 +162,15 @@ void main() {
         await client.disconnect();
       } finally {
         daemon?.kill();
-        await tmp.delete(recursive: true);
+        if (daemon != null) {
+          await daemon.exitCode.timeout(
+            const Duration(seconds: 2),
+            onTimeout: () => -1,
+          );
+        }
+        if (tmp.existsSync()) {
+          await tmp.delete(recursive: true);
+        }
       }
     },
   );
