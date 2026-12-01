@@ -360,10 +360,10 @@ where
     })?;
     ws_tx.send(TMsg::Text(reg)).await?;
 
-    let (out_tx, mut out_rx) = mpsc::channel::<String>(256);
+    let (out_tx, mut out_rx) = mpsc::channel::<TMsg>(256);
     let writer = tokio::spawn(async move {
-        while let Some(txt) = out_rx.recv().await {
-            if ws_tx.send(TMsg::Text(txt)).await.is_err() {
+        while let Some(msg) = out_rx.recv().await {
+            if ws_tx.send(msg).await.is_err() {
                 break;
             }
         }
@@ -392,7 +392,7 @@ where
                         kind: RelayKind::EncryptedFrame,
                         payload_json,
                     }) {
-                        let _ = enc_out_tx.send(route).await;
+                        let _ = enc_out_tx.send(TMsg::Text(route)).await;
                     }
                 }
             }
@@ -428,13 +428,53 @@ where
                 }
             }
             for route in routes {
-                let _ = fwd_tx.try_send(route);
+                let _ = fwd_tx.try_send(TMsg::Text(route));
             }
         });
     });
 
-    while let Some(msg) = ws_rx.next().await {
-        let TMsg::Text(raw) = msg? else { continue };
+    const RELAY_PING_INTERVAL: Duration = Duration::from_secs(30);
+    const RELAY_READ_TIMEOUT: Duration = Duration::from_secs(90);
+
+    let mut ping_interval = tokio::time::interval(RELAY_PING_INTERVAL);
+    ping_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // Skip immediate first tick so we start pinging after 30s.
+    ping_interval.tick().await;
+    let read_deadline = tokio::time::sleep(RELAY_READ_TIMEOUT);
+    tokio::pin!(read_deadline);
+
+    loop {
+        let next_msg = tokio::select! {
+            _ = ping_interval.tick() => {
+                if out_tx.send(TMsg::Ping(Vec::new().into())).await.is_err() {
+                    break;
+                }
+                continue;
+            }
+            _ = &mut read_deadline => {
+                warn!("relay connection read timeout; reconnecting");
+                break;
+            }
+            msg = ws_rx.next() => match msg {
+                Some(m) => m,
+                None => break,
+            }
+        };
+
+        read_deadline
+            .as_mut()
+            .reset(tokio::time::Instant::now() + RELAY_READ_TIMEOUT);
+
+        let raw = match next_msg? {
+            TMsg::Text(raw) => raw,
+            TMsg::Ping(payload) => {
+                let _ = out_tx.send(TMsg::Pong(payload)).await;
+                continue;
+            }
+            TMsg::Pong(_) => continue,
+            TMsg::Close(_) => break,
+            _ => continue,
+        };
         let Ok(env) = serde_json::from_str::<RelayEnvelope>(&raw) else {
             continue;
         };
@@ -472,7 +512,7 @@ where
                                 kind: RelayKind::HandshakeAck,
                                 payload_json: serde_json::to_string(&ack)?,
                             })?;
-                            let _ = out_tx.send(route).await;
+                            let _ = out_tx.send(TMsg::Text(route)).await;
                         }
                         Err(e) => {
                             warn!("relay handshake rejected: {}", e);
