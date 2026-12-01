@@ -1,6 +1,6 @@
 # Hippo Wire Protocol & CLI Discovery (v1)
 
-## 1. CLI Discovery (`agy`, `claude`, `codex`)
+## 1. CLI Discovery (`agy`, `claude`, `codex`, `opencode`)
 
 - **Antigravity CLI (`agy`)**:
   - Streaming JSONL: `agy --print "<text>" --output-format stream-json`
@@ -11,6 +11,11 @@
 - **OpenAI Codex (`codex`)**:
   - Streaming JSON: `codex exec --json --sandbox <mode> "<text>"`.
   - Sandbox modes: `--sandbox read-only` and `--sandbox workspace-write`.
+- **OpenCode (`opencode`)**:
+  - Streaming JSON: `opencode run --format json [--agent plan|build] [--auto] -- "<text>"`.
+  - Execution modes: `--agent plan` (`read_only` / planning) and `--agent build --auto` (after signed mobile approval or `auto_safe`).
+  - Continuity: `--session <conversation_id>` resumes an existing OpenCode session.
+  - Model discovery: `opencode models` lists `provider/model` identifiers.
 
 ---
 

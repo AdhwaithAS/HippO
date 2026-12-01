@@ -31,7 +31,7 @@
 
 ## Why Hippo?
 
-If you use **Antigravity (`agy`), Claude Code, or OpenAI Codex** every day, you probably know the feeling: your 5-hour or rolling quota resets while you're away from your desk — out getting food, on a commute, or away from your laptop — and half of that window slips away untouched. Or you kick off a longer coding task, close the lid in your head before walking out the door, and wish you could check the output, inspect the `git diff`, and tap **Approve** from your phone.
+If you use **Antigravity (`agy`), Claude Code, OpenAI Codex, or OpenCode** every day, you probably know the feeling: your 5-hour or rolling quota resets while you're away from your desk — out getting food, on a commute, or away from your laptop — and half of that window slips away untouched. Or you kick off a longer coding task, close the lid in your head before walking out the door, and wish you could check the output, inspect the `git diff`, and tap **Approve** from your phone.
 
 **Hippo** solves that without moving your codebase to a hosted cloud IDE or uploading your prompts to a third-party backend.
 
@@ -52,6 +52,7 @@ A couple of deliberate boundaries worth knowing up front:
   - **Antigravity CLI (`agy`)** — includes warm persistent process pooling (`--input-format stream-json`) per workspace and conversation so follow-up turns don't pay cold-start overhead.
   - **Claude Code (`claude`)** — streaming NDJSON output with conversation resume (`--resume`).
   - **OpenAI Codex (`codex`)** — streaming JSON execution (`codex exec --json`) in `read-only` or `workspace-write` sandbox modes.
+  - **OpenCode (`opencode`)** — streaming JSON execution (`opencode run --format json`) with `plan` / `build` agents, auto-approval, model discovery via `opencode models`, and session resume (`--session`).
 - **Multi-turn conversations:** Chats are saved in SQLite (`~/.hippo/hippo.db`) so you can switch, rename, resume, or delete threads directly from your phone.
 - **Zero lost output on flaky connections:** Every streamed event gets a monotonic sequence number. If your phone switches from Wi-Fi to 5G mid-run, reconnecting automatically replays buffered events from `last_seen_seq`.
 
@@ -68,7 +69,7 @@ Pick how much autonomy each prompt gets right from the composer:
 Stop guessing when your next window opens:
 
 - **Exact Antigravity limits:** Periodically checks `agy -p "/usage" --output-format json` to show live 5-hour and weekly buckets across model groups (Gemini, Claude/GPT).
-- **Local session log parsing:** Reads exact rate-limit and token stats from `~/.codex/sessions/*.jsonl` and local token/request counts from `~/.claude/projects/*.jsonl`.
+- **Local session log parsing:** Reads exact rate-limit and token stats from `~/.codex/sessions/*.jsonl`, local token/request counts from `~/.claude/projects/*.jsonl`, and OpenCode message/token usage from `~/.local/share/opencode/opencode.db`.
 - **Rate-limit detection & custom budgets:** Detects 429/quota errors from CLI output (`Observed`) and lets you configure your own request caps per provider or model (`hippo quota set`, or right inside the mobile app).
 - **Clear confidence labels:** Every quota card tells you where the number came from (`Exact`, `Observed`, `Configured`, or `LocalUsage`).
 - **Mobile alerts:** Schedule local notifications when a quota window resets, or turn on the persistent 5-hour odometer notification on mobile.
@@ -110,6 +111,7 @@ Built in Flutter on an 8px spacing scale with four focused tabs (**Quotas**, **P
                          +-----------------------+                     +-----------------------+                     +-----------------------+
                          |   Local Git Repos     |                     |   AI CLI Runners      |                     |   hippo-ext (IDE)     |
                          | Canonical Path Jail   |                     | agy · claude · codex  |                     | ws://127.0.0.1:7750   |
+                         |                       |                     | · opencode            |                     |                       |
                          +-----------------------+                     +-----------------------+                     +-----------------------+
 ```
 
@@ -130,7 +132,7 @@ Built in Flutter on an 8px spacing scale with four focused tabs (**Quotas**, **P
 
 ### Prerequisites
 
-- At least one supported CLI tool installed and signed in on your workstation: **Antigravity (`agy`)**, **Claude Code (`claude`)**, or **OpenAI Codex (`codex`)**.
+- At least one supported CLI tool installed and signed in on your workstation: **Antigravity (`agy`)**, **Claude Code (`claude`)**, **OpenAI Codex (`codex`)**, or **OpenCode (`opencode`)**.
 - **`git`** on your `PATH`.
 - _(Optional for remote 4G/5G access)_ **`cloudflared`**, **Tailscale**, or a self-hosted **`hippo-relay`**.
 
@@ -264,21 +266,21 @@ The relay keeps zero payload state on disk and cannot decrypt your prompts, file
 
 Every command accepts a global `--state-dir <path>` flag if you want to keep state somewhere other than `~/.hippo`.
 
-| Command                                                            | Description                                                                                                                                         |
-| :----------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `hippo init [--relay-url URL] [--bind ADDR] [--tunnel BOOL]`       | Initialize or update `~/.hippo/config.toml` and host Ed25519 keys. Default bind is `0.0.0.0:7749`.                                                  |
-| `hippo doctor`                                                     | Verify config, bind address, relay/tunnel URLs, and check `PATH` availability for `agy`, `claude`, `codex`, `cloudflared`, `tailscale`, and `git`.  |
-| `hippo workspace add <PATH> [--name LABEL]`                        | Canonicalize and allowlist a local repository for remote access.                                                                                    |
-| `hippo workspace list`                                             | Show all registered workspaces and their short IDs.                                                                                                 |
-| `hippo workspace remove <ID>`                                      | Remove a workspace from the allowlist.                                                                                                              |
-| `hippo pair [--ttl-secs 300] [--direct-url URL] [--relay-url URL]` | Generate a one-time pairing secret, print a terminal QR code, and output a `hippo://pair?d=...` URI.                                                |
-| `hippo devices list`                                               | List all paired mobile devices and their revocation status.                                                                                         |
-| `hippo devices revoke <CLIENT_UUID>`                               | Permanently block a previously paired mobile device.                                                                                                |
-| `hippo quota set <PROVIDER> --requests <N> [--window-hours 1]`     | Set a custom request budget for a provider (e.g., `claude`, `codex`) or specific model (`agy:Gemini 4 Hydrogen (High)`).                            |
-| `hippo quota clear <PROVIDER>`                                     | Clear a custom quota budget.                                                                                                                        |
-| `hippo service install`                                            | Install and start the background user service (`systemd --user` on Linux, `launchd` on macOS, Scheduled Task `HippoDaemon` on Windows).             |
-| `hippo service uninstall`                                          | Stop and remove the installed user service.                                                                                                         |
-| `hippo daemon run`                                                 | Run the daemon directly in the foreground (direct WebSocket on `:7749`, IDE bridge on `127.0.0.1:7750`, plus optional relay and Cloudflare tunnel). |
+| Command                                                            | Description                                                                                                                                                    |
+| :----------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `hippo init [--relay-url URL] [--bind ADDR] [--tunnel BOOL]`       | Initialize or update `~/.hippo/config.toml` and host Ed25519 keys. Default bind is `0.0.0.0:7749`.                                                             |
+| `hippo doctor`                                                     | Verify config, bind address, relay/tunnel URLs, and check `PATH` availability for `agy`, `claude`, `codex`, `opencode`, `cloudflared`, `tailscale`, and `git`. |
+| `hippo workspace add <PATH> [--name LABEL]`                        | Canonicalize and allowlist a local repository for remote access.                                                                                               |
+| `hippo workspace list`                                             | Show all registered workspaces and their short IDs.                                                                                                            |
+| `hippo workspace remove <ID>`                                      | Remove a workspace from the allowlist.                                                                                                                         |
+| `hippo pair [--ttl-secs 300] [--direct-url URL] [--relay-url URL]` | Generate a one-time pairing secret, print a terminal QR code, and output a `hippo://pair?d=...` URI.                                                           |
+| `hippo devices list`                                               | List all paired mobile devices and their revocation status.                                                                                                    |
+| `hippo devices revoke <CLIENT_UUID>`                               | Permanently block a previously paired mobile device.                                                                                                           |
+| `hippo quota set <PROVIDER> --requests <N> [--window-hours 1]`     | Set a custom request budget for a provider (e.g., `claude`, `codex`, `opencode`) or specific model (`agy:Gemini 4 Hydrogen (High)`).                           |
+| `hippo quota clear <PROVIDER>`                                     | Clear a custom quota budget.                                                                                                                                   |
+| `hippo service install`                                            | Install and start the background user service (`systemd --user` on Linux, `launchd` on macOS, Scheduled Task `HippoDaemon` on Windows).                        |
+| `hippo service uninstall`                                          | Stop and remove the installed user service.                                                                                                                    |
+| `hippo daemon run`                                                 | Run the daemon directly in the foreground (direct WebSocket on `:7749`, IDE bridge on `127.0.0.1:7750`, plus optional relay and Cloudflare tunnel).            |
 
 ### Local State Directory (`~/.hippo/`)
 

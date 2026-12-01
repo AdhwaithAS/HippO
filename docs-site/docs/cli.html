@@ -275,8 +275,8 @@ hippo init --relay-url wss://relay.yourdomain.net/ws</code></pre>
             Prints the configured host ID, bind address, relay URL, and active
             tunnel URL, and verifies <code>PATH</code> availability for
             <code>agy</code>, <code>claude</code>, <code>codex</code>,
-            <code>cloudflared</code>, <code>tailscale</code>, and
-            <code>git</code>.
+            <code>opencode</code>, <code>cloudflared</code>,
+            <code>tailscale</code>, and <code>git</code>.
           </p>
           <pre><code>hippo doctor</code></pre>
 
@@ -338,8 +338,9 @@ hippo workspace remove 3f8a91c2</code></pre>
           <h2 id="quota">Quota Budgets</h2>
           <p>
             Set optional local request caps per provider (<code>claude</code>,
-            <code>codex</code>, <code>agy</code>) or specific model string when
-            a CLI does not report official percentages.
+            <code>codex</code>, <code>opencode</code>, <code>agy</code>) or
+            specific model string when a CLI does not report official
+            percentages.
           </p>
           <pre
           ><code>hippo quota set &lt;PROVIDER&gt; --requests &lt;N&gt; [--window-hours 1]

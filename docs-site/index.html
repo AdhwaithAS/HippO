@@ -17,7 +17,7 @@
     <title>Hippo | Mobile AI Coding Companion</title>
     <meta
       name="description"
-      content="Control local AI coding CLIs (Antigravity, Claude Code, Codex) from your phone over an end-to-end encrypted WebSocket connection."
+      content="Control local AI coding CLIs (Antigravity, Claude Code, Codex, OpenCode) from your phone over an end-to-end encrypted WebSocket connection."
     >
     <link rel="canonical" href="https://adhwaithas.github.io/hippo/">
     <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
@@ -49,7 +49,7 @@
     <meta name="twitter:title" content="Hippo | Mobile AI Coding Companion">
     <meta
       name="twitter:description"
-      content="End-to-end encrypted mobile companion for Antigravity, Claude Code, and Codex on your workstation."
+      content="End-to-end encrypted mobile companion for Antigravity, Claude Code, Codex, and OpenCode on your workstation."
     >
     <meta
       name="twitter:image"
@@ -203,8 +203,9 @@
             <p class="hero-lead">
               Hippo pairs your phone with your running workstation over an
               end-to-end encrypted WebSocket. Run prompts through Antigravity,
-              Claude Code, or Codex, review diffs, approve edits, and watch
-              rolling quota resets without sending source code to a cloud IDE.
+              Claude Code, Codex, or OpenCode, review diffs, approve edits, and
+              watch rolling quota resets without sending source code to a cloud
+              IDE.
             </p>
 
             <div class="hero-actions">
@@ -463,11 +464,10 @@ $ hippo pair</code></pre>
                   <h3>Persistent sessions with SQLite replay</h3>
                   <p>
                     Dispatch tasks to Antigravity (<code>agy</code>), Claude
-                    Code (<code>claude</code>), or OpenAI Codex (<code
-                      >codex</code
-                    >) against any allowlisted repository, optionally attaching
-                    live IDE diagnostics from
-                    <code>hippo-ext</code>.
+                    Code (<code>claude</code>), OpenAI Codex (<code>codex</code
+                    >), or OpenCode (<code>opencode</code>) against any
+                    allowlisted repository, optionally attaching live IDE
+                    diagnostics from <code>hippo-ext</code>.
                   </p>
                   <ul class="walkthrough-bullets">
                     <li>
@@ -613,7 +613,8 @@ $ hippo pair</code></pre>
                       <span
                         >Claude Code token and request counts parsed
                         incrementally from
-                        <code>~/.claude/projects/*.jsonl</code>.</span
+                        <code>~/.claude/projects/*.jsonl</code>, plus OpenCode
+                        usage from <code>opencode.db</code>.</span
                       >
                     </li>
                     <li>
@@ -776,7 +777,8 @@ $ hippo pair</code></pre>
                 <div class="arch-node">
                   <span class="arch-node-title">AI CLI Runners</span>
                   <span class="arch-node-meta"
-                    >agy, claude, codex subprocess &amp; pool manager</span
+                    >agy, claude, codex, opencode subprocess &amp; pool
+                    manager</span
                   >
                 </div>
                 <div class="arch-node">
@@ -954,9 +956,9 @@ $ hippo pair --relay-url wss://relay.yourdomain.net/ws</code></pre>
                   <h3>Warm CLI adapters &amp; SQLite continuity</h3>
                   <p>
                     Streams NDJSON and JSONL from Antigravity <code>agy</code>,
-                    Claude Code <code>claude</code>, and Codex
-                    <code>codex</code>. Threads persist in SQLite so you can
-                    switch, rename, resume, or replay mid-run.
+                    Claude Code <code>claude</code>, Codex <code>codex</code>,
+                    and OpenCode <code>opencode</code>. Threads persist in
+                    SQLite so you can switch, rename, resume, or replay mid-run.
                   </p>
                 </div>
               </article>
@@ -983,8 +985,8 @@ $ hippo pair --relay-url wss://relay.yourdomain.net/ws</code></pre>
                   <h3>Quota tracking &amp; reset notifications</h3>
                   <p>
                     Reads live 5-hour and weekly Antigravity buckets, parses
-                    local Codex and Claude JSONL session logs, detects 429 rate
-                    limits, and triggers mobile reset alerts or live
+                    local Codex, Claude, and OpenCode session logs, detects 429
+                    rate limits, and triggers mobile reset alerts or live
                     notification odometers.
                   </p>
                 </div>
@@ -1115,6 +1117,12 @@ $ hippo pair --relay-url wss://relay.yourdomain.net/ws</code></pre>
                     <strong>OpenAI Codex <code>codex</code></strong
                     ><span>Sandboxed JSON execution + session rate limits</span>
                   </li>
+                  <li>
+                    <strong>OpenCode <code>opencode</code></strong
+                    ><span
+                      >Plan/build agents, auto-approval, model discovery</span
+                    >
+                  </li>
                 </ul>
               </div>
 
@@ -1159,7 +1167,8 @@ $ hippo pair --relay-url wss://relay.yourdomain.net/ws</code></pre>
             <p class="section-desc">
               Prerequisites: <code>git</code> on your <code>PATH</code> and at
               least one signed-in CLI tool (<code>agy</code>,
-              <code>claude</code>, or <code>codex</code>).
+              <code>claude</code>, <code>codex</code>, or
+              <code>opencode</code>).
             </p>
           </div>
 
