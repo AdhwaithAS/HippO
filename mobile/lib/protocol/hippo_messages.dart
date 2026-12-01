@@ -270,3 +270,129 @@ class ConversationTurn {
     completedAt: _dateTimeOrNull(j['completed_at']),
   );
 }
+
+class GitChangedFile {
+  final String path;
+  final String? oldPath;
+  final String status;
+  final int additions;
+  final int deletions;
+  final bool isBinary;
+
+  const GitChangedFile({
+    required this.path,
+    this.oldPath,
+    required this.status,
+    required this.additions,
+    required this.deletions,
+    this.isBinary = false,
+  });
+
+  factory GitChangedFile.fromJson(Map<String, dynamic> j) => GitChangedFile(
+    path: j['path'] as String,
+    oldPath: j['old_path'] as String?,
+    status: (j['status'] as String? ?? 'M').toUpperCase(),
+    additions: (j['additions'] as num?)?.toInt() ?? 0,
+    deletions: (j['deletions'] as num?)?.toInt() ?? 0,
+    isBinary: j['is_binary'] as bool? ?? false,
+  );
+}
+
+class GitCommitSummary {
+  final String hash;
+  final String shortHash;
+  final String subject;
+  final String author;
+  final DateTime? authoredAt;
+  final List<GitChangedFile> files;
+  final int totalAdditions;
+  final int totalDeletions;
+
+  const GitCommitSummary({
+    required this.hash,
+    required this.shortHash,
+    required this.subject,
+    required this.author,
+    required this.authoredAt,
+    required this.files,
+    required this.totalAdditions,
+    required this.totalDeletions,
+  });
+
+  factory GitCommitSummary.fromJson(Map<String, dynamic> j) {
+    final files =
+        (j['files'] as List?)
+            ?.map((e) => GitChangedFile.fromJson(e as Map<String, dynamic>))
+            .toList() ??
+        const <GitChangedFile>[];
+    return GitCommitSummary(
+      hash: j['hash'] as String,
+      shortHash: j['short_hash'] as String? ?? '',
+      subject: j['subject'] as String? ?? '',
+      author: j['author'] as String? ?? '',
+      authoredAt: _dateTimeOrNull(j['authored_at']),
+      files: files,
+      totalAdditions: (j['total_additions'] as num?)?.toInt() ?? 0,
+      totalDeletions: (j['total_deletions'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class GitHistorySnapshot {
+  final String workspaceId;
+  final bool isGitRepo;
+  final String? branch;
+  final List<GitChangedFile> workingFiles;
+  final String workingDiff;
+  final List<GitCommitSummary> commits;
+  final bool hasMoreCommits;
+
+  const GitHistorySnapshot({
+    required this.workspaceId,
+    required this.isGitRepo,
+    required this.branch,
+    required this.workingFiles,
+    required this.workingDiff,
+    required this.commits,
+    required this.hasMoreCommits,
+  });
+
+  factory GitHistorySnapshot.fromJson(Map<String, dynamic> j) =>
+      GitHistorySnapshot(
+        workspaceId: j['workspace_id'] as String,
+        isGitRepo: j['is_git_repo'] as bool? ?? true,
+        branch: j['branch'] as String?,
+        workingFiles:
+            (j['working_files'] as List?)
+                ?.map((e) => GitChangedFile.fromJson(e as Map<String, dynamic>))
+                .toList() ??
+            const <GitChangedFile>[],
+        workingDiff: j['working_diff'] as String? ?? '',
+        commits:
+            (j['commits'] as List?)
+                ?.map(
+                  (e) => GitCommitSummary.fromJson(e as Map<String, dynamic>),
+                )
+                .toList() ??
+            const <GitCommitSummary>[],
+        hasMoreCommits: j['has_more_commits'] as bool? ?? false,
+      );
+}
+
+class DiffFileDetail {
+  final String workspaceId;
+  final String? commitHash;
+  final String path;
+  final String diff;
+  final String? fileContent;
+  final bool truncated;
+
+  const DiffFileDetail({
+    required this.workspaceId,
+    required this.commitHash,
+    required this.path,
+    required this.diff,
+    required this.fileContent,
+    required this.truncated,
+  });
+}

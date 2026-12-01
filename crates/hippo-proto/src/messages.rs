@@ -79,6 +79,31 @@ pub struct TreeEntry {
     pub size_bytes: u64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GitChangedFile {
+    pub path: String,
+    #[serde(default)]
+    pub old_path: Option<String>,
+    pub status: String,
+    pub additions: u64,
+    pub deletions: u64,
+    #[serde(default)]
+    pub is_binary: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GitCommitSummary {
+    pub hash: String,
+    pub short_hash: String,
+    pub subject: String,
+    pub author: String,
+    pub authored_at: String,
+    #[serde(default)]
+    pub files: Vec<GitChangedFile>,
+    pub total_additions: u64,
+    pub total_deletions: u64,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum JobStatus {
@@ -231,6 +256,24 @@ pub enum ClientMessage {
     GetDiff {
         workspace_id: String,
     },
+    GetGitHistory {
+        workspace_id: String,
+        #[serde(default)]
+        limit: Option<u32>,
+        #[serde(default)]
+        offset: Option<u32>,
+    },
+    GetCommitFileDiff {
+        workspace_id: String,
+        commit_hash: String,
+        path: String,
+        #[serde(default)]
+        old_path: Option<String>,
+    },
+    GetWorkingFileDiff {
+        workspace_id: String,
+        path: String,
+    },
     RunPrompt {
         request_id: Uuid,
         workspace_id: String,
@@ -314,6 +357,40 @@ pub enum HostMessage {
     DiffResult {
         workspace_id: String,
         diff: String,
+    },
+    GitHistory {
+        workspace_id: String,
+        is_git_repo: bool,
+        #[serde(default)]
+        branch: Option<String>,
+        #[serde(default)]
+        working_files: Vec<GitChangedFile>,
+        working_diff: String,
+        #[serde(default)]
+        commits: Vec<GitCommitSummary>,
+        #[serde(default)]
+        has_more_commits: bool,
+        #[serde(default)]
+        offset: u32,
+    },
+    CommitFileDiff {
+        workspace_id: String,
+        commit_hash: String,
+        path: String,
+        diff: String,
+        #[serde(default)]
+        file_content: Option<String>,
+        #[serde(default)]
+        truncated: bool,
+    },
+    WorkingFileDiff {
+        workspace_id: String,
+        path: String,
+        diff: String,
+        #[serde(default)]
+        file_content: Option<String>,
+        #[serde(default)]
+        truncated: bool,
     },
     JobAccepted {
         request_id: Uuid,
