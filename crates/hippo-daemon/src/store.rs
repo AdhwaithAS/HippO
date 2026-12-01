@@ -571,8 +571,14 @@ fn migrate_schema(conn: &Connection) -> Result<()> {
         "
         CREATE INDEX IF NOT EXISTS idx_conversations_ws_updated
             ON conversations(workspace_id, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_conversations_external
+            ON conversations(external_session_id);
+        CREATE INDEX IF NOT EXISTS idx_conversations_ws_external
+            ON conversations(workspace_id, external_session_id);
         CREATE INDEX IF NOT EXISTS idx_jobs_conv_created
             ON jobs(conversation_id, created_at ASC);
+        CREATE INDEX IF NOT EXISTS idx_jobs_conv_status
+            ON jobs(conversation_id, status);
         CREATE INDEX IF NOT EXISTS idx_quota_provider_time
             ON quota_usage(provider, recorded_at);
         ",
