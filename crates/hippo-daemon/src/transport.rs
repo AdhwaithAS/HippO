@@ -59,6 +59,7 @@ pub struct DaemonState {
     pub devices_lock: Arc<Mutex<()>>,
     pub direct_conn_sem: Arc<Semaphore>,
     pub seen_handshakes: Arc<Mutex<VecDeque<(Uuid, String, i64)>>>,
+    pub desktop_tx: tokio::sync::broadcast::Sender<HostMessage>,
     cached_workspaces: Arc<RwLock<(Option<SystemTime>, WorkspacesConfig)>>,
     cached_config: Arc<RwLock<(Option<SystemTime>, HostConfig)>>,
 }
@@ -75,6 +76,7 @@ impl DaemonState {
         let ws_cfg = load_workspaces(&paths).unwrap_or_default();
         let ws_mtime = file_mtime(&paths.workspaces_file());
         let cfg_mtime = file_mtime(&paths.config_file());
+        let (desktop_tx, _) = tokio::sync::broadcast::channel(32);
         Self {
             paths,
             config: config.clone(),
@@ -85,6 +87,7 @@ impl DaemonState {
             devices_lock: Arc::new(Mutex::new(())),
             direct_conn_sem: Arc::new(Semaphore::new(MAX_DIRECT_CONNECTIONS)),
             seen_handshakes: Arc::new(Mutex::new(VecDeque::with_capacity(MAX_REPLAY_CACHE))),
+            desktop_tx,
             cached_workspaces: Arc::new(RwLock::new((ws_mtime, ws_cfg))),
             cached_config: Arc::new(RwLock::new((cfg_mtime, config))),
         }
@@ -539,6 +542,7 @@ where
 {
     let mut events_rx = state.runner.subscribe();
     let mut quota_rx = state.quota.subscribe();
+    let mut desktop_rx = state.desktop_tx.subscribe();
     tokio::spawn(async move {
         loop {
             let host_msg = tokio::select! {
@@ -549,6 +553,11 @@ where
                 },
                 res = quota_rx.recv() => match res {
                     Ok(quotas) => HostMessage::QuotasSnapshot { quotas },
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => break,
+                },
+                res = desktop_rx.recv() => match res {
+                    Ok(msg) => msg,
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(_) => break,
                 },

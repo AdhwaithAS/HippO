@@ -113,6 +113,7 @@ class HippoClient extends ChangeNotifier {
   bool quotaResetAlertsEnabled = true;
   bool persistentFiveHourNotificationEnabled = true;
   bool backgroundWorkerEnabled = true;
+  bool desktopTaskAlertsEnabled = true;
   List<String> selectedNotificationQuotaProviders = [];
 
   PairingBundle? pairedHost;
@@ -306,6 +307,8 @@ class HippoClient extends ChangeNotifier {
         (await _kv.read('hippo_5h_live_notification')) != 'false';
     backgroundWorkerEnabled =
         (await _kv.read('hippo_background_worker')) != 'false';
+    desktopTaskAlertsEnabled =
+        (await _kv.read('hippo_desktop_task_alerts')) != 'false';
     final savedNotifProviders = await _kv.read('hippo_5h_notif_providers');
     if (savedNotifProviders != null && savedNotifProviders.isNotEmpty) {
       try {
@@ -410,6 +413,15 @@ class HippoClient extends ChangeNotifier {
     if (!enabled && persistentFiveHourNotificationEnabled) {
       _lastFiveHourSig = null;
       await syncFiveHourNotification();
+    }
+  }
+
+  Future<void> setDesktopTaskAlerts(bool enabled) async {
+    desktopTaskAlertsEnabled = enabled;
+    await _kv.write('hippo_desktop_task_alerts', enabled.toString());
+    _emitDomains(connection: true);
+    if (enabled) {
+      await _alerts.ensurePermissions();
     }
   }
 
@@ -1097,6 +1109,26 @@ class HippoClient extends ChangeNotifier {
       case 'pong':
         _pongTimeoutTimer?.cancel();
         _pongTimeoutTimer = null;
+        break;
+      case 'desktop_task_finished':
+        if (desktopTaskAlertsEnabled) {
+          final adapter = msg['adapter'] as String? ?? 'AI';
+          final title = msg['title'] as String? ?? 'Task finished';
+          final outcome = msg['outcome'] as String? ?? 'completed';
+          final convId = msg['conversation_id'] as String? ?? '';
+          final adapterLabel = switch (adapter) {
+            'agy' => 'Antigravity',
+            'opencode' => 'OpenCode',
+            _ => adapter,
+          };
+          _alerts.showEventNotification(
+            id: convId.isNotEmpty ? convId.hashCode : title.hashCode,
+            title: '$adapterLabel finished on desktop',
+            body: outcome == 'succeeded' || outcome == 'completed'
+                ? title
+                : '$title ($outcome)',
+          );
+        }
         break;
       case 'workspaces_list':
         workspaces = (msg['workspaces'] as List)

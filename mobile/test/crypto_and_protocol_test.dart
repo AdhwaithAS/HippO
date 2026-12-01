@@ -1421,4 +1421,38 @@ void main() {
     await tester.pumpAndSettle();
     expect(sent.map((m) => m['type']), contains('get_tree'));
   });
+
+  test(
+    'desktop_task_finished shows event notification and respects toggle',
+    () async {
+      final alerts = NoopAlerts();
+      final client = HippoClient(
+        store: InMemoryKvStore(),
+        alerts: alerts,
+        biometrics: AllowBiometrics(),
+      );
+      await client.init();
+
+      await client.handleServerMessageForTest({
+        'type': 'desktop_task_finished',
+        'adapter': 'agy',
+        'conversation_id': 'agy-ide:c1',
+        'title': 'Refactor UI',
+        'outcome': 'completed',
+      });
+      expect(alerts.events.length, 1);
+      expect(alerts.events.first.title, 'Antigravity finished on desktop');
+      expect(alerts.events.first.body, 'Refactor UI');
+
+      await client.setDesktopTaskAlerts(false);
+      await client.handleServerMessageForTest({
+        'type': 'desktop_task_finished',
+        'adapter': 'opencode',
+        'conversation_id': 'opencode-sys:s1',
+        'title': 'Fix auth',
+        'outcome': 'succeeded',
+      });
+      expect(alerts.events.length, 1);
+    },
+  );
 }

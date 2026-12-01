@@ -1,5 +1,6 @@
 mod agy_history;
 mod config;
+mod desktop_watcher;
 mod ide_bridge;
 mod opencode_history;
 mod quota;
@@ -458,6 +459,10 @@ async fn main() -> Result<()> {
 
             let state =
                 DaemonState::new(paths, cfg.clone(), store, quota, runner, ide_bridge.clone());
+            let _desktop_watcher = desktop_watcher::spawn_desktop_task_watcher(
+                state.store.clone(),
+                state.desktop_tx.clone(),
+            );
 
             if cfg.cloudflare_tunnel {
                 let tunnel_paths = state.paths.clone();

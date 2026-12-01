@@ -113,6 +113,31 @@ impl Store {
         Ok(())
     }
 
+    pub fn was_external_session_active_recently(
+        &self,
+        external_session_id: &str,
+        within_secs: i64,
+    ) -> bool {
+        let Ok(conn) = self.lock_conn() else {
+            return false;
+        };
+        let Ok(mut stmt) = conn.prepare_cached(
+            "SELECT updated_at FROM conversations WHERE external_session_id = ?1 LIMIT 1",
+        ) else {
+            return false;
+        };
+        let Ok(Some(ts_raw)) = stmt
+            .query_row(params![external_session_id], |r| r.get::<_, String>(0))
+            .optional()
+        else {
+            return false;
+        };
+        let Ok(dt) = DateTime::parse_from_rfc3339(&ts_raw) else {
+            return false;
+        };
+        (Utc::now() - dt.with_timezone(&Utc)).num_seconds().abs() <= within_secs
+    }
+
     pub fn list_external_session_ids(
         &self,
         workspace_id: &str,

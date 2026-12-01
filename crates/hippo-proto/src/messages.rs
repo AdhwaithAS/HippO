@@ -409,6 +409,12 @@ pub enum HostMessage {
         turns: Vec<ConversationTurn>,
     },
     JobEventEnvelope(JobEventEnvelope),
+    DesktopTaskFinished {
+        adapter: String,
+        conversation_id: String,
+        title: String,
+        outcome: String,
+    },
     QuotasSnapshot {
         quotas: Vec<QuotaStatus>,
     },

@@ -363,6 +363,18 @@ class SettingsSheet extends StatelessWidget {
                           value: client.backgroundWorkerEnabled,
                           onChanged: client.setBackgroundWorker,
                         ),
+                        Divider(height: 1, color: theme.dividerColor),
+                        SwitchListTile(
+                          secondary: const Icon(
+                            Icons.notifications_active_outlined,
+                          ),
+                          title: const Text('Desktop task notifications'),
+                          subtitle: const Text(
+                            'Alert when Antigravity or OpenCode tasks finish on desktop',
+                          ),
+                          value: client.desktopTaskAlertsEnabled,
+                          onChanged: client.setDesktopTaskAlerts,
+                        ),
                       ],
                     ),
                   ),
