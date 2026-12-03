@@ -14,16 +14,29 @@
         }
       } catch {}
     </script>
-    <title>Security Model | Hippo</title>
+    <title>Security Model | HippO</title>
     <meta
       name="description"
       content="HippO security architecture: Ed25519 device identity, X25519+ChaCha20-Poly1305 AEAD, pairing proofs, canonical path jail, and revocation."
+    >
+    <meta name="author" content="Adhwaith AS">
+    <meta name="robots" content="index, follow">
+    <meta
+      name="theme-color"
+      content="#f8fafc"
+      media="(prefers-color-scheme: light)"
+    >
+    <meta
+      name="theme-color"
+      content="#0f172a"
+      media="(prefers-color-scheme: dark)"
     >
     <link
       rel="canonical"
       href="https://adhwaithas.github.io/hippo/docs/security.html"
     >
     <link rel="icon" type="image/png" href="../assets/hippo-logo.png">
+    <link rel="apple-touch-icon" href="../assets/hippo-logo.png">
     <link
       rel="preload"
       href="../assets/fonts/instrument-sans-400_700-normal.woff2"
@@ -39,17 +52,31 @@
       crossorigin
     >
     <meta property="og:type" content="article">
-    <meta property="og:title" content="Security Model | Hippo">
+    <meta property="og:site_name" content="HippO">
+    <meta property="og:locale" content="en_US">
+    <meta
+      property="og:url"
+      content="https://adhwaithas.github.io/hippo/docs/security.html"
+    >
+    <meta property="og:title" content="Security Model | HippO">
     <meta
       property="og:description"
-      content="Cryptographic handshake, replay protection, workspace jail, and concurrency safeguards in Hippo."
+      content="Cryptographic handshake, replay protection, workspace jail, and concurrency safeguards in HippO."
     >
     <meta
       property="og:image"
       content="https://adhwaithas.github.io/hippo/assets/og.png"
     >
+    <meta property="og:image:type" content="image/png">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="og:image:alt" content="HippO Security Model">
     <meta name="twitter:card" content="summary_large_image">
-    <meta name="twitter:title" content="Security Model | Hippo">
+    <meta
+      name="twitter:url"
+      content="https://adhwaithas.github.io/hippo/docs/security.html"
+    >
+    <meta name="twitter:title" content="Security Model | HippO">
     <meta
       name="twitter:description"
       content="End-to-end encryption and filesystem boundaries in hippo-proto and hippo-daemon."
@@ -58,6 +85,19 @@
       name="twitter:image"
       content="https://adhwaithas.github.io/hippo/assets/og.png"
     >
+    <meta name="twitter:image:alt" content="HippO Security Model">
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "TechArticle",
+        "headline": "Security Model | HippO",
+        "description": "HippO security architecture: Ed25519 device identity, X25519+ChaCha20-Poly1305 AEAD, pairing proofs, canonical path jail, and revocation.",
+        "url": "https://adhwaithas.github.io/hippo/docs/security.html",
+        "image": "https://adhwaithas.github.io/hippo/assets/og.png",
+        "author": { "@type": "Person", "name": "Adhwaith AS" },
+        "publisher": { "@type": "Organization", "name": "HippO" }
+      }
+    </script>
     <link rel="stylesheet" href="../assets/style.css">
   </head>
   <body>
