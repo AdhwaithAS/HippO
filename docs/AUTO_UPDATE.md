@@ -1,95 +1,74 @@
-# In-App Auto-Update Architecture
+# Auto-Update Architecture
 
-This document outlines how to implement self-updating in **HippO** (`hippo-app`) as an open-source project distributed via GitHub Releases—without running a custom update server.
+This document describes how **HippO** handles self-updating for both the **Android mobile app** (`hippo-app`) and the **desktop daemon** (`hippo`) using **GitHub Releases**—without running a custom update server.
 
 ---
 
-## 1. Update Discovery (Zero-Backend)
+## 1. Update Discovery (GitHub Releases)
 
-There are two ways to check for the latest version:
-
-### Option A: GitHub Releases API
+Both clients query the GitHub Releases API directly over HTTPS:
 
 - **Endpoint**: `GET https://api.github.com/repos/adhwaithAS/hippo/releases/latest`
 - **Fields used**:
-  - `tag_name` (e.g. `v1.0.1`)
-  - `body` (release notes / changelog)
-  - `assets[]` (`app-release.apk` and `SHA256SUMS.txt`)
-- **Trade-off**: Unauthenticated GitHub API requests are rate-limited to **60 requests/hour per IP**. This is fine for manual **Check for updates** taps in Settings, but not for frequent background polling.
-
-### Option B: Static `version.json` on `docs-site` (Recommended)
-
-Publish a small static JSON file alongside your GitHub Pages / `docs-site` deployment during each release:
-
-```json
-{
-  "version": "1.0.1",
-  "build": 2,
-  "apk_url": "https://github.com/adhwaithAS/hippo/releases/download/v1.0.1/hippo-android.apk",
-  "sha256": "<64-char-hex-sha256>",
-  "notes": "Bug fixes and performance improvements."
-}
-```
-
-- **Benefits**: No API rate limits, instant CDN response, and full control over rollout/changelog formatting.
-
-### Version Comparison
-
-Compare the remote `version` (stripping a leading `v`) against the app's version in `mobile/pubspec.yaml` (`1.0.0+1`) using semantic version comparison (`major.minor.patch` and optional build number).
+  - `tag_name` (e.g. `v0.1.0`)
+  - `html_url` (fallback release page URL)
+  - `body` (release notes shown in the UI/CLI)
+  - `assets[]` (platform binaries/APKs and `SHA256SUMS.txt`)
+- **Version Comparison**: Strips a leading `v`/`V` and any pre-release/build suffix (`-...`, `+...`), then compares `major.minor.patch` numerically against the installed version (`mobile/pubspec.yaml` / `PackageInfo` on Android, `CARGO_PKG_VERSION` on the daemon).
+- **Rate Limiting**: Unauthenticated GitHub API requests are limited to **60 requests/hour per IP**, so updates are checked on demand (when tapping **Check for updates** in Settings or running `hippo upgrade`) rather than background-polled.
 
 ---
 
-## 2. Platform Behavior
+## 2. Mobile App (`hippo-app`)
 
-### Android (GitHub Release APK — In-App Self-Update)
+Implemented in `mobile/lib/services/app_updater.dart`, `mobile/lib/ui/settings_sheet.dart`, and `mobile/android/app/src/main/kotlin/dev/hippo/hippo_app/HippoEngineHost.kt` (via the `dev.hippo.hippo_app/app_updater` `MethodChannel`).
 
-For direct GitHub/FOSS APK builds, Android supports in-place self-updates:
+### Android In-App Self-Update Flow
 
-1. **Fetch metadata** from `version.json` or GitHub Releases API.
-2. **Download** the `.apk` over HTTPS into the app's cache directory (`cacheDir/updates/hippo-update.apk`) using `dart:io` `HttpClient` (with progress reporting).
-3. **Verify SHA-256** of the downloaded `.apk` against `SHA256SUMS.txt` (mirroring the checksum verification already used by `install.sh` for `hippo-daemon`). Abort and delete the file on mismatch.
+1. **Query Version & Device Info**:
+   - `getAppInfo` returns the installed `versionName`, `buildNumber`, `Build.SUPPORTED_ABIS`, and the private `cacheDir/updates` directory.
+2. **Select Matching APK**:
+   - `selectAndroidApkAsset` filters `.apk` assets with valid `https://` URLs and matches the device's `SUPPORTED_ABIS` order against the split-ABI release assets:
+     - `hippo-app-arm64-v8a.apk`
+     - `hippo-app-armeabi-v7a.apk`
+     - `hippo-app-x86_64.apk`
+   - Falls back to `hippo-android.apk`, `app-release.apk`, or the first `.apk` asset if no ABI-specific match is found.
+3. **Download & Verify SHA-256**:
+   - Downloads the selected `.apk` over HTTPS to `cacheDir/updates/hippo-update.apk` with progress callbacks.
+   - Requires `SHA256SUMS.txt` to be present on the release, downloads it, and verifies the `.apk` digest using `Sha256` (`package:cryptography`). On mismatch or missing checksum, the download is aborted and deleted.
 4. **Launch Android Package Installer**:
-   - Declare `<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>` in `mobile/android/app/src/main/AndroidManifest.xml`.
-   - Configure an Android `FileProvider` in `AndroidManifest.xml` + `res/xml/file_paths.xml` pointing to `cache-path` (`updates/`).
-   - Start `Intent(Intent.ACTION_VIEW)` with the `content://` URI, MIME type `application/vnd.android.package-archive`, and `Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK`.
-   - Android prompts the user once for **"Allow from this source"** if not already granted, then updates the app in-place.
+   - `AndroidManifest.xml` declares `android.permission.REQUEST_INSTALL_PACKAGES` and a `FileProvider` (`res/xml/file_paths.xml` exposing `cache-path` `updates/`).
+   - `installApk` canonicalizes the path to ensure it stays inside `cacheDir/updates/`, checks `packageManager.canRequestPackageInstalls()` (opening Android's **"Install unknown apps"** settings if needed), and starts `Intent(Intent.ACTION_VIEW)` with the `FileProvider` `content://` URI (`application/vnd.android.package-archive`, `FLAG_GRANT_READ_URI_PERMISSION | FLAG_ACTIVITY_NEW_TASK`).
 
-> **Google Play Caveat**: Google Play policy prohibits apps distributed on Play Store from using `REQUEST_INSTALL_PACKAGES` to self-update APKs. If you later publish to Google Play, split build flavors:
-> - `foss` / `github` flavor: includes `REQUEST_INSTALL_PACKAGES` and GitHub APK self-updater.
-> - `play` flavor: uses Google Play's `in_app_update` API instead.
+> **Google Play Note**: Google Play policy restricts `REQUEST_INSTALL_PACKAGES`. HippO is currently distributed via GitHub Releases / sideloaded APKs (and works out of the box with [Obtainium](https://github.com/ImranR98/Obtainium)).
 
 ### iOS
 
-iOS does not allow self-installing `.ipa` binaries outside the App Store / TestFlight. On iOS, **Check for updates** should open the GitHub Releases page (or App Store listing) when a newer version is available.
-
-### Obtainium Compatibility
-
-Publishing a signed `.apk` asset on every GitHub Release also makes HippO work out of the box with [Obtainium](https://github.com/ImranR98/Obtainium) for Android users who prefer a dedicated open-source updater.
+iOS does not permit self-installing `.ipa` files outside the App Store / TestFlight, so non-Android targets report the installed `mobile/pubspec.yaml` version and link to the GitHub Releases page.
 
 ---
 
-## 3. Security Requirements
+## 3. Desktop Daemon (`hippo upgrade`)
 
-1. **Consistent Release Signing Key**:
-   - Every release `.apk` **must** be signed with the exact same Android release keystore (stored as encrypted GitHub Actions secrets, e.g. `ANDROID_KEYSTORE_B64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`).
-   - If the signing key changes, Android rejects the update over the existing installation, and uninstalling wipes `FlutterSecureStorage` (pairing keys, pinned chats, session settings, and queues).
-2. **Mandatory Checksum Verification**:
-   - Always verify the downloaded `.apk` SHA-256 against `SHA256SUMS.txt` before launching the system installer.
-3. **HTTPS Only**:
-   - Reject any non-`https://` download URLs.
+Implemented in `crates/hippo-daemon/src/updater.rs`:
+
+1. Queries `https://api.github.com/repos/adhwaithAS/hippo/releases/latest` and compares `tag_name` against `CURRENT_VERSION`.
+2. Maps `(std::env::consts::OS, std::env::consts::ARCH)` to the release archive:
+   - `linux/x86_64` -> `hippo-linux-x86_64.tar.gz`
+   - `linux/aarch64` -> `hippo-linux-aarch64.tar.gz`
+   - `macos/aarch64` -> `hippo-macos-aarch64.tar.gz`
+   - `macos/x86_64` -> `hippo-macos-x86_64.tar.gz`
+   - `windows/x86_64` -> `hippo-windows-x86_64.zip`
+3. Downloads the archive and `SHA256SUMS.txt` into a private (`0700`) temporary directory, verifies the SHA-256 checksum, extracts the `hippo` binary, replaces the installed executable, and restarts the background service when needed.
 
 ---
 
-## 4. Implementation Blueprint in HippO
+## 4. Security & Release Signing
 
-1. **CI Release Workflow (`.github/workflows/release.yml`)**:
-   - Build signed `flutter build apk --release`.
-   - Generate `SHA256SUMS.txt` (`sha256sum`).
-   - Upload `hippo-android.apk` and `SHA256SUMS.txt` to the GitHub Release (and optionally update `version.json` on `docs-site`).
-2. **Android Native Installer (`mobile/android/app/src/main/`)**:
-   - Add `REQUEST_INSTALL_PACKAGES` and `<provider android:name="androidx.core.content.FileProvider" ...>` to `AndroidManifest.xml`.
-   - Add `res/xml/file_paths.xml` exposing `cache-path` `updates/`.
-   - Add an `installApk` handler in `HippoEngineHost.kt` using `FileProvider.getUriForFile(...)`.
-3. **Dart Service & UI (`mobile/lib/`)**:
-   - Add `checkForAppUpdate()`, `downloadAndVerifyApk()`, and `installApk(path)` helpers in `mobile/lib/services/device_services.dart`.
-   - Replace the 5-second placeholder timer in `_AboutSettingsCard` (`mobile/lib/ui/settings_sheet.dart`) with real version checking, download progress indicator, and a **Download & Install** action.
+1. **HTTPS Only**: Both the daemon and mobile app reject non-`https://` download URLs (`isTrustedHttpsUrl`).
+2. **Mandatory `SHA256SUMS.txt` Verification**: Both clients refuse to install an update if `SHA256SUMS.txt` is missing, unreadable, or does not match the downloaded artifact's SHA-256 hash.
+3. **Consistent Android Signing Key**:
+   - `mobile/android/app/build.gradle.kts` signs release builds using `HIPPO_ANDROID_KEYSTORE`, `HIPPO_ANDROID_STORE_PASSWORD`, `HIPPO_ANDROID_KEY_ALIAS`, and `HIPPO_ANDROID_KEY_PASSWORD` (falling back to the debug keystore when unset).
+   - Every published release APK should use the **same** signing key; changing keys causes Android to reject in-place upgrades and forces an uninstall (which clears `FlutterSecureStorage` pairing keys and local settings).
+4. **Release Assets**:
+   - Releases (automated via `.github/workflows/release.yml` or uploaded manually with `gh release upload`) include split-ABI APKs (`hippo-app-arm64-v8a.apk`, `hippo-app-armeabi-v7a.apk`, `hippo-app-x86_64.apk`), desktop daemon packages (`hippo-linux-x86_64.tar.gz`, `hippo_0.1.0_amd64.deb`, etc.), and `SHA256SUMS.txt`.

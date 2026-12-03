@@ -1,78 +1,95 @@
-# Hippo Wire Protocol & CLI Discovery (v1)
+# HippO Wire Protocol & CLI Adapters
 
-## 1. CLI Discovery (`agy`, `claude`, `codex`, `opencode`)
+Defined in `crates/hippo-proto/src/messages.rs` and `mobile/lib/protocol/`.
+
+## 1. CLI Adapters (`agy`, `claude`, `codex`, `opencode`)
 
 - **Antigravity CLI (`agy`)**:
   - Streaming JSONL: `agy --print "<text>" --output-format stream-json`
-  - Execution modes: `--mode plan` (`read_only` / planning) and `--mode accept-edits` (after signed mobile approval or `auto_safe`).
+  - Execution modes: `--mode plan` (`read_only`) and `--mode accept-edits` (`ask_before_write` / `auto_safe`).
 - **Claude Code (`claude`)**:
-  - Streaming NDJSON: `claude -p "<text>" --output-format stream-json --verbose --include-partial-messages`.
-  - Permission modes: `--permission-mode plan` (`read_only` / planning) and `--permission-mode acceptEdits`.
+  - Streaming NDJSON: `claude -p "<text>" --output-format stream-json --verbose --include-partial-messages`
+  - Permission modes: `--permission-mode plan` (`read_only`) and `--permission-mode acceptEdits`.
 - **OpenAI Codex (`codex`)**:
-  - Streaming JSON: `codex exec --json --sandbox <mode> "<text>"`.
+  - Streaming JSON: `codex exec --json --sandbox <mode> "<text>"`
   - Sandbox modes: `--sandbox read-only` and `--sandbox workspace-write`.
 - **OpenCode (`opencode`)**:
-  - Streaming JSON: `opencode run --format json [--agent plan|build] [--auto] -- "<text>"`.
-  - Execution modes: `--agent plan` (`read_only` / planning) and `--agent build --auto` (after signed mobile approval or `auto_safe`).
-  - Continuity: `--session <conversation_id>` resumes an existing OpenCode session.
-  - Model discovery: `opencode models` lists `provider/model` identifiers.
+  - Streaming JSON: `opencode run --format json [--agent plan|build] [--auto] -- "<text>"`
+  - Continuity: `--session <conversation_id>` resumes an existing OpenCode session; `opencode models` discovers `provider/model` identifiers.
 
 ---
 
 ## 2. Transport & E2EE Framing
 
-### Relay Envelope (Plaintext routing metadata only)
+### Relay Envelope (`RelayEnvelope`)
 
-When traversing `hippo-relay`, WebSocket text/binary frames wrap an opaque payload:
+When traversing `hippo-relay`, WebSocket frames carry routing metadata and opaque payloads:
 
-```json
-{
-  "type": "route",
-  "host_id": "<uuid>",
-  "client_id": "<uuid>",
-  "kind": "handshake | data",
-  "payload_b64": "<base64>"
-}
-```
+- `Challenge { nonce_b64 }` — server challenge for host/client slot authentication.
+- `RegisterHost { host_id, host_ed25519_pk_b64, sig_b64 }`
+- `RegisterClient { host_id, client_id, client_ed25519_pk_b64, sig_b64 }`
+- `Route { host_id, client_id, kind: handshake | data, payload_json }`
+- `PeerOffline { host_id, client_id }`
 
 `hippo-relay` only inspects `host_id` and `client_id` to forward frames. All RPC payloads inside `data` frames are end-to-end encrypted.
 
 ### Handshake (`HandshakeInit` -> `HandshakeAck`)
 
 1. Client initiates with `client_id`, `client_ed25519_pk`, `client_ephemeral_x25519_pk`, `client_nonce`, and an Ed25519 signature over `("hippo-handshake-v1" || host_id || client_ephemeral_x25519_pk || client_nonce)`.
-2. Host verifies `client_id` is in the paired & non-revoked device registry, verifies the signature, generates `host_ephemeral_x25519_pk` and `host_nonce`, and replies with `HandshakeAck` signed by `host_ed25519_sk`.
+2. Host verifies `client_id` is in `~/.hippo/devices.json` and not revoked, verifies the signature, generates `host_ephemeral_x25519_pk` and `host_nonce`, and replies with `HandshakeAck` signed by `host_ed25519_sk`.
 3. Both sides derive two directional 32-byte keys via `HKDF-SHA256`:
    - `ikm = X25519(my_ephemeral_sk, peer_ephemeral_pk)`
    - `salt = client_nonce || host_nonce`
    - `info = "hippo-e2ee-v1-c2h"` (client -> host) and `"hippo-e2ee-v1-h2c"` (host -> client)
-4. Each `EncryptedFrame` carries `{ seq: u64, ciphertext_b64: String }` encrypted with `ChaCha20-Poly1305` using a 96-bit nonce `[0u8; 4] || seq.to_be_bytes()`, enforcing strictly increasing `seq` per direction to prevent replay attacks.
+4. Each `EncryptedFrame` carries `{ seq, ciphertext_b64 }` encrypted with `ChaCha20-Poly1305` using a 96-bit nonce `[0u8; 4] || seq.to_be_bytes()`, enforcing strictly increasing `seq` per direction.
 
 ---
 
-## 3. Application RPC & Event Types (`v1`)
+## 3. Application RPC & Event Types
 
 - **Client -> Host (`ClientMessage`)**:
   - `Ping`
-  - `ListWorkspaces`
+  - `ListWorkspaces`, `ListAdapters`
   - `GetTree { workspace_id, path }`
   - `ReadFile { workspace_id, path }`
   - `WriteFile { workspace_id, path, content, base_sha256, force_dirty }`
   - `GetDiff { workspace_id }`
-  - `RunPrompt { request_id, workspace_id, adapter, prompt, mode, include_ide_context }`
+  - `GetGitHistory { workspace_id, limit, offset }`
+  - `GetCommitFileDiff { workspace_id, commit_hash, path }`
+  - `GetWorkingFileDiff { workspace_id, path }`
+  - `RunPrompt { request_id, workspace_id, adapter, model, prompt, mode, include_ide_context, conversation_id }`
+  - `ListConversations { workspace_id }`
+  - `LoadConversation { conversation_id }`
+  - `RenameConversation { conversation_id, title }`
+  - `DeleteConversation { conversation_id }`
   - `ResumeJob { job_id, last_seen_seq }`
   - `CancelJob { job_id }`
   - `ApprovalDecision { approval_id, approved, reason }`
+  - `ResetSession { workspace_id, adapter }`
   - `GetQuotas`
+  - `SetQuotaBudget { provider, budget_usd, reset_period_days }`
 
 - **Host -> Client (`HostMessage`)**:
   - `Pong { server_time }`
-  - `WorkspacesList { workspaces }`
+  - `WorkspacesList { workspaces }`, `AdaptersList { adapters }`
   - `TreeListing { workspace_id, path, entries }`
   - `FileContent { workspace_id, path, content, sha256, dirty_in_ide, truncated }`
   - `FileWriteResult { workspace_id, path, new_sha256 }`
   - `DiffResult { workspace_id, diff }`
-  - `JobAccepted { request_id, job_id }`
+  - `GitHistory { workspace_id, is_git_repo, branch, working_files, working_diff, commits, has_more_commits, offset }`
+  - `CommitFileDiff { workspace_id, commit_hash, path, diff, file_content, truncated }`
+  - `WorkingFileDiff { workspace_id, path, diff, file_content, truncated }`
+  - `JobAccepted { request_id, job_id, conversation_id }`
+  - `ConversationsList { workspace_id, conversations }`
+  - `ConversationLoaded { conversation_id, workspace_id, adapter, turns }`
   - `JobEventEnvelope { job_id, seq, timestamp, event }`
+  - `DesktopTaskFinished { adapter, conversation_id, title, outcome }`
   - `QuotasSnapshot { quotas }`
   - `IdeContextSnapshot { workspace_id, context }`
+  - `SessionReset { workspace_id, adapter }`
   - `Error { request_id, code, message }`
+
+- **Local IDE Bridge (`IdeBridgeMessage`, `hippo-ext` <-> `hippo-daemon`)**:
+  - `Auth { local_token }`
+  - `ContextUpdate { context }`
+  - `FileUpdatedByMobile { workspace_root, path }`
