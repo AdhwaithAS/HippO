@@ -2,8 +2,7 @@
 name = "hippo-proto"
 version.workspace = true
 edition.workspace = true
-license-file.workspace = true
-publish = false
+license.workspace = true
 
 [dependencies]
 base64.workspace = true

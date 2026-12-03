@@ -21,7 +21,7 @@
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/Daemon-Rust-orange.svg" alt="Built with Rust" /></a>
   <a href="mobile/pubspec.yaml"><img src="https://img.shields.io/badge/Mobile-Flutter-02569B.svg" alt="Flutter Mobile App" /></a>
   <a href=".github/workflows/ci.yml"><img src="https://github.com/adhwaithAS/hippo/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-PolyForm%20Shield%201.0.0-blue.svg" alt="PolyForm Shield 1.0.0 license" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="GPL-3.0 license" /></a>
 </p>
 
 HippO is a self-hosted, end-to-end encrypted pocket agent powered by a local
@@ -140,7 +140,7 @@ Individual stacks: `just test-rust`, `just test-flutter`, `just ci-biome`, and `
 
 ## License
 
-Source-available under the [PolyForm Shield License 1.0.0](LICENSE) — free to use and inspect, with no competing products or substitute services permitted (see [NOTICE](NOTICE)). Pull requests are welcome under [CLA.md](CLA.md).
+Licensed under the [GNU General Public License v3.0](LICENSE) (`GPL-3.0`). Pull requests are welcome under [CLA.md](CLA.md).
 
 ## Star history
 
