@@ -223,9 +223,6 @@
                 <a href="#concurrency" data-toc-link>Optimistic Concurrency</a>
               </li>
               <li>
-                <a href="#ide-bridge" data-toc-link>IDE Bridge Protection</a>
-              </li>
-              <li>
                 <a href="#process-cleanup" data-toc-link
                   >Process Cleanup &amp; Revocation</a
                 >
@@ -242,7 +239,6 @@
               <li><a href="#aead">AEAD Framing &amp; Replay</a></li>
               <li><a href="#workspace-jail">Workspace Path Jail</a></li>
               <li><a href="#concurrency">Optimistic Concurrency</a></li>
-              <li><a href="#ide-bridge">IDE Bridge Protection</a></li>
               <li>
                 <a href="#process-cleanup">Process Cleanup &amp; Revocation</a>
               </li>
@@ -285,8 +281,7 @@
             </li>
             <li>
               <strong>Silent buffer overwrites:</strong> Mobile edits send
-              <code>base_sha256</code> and check IDE unsaved-buffer state before
-              touching disk.
+              <code>base_sha256</code> before touching disk.
             </li>
           </ul>
 
@@ -398,39 +393,12 @@ aad   = "hippo-e2ee-v1" (13B) || host_id (16B) || client_id (16B) || ("c2h"|"h2c
           </ul>
 
           <h2 id="concurrency">Optimistic File Concurrency</h2>
-          <p>When saving an edit from mobile via <code>WriteFile</code>:</p>
-          <ul>
-            <li>
-              If the file on disk has changed since the last read, the daemon
-              returns <code>ErrorCode::HashMismatch</code>.
-            </li>
-            <li>
-              If <code>hippo-ext</code> reports the file has unsaved desktop
-              edits, the daemon blocks blind writes and returns
-              <code>ErrorCode::DirtyBufferConflict</code> unless the user
-              explicitly sets <code>force_dirty: true</code>.
-            </li>
-          </ul>
-
-          <h2 id="ide-bridge">IDE Bridge Protection</h2>
           <p>
-            The local IDE bridge listens exclusively on
-            <code>127.0.0.1:7750</code> and guards against Cross-Site WebSocket
-            Hijacking (CSWSH) and unauthenticated local clients:
+            When saving an edit from mobile via <code>WriteFile</code>, if the
+            file on disk has changed since the last read, the daemon rejects the
+            write and returns <code>ErrorCode::HashMismatch</code> so concurrent
+            desktop changes are never overwritten blindly.
           </p>
-          <ul>
-            <li>
-              Rejects any WebSocket upgrade request carrying an
-              <code>http://</code> or <code>https://</code>
-              <code>Origin</code> header with HTTP <code>403 Forbidden</code>.
-            </li>
-            <li>
-              Requires an initial
-              <code>IdeBridgeMessage::Auth { local_token }</code> within 3
-              seconds, compared via <code>constant_time_eq_str</code> against
-              the per-boot token in <code>~/.hippo/daemon.json</code>.
-            </li>
-          </ul>
 
           <h2 id="process-cleanup">Process Cleanup &amp; Revocation</h2>
           <ul>

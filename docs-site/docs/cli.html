@@ -378,8 +378,7 @@ hippo service uninstall</code></pre>
           <h3><code>hippo daemon run</code></h3>
           <p>
             Runs the daemon directly in the foreground: binds the direct
-            WebSocket listener (<code>:7749</code>), binds the localhost IDE
-            bridge (<code>127.0.0.1:7750</code>), and starts the Cloudflare
+            WebSocket listener (<code>:7749</code>) and starts the Cloudflare
             quick tunnel loop and/or outbound relay loop if configured.
           </p>
           <pre><code>hippo daemon run</code></pre>
@@ -414,9 +413,8 @@ hippo service uninstall</code></pre>
                   <th scope="row"><code>config.toml</code></th>
                   <td data-label="Format">TOML (0600)</td>
                   <td data-label="Contents">
-                    Host UUID, name, Ed25519 keypair, bind address, IDE bridge
-                    port, tunnel/relay URLs, custom CLI binary paths, and quota
-                    budgets.
+                    Host UUID, name, Ed25519 keypair, bind address, tunnel/relay
+                    URLs, custom CLI binary paths, and quota budgets.
                   </td>
                 </tr>
                 <tr>
@@ -440,10 +438,8 @@ hippo service uninstall</code></pre>
                   <th scope="row"><code>daemon.json</code></th>
                   <td data-label="Format">JSON (0600)</td>
                   <td data-label="Contents">
-                    Runtime lockfile holding daemon PID, WebSocket port, IDE
-                    bridge port, <code>local_token</code> for
-                    <code>hippo-ext</code>, and any active
-                    <code>trycloudflare.com</code> WSS URL.
+                    Runtime lockfile holding daemon PID, WebSocket port, and any
+                    active <code>trycloudflare.com</code> WSS URL.
                   </td>
                 </tr>
                 <tr>

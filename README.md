@@ -97,28 +97,25 @@ workspace jail.
 
 Requires `git` and at least one supported CLI (`agy`, `claude`, `codex`, or `opencode`) signed in on your workstation.
 
-| Platform                   | Installation                                                                                                             |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| **Linux &amp; macOS**      | `curl -fsSL https://raw.githubusercontent.com/adhwaithAS/hippo/main/install.sh \| bash`                                  |
-| **Debian / Ubuntu**        | `./scripts/build-deb.sh && sudo dpkg -i dist/hippo_0.1.0_amd64.deb`                                                      |
-| **Windows (PowerShell)**   | `irm https://raw.githubusercontent.com/adhwaithAS/hippo/main/install.ps1 \| iex`                                         |
-| **Mobile (Android / iOS)** | Download the APK from [Releases](https://github.com/adhwaithAS/hippo/releases/latest) or run `cd mobile && flutter run`. |
-| **From source**            | `cargo build --release -p hippo-daemon`                                                                                  |
+| Platform                 | Installation                                                                                                     |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------- |
+| **Linux &amp; macOS**    | `curl -fsSL https://raw.githubusercontent.com/adhwaithAS/hippo/main/install.sh \| bash`                          |
+| **Debian / Ubuntu**      | `./scripts/build-deb.sh && sudo dpkg -i dist/hippo_0.1.0_amd64.deb`                                              |
+| **Windows (PowerShell)** | `irm https://raw.githubusercontent.com/adhwaithAS/hippo/main/install.ps1 \| iex`                                 |
+| **Mobile (Android)**     | Download and install the APK on your phone from [Releases](https://github.com/adhwaithAS/hippo/releases/latest). |
+| **From source**          | Daemon: `cargo build --release -p hippo-daemon` · Mobile (Android / iOS): `cd mobile && flutter run`             |
 
 ## Pair your phone
 
-1. Allowlist a repository and check your environment:
+1. Download and install the **HippO** APK on your phone from [Releases](https://github.com/adhwaithAS/hippo/releases/latest).
+2. On your workstation, allowlist a repository and generate a pairing QR code:
 
    ```sh
    hippo workspace add /path/to/your/repo
-   hippo doctor
-   ```
-2. Generate a short-lived pairing QR code and URI:
-
-   ```sh
    hippo pair
    ```
-3. Open **HippO** on your phone, tap **Scan Desktop QR** (or paste the `hippo://pair?d=...` URI), and start prompting.
+
+3. Open **HippO** on your phone, tap **Scan Desktop QR**, and scan the QR code (or paste the `hippo://pair?d=...` URI) to connect.
 
 `hippo` bundles reachable LAN, Tailscale, and Cloudflare quick-tunnel URLs automatically. If you prefer an outbound-only VPS relay, see [`crates/hippo-relay`](crates/hippo-relay).
 

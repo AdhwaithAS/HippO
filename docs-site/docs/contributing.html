@@ -17,7 +17,7 @@
     <title>Contributing &amp; Media | Hippo</title>
     <meta
       name="description"
-      content="Contribute to Hippo: test commands across Rust, TypeScript, and Flutter, adding CLI adapters, building release packages, and embedding demo video."
+      content="Contribute to HippO: test suites across Rust and Flutter, pre-commit hooks, adding CLI adapters, and building release packages."
     >
     <link
       rel="canonical"
@@ -42,7 +42,7 @@
     <meta property="og:title" content="Contributing &amp; Media | Hippo">
     <meta
       property="og:description"
-      content="Run cross-platform test suites, add new AdapterKind runners, build release artifacts, and embed walkthrough video."
+      content="Run cross-platform test suites, configure pre-commit hooks, add new AdapterKind runners, and build release artifacts."
     >
     <meta
       property="og:image"
@@ -214,9 +214,6 @@
               <li><a href="#tests" data-toc-link>Running Test Suites</a></li>
               <li><a href="#adapters" data-toc-link>Adding CLI Adapters</a></li>
               <li><a href="#packaging" data-toc-link>Building Artifacts</a></li>
-              <li>
-                <a href="#video-setup" data-toc-link>Adding Demo Video</a>
-              </li>
             </ul>
           </div>
 
@@ -227,7 +224,6 @@
               <li><a href="#tests">Running Test Suites</a></li>
               <li><a href="#adapters">Adding CLI Adapters</a></li>
               <li><a href="#packaging">Building Artifacts</a></li>
-              <li><a href="#video-setup">Adding Demo Video</a></li>
             </ul>
           </details>
         </aside>
@@ -235,7 +231,7 @@
         <article class="doc-article">
           <header class="doc-header">
             <span class="section-num">Development / Monorepo</span>
-            <h1 id="main-heading" tabindex="-1">Contributing &amp; Media</h1>
+            <h1 id="main-heading" tabindex="-1">Contributing</h1>
             <p>
               Contributions across CLI adapters, mobile UX, Windows/macOS
               packaging, and protocol tests are welcome. Open an issue before
@@ -276,8 +272,7 @@
                   <td data-label="Stack">Rust</td>
                   <td data-label="Responsibility">
                     Host daemon, CLI, path jail, git diff wrapper, runner
-                    adapters, quota manager, SQLite store, tunnel loop, IDE
-                    bridge.
+                    adapters, quota manager, SQLite store, and tunnel loop.
                   </td>
                 </tr>
                 <tr>
@@ -287,14 +282,6 @@
                     Stateless Docker-ready WebSocket forwarder listening on
                     <code>0.0.0.0:8443</code> with rate limiting and
                     <code>/healthz</code>.
-                  </td>
-                </tr>
-                <tr>
-                  <th scope="row"><code>extension/</code></th>
-                  <td data-label="Stack">TypeScript</td>
-                  <td data-label="Responsibility">
-                    VS Code / Antigravity / Cursor / Windsurf bridge streaming
-                    active editor state to <code>127.0.0.1:7750</code>.
                   </td>
                 </tr>
                 <tr>
@@ -318,27 +305,30 @@
             </table>
           </div>
 
-          <h2 id="tests">Running Test Suites</h2>
+          <h2 id="tests">Running Tests &amp; Pre-commit Hooks</h2>
           <p>
-            GitHub Actions CI validates all stacks across Linux, macOS, and
-            Windows on every push and pull request. You can run every check
-            locally with <code>just</code>:
+            GitHub Actions CI validates Rust (Linux, macOS, Windows), Flutter,
+            docs, and shell scripts on every push and pull request. Enable local
+            pre-commit checks with <code>just install-hooks</code> (or
+            <code>pre-commit install</code>), or run every suite via
+            <code>just</code>:
           </p>
-          <pre><code># 0. All linters, format checks, and tests via justfile
+          <pre
+          ><code># 0. Install git pre-commit hook &amp; run all checks via justfile
+just install-hooks
 just check
 
 # 1. Rust workspace (hippo-proto, hippo-daemon, hippo-relay)
 cargo fmt --all -- --check &amp;&amp; cargo clippy --workspace --all-targets -- -D warnings &amp;&amp; cargo test --workspace
 
-# 2. VS Code / Antigravity extension, docs &amp; docs-site (Biome)
-cd extension &amp;&amp; npm ci &amp;&amp; npm run lint &amp;&amp; npm run format:check &amp;&amp; npm run build &amp;&amp; npm test
-# Repo-wide Biome check from root: ./extension/node_modules/.bin/biome ci .
+# 2. Docs &amp; docs-site (Biome)
+biome ci biome.json README.md CONTRIBUTING.md docs docs-site
 
 # 3. Flutter mobile application
 cd mobile &amp;&amp; flutter pub get &amp;&amp; dart format --output=none --set-exit-if-changed lib test &amp;&amp; dart analyze &amp;&amp; flutter test
 
 # 4. Shell scripts
-shellcheck install.sh scripts/build-deb.sh &amp;&amp; shfmt -d -i 2 -ci install.sh scripts/build-deb.sh</code></pre>
+shellcheck install.sh scripts/build-deb.sh .githooks/pre-commit &amp;&amp; shfmt -d -i 2 -ci install.sh scripts/build-deb.sh .githooks/pre-commit</code></pre>
 
           <h2 id="adapters">Adding a CLI Adapter</h2>
           <p>To support a new AI coding CLI:</p>
@@ -399,9 +389,11 @@ shellcheck install.sh scripts/build-deb.sh &amp;&amp; shfmt -d -i 2 -ci install.
                   </td>
                 </tr>
                 <tr>
-                  <th scope="row">IDE extension <code>.vsix</code></th>
+                  <th scope="row">Android release APK</th>
                   <td data-label="Command">
-                    <code>cd extension &amp;&amp; npm run package</code>
+                    <code
+                      >cd mobile &amp;&amp; flutter build apk --release</code
+                    >
                   </td>
                 </tr>
                 <tr>
@@ -416,25 +408,6 @@ shellcheck install.sh scripts/build-deb.sh &amp;&amp; shfmt -d -i 2 -ci install.
               </tbody>
             </table>
           </div>
-
-          <h2 id="video-setup">Embedding a Walkthrough Video</h2>
-          <p>
-            The documentation site mounts a lazy-loaded, responsive HTML5 video
-            player in the Walkthrough section automatically when configured in
-            <code>docs-site/assets/config.js</code>:
-          </p>
-          <pre><code>window.HIPPO_DOCS_CONFIG = {
-  videoSrc: "assets/demo.mp4",
-  webmSrc: "assets/demo.webm",       // optional WebM source
-  posterSrc: "assets/demo-poster.jpg", // optional poster frame
-  captionsSrc: "assets/demo-en.vtt", // recommended WebVTT captions
-  videoTitle: "Hippo end-to-end mobile workflow walkthrough"
-};</code></pre>
-          <p>
-            When both <code>videoSrc</code> and <code>webmSrc</code> remain
-            <code>null</code>, no media network requests are made and visitors
-            get the interactive 4-step walkthrough preview instead.
-          </p>
 
           <nav class="doc-pager" aria-label="Documentation pagination">
             <a class="pager-link" href="protocol.html">

@@ -218,26 +218,30 @@
     });
   }
 
-  document.querySelectorAll(".terminal-card").forEach((card) => {
-    const header = card.querySelector(".terminal-header");
-    if (!header) return;
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "code-copy-btn";
-    btn.setAttribute("aria-label", "Copy active terminal commands");
-    btn.innerHTML = `${copyIcon}<span>Copy</span>`;
-    header.appendChild(btn);
-    attachCopyHandler(btn, () => {
-      const activePanel = card.querySelector(
-        '[role="tabpanel"]:not([hidden]) code',
-      );
-      return activePanel ? activePanel.textContent || "" : "";
+  document.querySelectorAll("[data-phone-showcase]").forEach((showcase) => {
+    const lightImg = showcase.querySelector('[data-phone-img="light"]');
+    const darkImg = showcase.querySelector('[data-phone-img="dark"]');
+    const buttons = Array.from(showcase.querySelectorAll(".phone-switch-btn"));
+    if (!lightImg || !darkImg || !buttons.length) return;
+
+    buttons.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const screen = btn.getAttribute("data-screen");
+        if (!screen) return;
+        const label = (btn.textContent || screen).trim().toLowerCase();
+        lightImg.src = `assets/${screen}-light.png`;
+        lightImg.alt = `HippO mobile app ${label} screen in light theme`;
+        darkImg.src = `assets/${screen}-dark.png`;
+        darkImg.alt = `HippO mobile app ${label} screen in dark theme`;
+        buttons.forEach((b) => {
+          b.setAttribute("aria-pressed", String(b === btn));
+        });
+      });
     });
   });
 
   document.querySelectorAll("pre").forEach((pre) => {
     pre.setAttribute("tabindex", "0");
-    if (pre.closest(".terminal-card")) return;
     const code = pre.querySelector("code");
     if (!code) return;
 
@@ -276,55 +280,6 @@
 
     attachCopyHandler(btn, () => code.textContent || "");
   });
-
-  // ── Optional Drop-in Video Mount (from config.js) ───────────────────────
-  const videoSlot = document.getElementById("video-demo-slot");
-  const cfg = window.HIPPO_DOCS_CONFIG;
-  if (videoSlot && cfg && (cfg.videoSrc || cfg.webmSrc)) {
-    videoSlot.classList.add("has-video");
-    const figure = document.createElement("figure");
-    const video = document.createElement("video");
-    video.className = "video-player";
-    video.controls = true;
-    video.preload = "metadata";
-    video.width = 1280;
-    video.height = 720;
-    video.setAttribute("loading", "lazy");
-    if (cfg.posterSrc) video.poster = cfg.posterSrc;
-    if (cfg.videoTitle) video.setAttribute("aria-label", cfg.videoTitle);
-
-    if (cfg.webmSrc) {
-      const sWebm = document.createElement("source");
-      sWebm.src = cfg.webmSrc;
-      sWebm.type = "video/webm";
-      video.appendChild(sWebm);
-    }
-    if (cfg.videoSrc) {
-      const sMp4 = document.createElement("source");
-      sMp4.src = cfg.videoSrc;
-      sMp4.type = "video/mp4";
-      video.appendChild(sMp4);
-    }
-    if (cfg.captionsSrc) {
-      const track = document.createElement("track");
-      track.src = cfg.captionsSrc;
-      track.kind = "captions";
-      track.srclang = "en";
-      track.label = "English";
-      video.appendChild(track);
-    }
-
-    const caption = document.createElement("figcaption");
-    caption.style.marginTop = "16px";
-    caption.style.fontSize = "0.875rem";
-    caption.style.color = "var(--muted)";
-    caption.textContent = cfg.videoTitle || "Hippo walkthrough video";
-
-    figure.appendChild(video);
-    figure.appendChild(caption);
-    videoSlot.innerHTML = "";
-    videoSlot.appendChild(figure);
-  }
 
   // ── Scroll Reveal (Respects reduced motion) ─────────────────────────────
   const revealEls = document.querySelectorAll("[data-reveal]");

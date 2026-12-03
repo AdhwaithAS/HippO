@@ -238,83 +238,68 @@
             </dl>
           </div>
 
-          <div class="hero-stage">
-            <div class="terminal-card" data-tabs>
-              <div class="terminal-header">
-                <div class="terminal-dots" aria-hidden="true">
-                  <span></span><span></span><span></span>
-                </div>
-                <div
-                  class="terminal-tabs"
-                  role="tablist"
-                  aria-label="Quick start operating system"
-                >
-                  <button
-                    type="button"
-                    class="terminal-tab"
-                    role="tab"
-                    id="hero-tab-unix"
-                    data-panel="hero-panel-unix"
-                    aria-selected="true"
-                    tabindex="0"
+          <div class="hero-stage" data-phone-showcase>
+            <figure class="phone-device">
+              <div class="phone-bezel">
+                <span class="phone-speaker" aria-hidden="true"></span>
+                <div class="phone-screen">
+                  <img
+                    class="phone-img-light"
+                    src="assets/quotas-light.png"
+                    alt="HippO mobile app quotas screen in light theme"
+                    width="1080"
+                    height="2400"
+                    data-phone-img="light"
                   >
-                    Linux / macOS
-                  </button>
-                  <button
-                    type="button"
-                    class="terminal-tab"
-                    role="tab"
-                    id="hero-tab-win"
-                    data-panel="hero-panel-win"
-                    aria-selected="false"
-                    tabindex="-1"
+                  <img
+                    class="phone-img-dark"
+                    src="assets/quotas-dark.png"
+                    alt="HippO mobile app quotas screen in dark theme"
+                    width="1080"
+                    height="2400"
+                    data-phone-img="dark"
                   >
-                    Windows
-                  </button>
                 </div>
               </div>
+            </figure>
 
-              <div
-                id="hero-panel-unix"
-                role="tabpanel"
-                aria-labelledby="hero-tab-unix"
-                tabindex="0"
+            <div
+              class="phone-switcher"
+              role="group"
+              aria-label="Preview mobile app screens"
+            >
+              <button
+                type="button"
+                class="phone-switch-btn"
+                data-screen="quotas"
+                aria-pressed="true"
               >
-                <pre
-                ><code><span class="t-comment"># 1. Install daemon, init keys, start service</span>
-$ curl -fsSL \
-  https://raw.githubusercontent.com/adhwaithAS/hippo/main/install.sh \
-  | bash
-
-<span class="t-comment"># 2. Allowlist a local repository</span>
-$ hippo workspace add ~/projects/api-server
-<span class="t-ok">Added workspace [3f8a91c2] api-server -&gt; /home/dev/projects/api-server</span>
-
-<span class="t-comment"># 3. Generate a 5-minute QR code &amp; URI</span>
-$ hippo pair
-<span class="t-out">Direct URLs: ["wss://gentle-hippo-1234.trycloudflare.com/ws"]</span>
-<span class="t-out">Pairing URI (valid 300s): hippo://pair?d=eyJ2ZXJzaW9uIjox...</span></code></pre>
-              </div>
-
-              <div
-                id="hero-panel-win"
-                role="tabpanel"
-                aria-labelledby="hero-tab-win"
-                hidden
+                Quotas
+              </button>
+              <button
+                type="button"
+                class="phone-switch-btn"
+                data-screen="prompt"
+                aria-pressed="false"
               >
-                <pre
-                ><code><span class="t-comment"># 1. Install hippo.exe &amp; HippoDaemon task</span>
-$ irm https://raw.githubusercontent.com/adhwaithAS/hippo/main/install.ps1 \
-  | iex
-
-<span class="t-comment"># 2. Allowlist a local repository</span>
-$ hippo workspace add C:\work\api-server
-<span class="t-ok">Added workspace [3f8a91c2] api-server -&gt; C:\work\api-server</span>
-
-<span class="t-comment"># 3. Check installed CLIs &amp; print QR</span>
-$ hippo doctor
-$ hippo pair</code></pre>
-              </div>
+                Prompt
+              </button>
+              <button
+                type="button"
+                class="phone-switch-btn"
+                data-screen="code"
+                aria-pressed="false"
+              >
+                Files
+              </button>
+              <button
+                type="button"
+                class="phone-switch-btn"
+                data-screen="diff"
+                aria-pressed="false"
+              >
+                Git Diff
+              </button>
             </div>
           </div>
         </div>
@@ -393,7 +378,7 @@ $ hippo pair</code></pre>
                 <h3>Mobile App (<code>hippo-app</code>)</h3>
                 <div class="download-shot">
                   <img
-                    src="assets/app-quotas.png"
+                    src="assets/quotas-dark.png"
                     alt="HippO mobile app showing Antigravity Gemini and OpenCode quota cards"
                     loading="lazy"
                   >
@@ -431,7 +416,7 @@ $ hippo pair</code></pre>
         </div>
       </section>
 
-      <!-- 3. Interactive 4-Step Walkthrough -->
+      <!-- 3. Mobile App Showcase (Light & Dark Themes) -->
       <section
         class="section section-surface"
         id="walkthrough"
@@ -439,379 +424,21 @@ $ hippo pair</code></pre>
       >
         <div class="container">
           <div class="section-head">
-            <span class="section-num">02 / Workflow</span>
+            <span class="section-num">02 / Mobile App</span>
             <h2 id="walkthrough-heading" class="section-title">
-              From terminal QR pairing to biometric diff approval.
+              Inside <code>hippo-app</code>, in Light &amp; Dark themes.
             </h2>
             <p class="section-desc">
-              Explore the four core tabs inside <code>hippo-app</code> to see
-              how pairing, prompting, code review, and quota tracking work
-              together.
+              Real screens from the Flutter client paired with a local daemon
+              across Quotas, Prompt, File Browser, and Git Diff.
             </p>
           </div>
 
-          <div class="stage-shell" data-tabs data-reveal>
-            <div
-              class="tab-bar"
-              role="tablist"
-              aria-label="Hippo mobile workflow stages"
-            >
-              <button
-                type="button"
-                class="tab-btn"
-                role="tab"
-                id="wf-tab-pair"
-                data-panel="wf-panel-pair"
-                aria-selected="true"
-                tabindex="0"
-              >
-                1. Pair &amp; Connect
-              </button>
-              <button
-                type="button"
-                class="tab-btn"
-                role="tab"
-                id="wf-tab-prompt"
-                data-panel="wf-panel-prompt"
-                aria-selected="false"
-                tabindex="-1"
-              >
-                2. Prompt &amp; Stream
-              </button>
-              <button
-                type="button"
-                class="tab-btn"
-                role="tab"
-                id="wf-tab-approve"
-                data-panel="wf-panel-approve"
-                aria-selected="false"
-                tabindex="-1"
-              >
-                3. Diff &amp; Approve
-              </button>
-              <button
-                type="button"
-                class="tab-btn"
-                role="tab"
-                id="wf-tab-quotas"
-                data-panel="wf-panel-quotas"
-                aria-selected="false"
-                tabindex="-1"
-              >
-                4. Quota Odometer
-              </button>
-            </div>
-
-            <!-- Panel 1: Pair -->
-            <div
-              id="wf-panel-pair"
-              role="tabpanel"
-              aria-labelledby="wf-tab-pair"
-              tabindex="0"
-            >
-              <div class="walkthrough-grid">
-                <div class="walkthrough-notes">
-                  <h3>Zero-config QR onboarding</h3>
-                  <p>
-                    Run <code>hippo pair</code> on your workstation. The daemon
-                    generates an 18-byte random pairing secret valid for 300
-                    seconds and bundles your reachable endpoints into a signed
-                    <code>hippo://pair?d=...</code> URI.
-                  </p>
-                  <ul class="walkthrough-bullets">
-                    <li>
-                      <span class="bullet-mark">A</span>
-                      <span
-                        >Detects Cloudflare quick tunnel URLs, Tailscale IPv4
-                        addresses, and reachable LAN interfaces
-                        automatically.</span
-                      >
-                    </li>
-                    <li>
-                      <span class="bullet-mark">B</span>
-                      <span
-                        >Mobile verifies possession via an HMAC-SHA256
-                        <code>pairing_proof_b64</code> over the domain-separated
-                        <code>HandshakeInit</code> transcript.</span
-                      >
-                    </li>
-                    <li>
-                      <span class="bullet-mark">C</span>
-                      <span
-                        >Derives separate directional
-                        <code>ChaCha20-Poly1305</code> session keys via
-                        ephemeral X25519 + HKDF-SHA256.</span
-                      >
-                    </li>
-                  </ul>
-                </div>
-                <div class="device-frame">
-                  <div class="device-topbar">
-                    <span>hippo-app / Pairing</span>
-                    <span class="pill-badge">Ed25519 Verified</span>
-                  </div>
-                  <pre
-                  ><code><span class="t-comment">// Decoded PairingBundle v1 (from QR scan)</span>
-{
-  "version": 1,
-  "host_name": "workstation-linux",
-  "direct_urls": [
-    "wss://gentle-hippo-1234.trycloudflare.com/ws",
-    "ws://100.92.14.8:7749/ws"
-  ],
-  "relay_url": "wss://relay.yourdomain.net/ws",
-  "expires_at_unix": 1795886548
-}</code></pre>
-                </div>
-              </div>
-            </div>
-
-            <!-- Panel 2: Prompt -->
-            <div
-              id="wf-panel-prompt"
-              role="tabpanel"
-              aria-labelledby="wf-tab-prompt"
-              hidden
-            >
-              <div class="walkthrough-grid">
-                <div class="walkthrough-notes">
-                  <h3>Persistent sessions with SQLite replay</h3>
-                  <p>
-                    Dispatch tasks to Antigravity (<code>agy</code>), Claude
-                    Code (<code>claude</code>), OpenAI Codex (<code>codex</code
-                    >), or OpenCode (<code>opencode</code>) against any
-                    allowlisted repository and follow streaming output live.
-                  </p>
-                  <ul class="walkthrough-bullets">
-                    <li>
-                      <span class="bullet-mark">A</span>
-                      <span
-                        >Warm persistent <code>agy</code> process pooling reuses
-                        <code>--input-format stream-json</code> sessions per
-                        workspace and conversation.</span
-                      >
-                    </li>
-                    <li>
-                      <span class="bullet-mark">B</span>
-                      <span
-                        >Events persist in <code>~/.hippo/hippo.db</code> with
-                        monotonic sequence numbers; switching from Wi-Fi to 5G
-                        replays from <code>last_seen_seq</code>.</span
-                      >
-                    </li>
-                    <li>
-                      <span class="bullet-mark">C</span>
-                      <span
-                        >Tap any file link in streamed markdown replies to jump
-                        straight into the Code viewer tab.</span
-                      >
-                    </li>
-                  </ul>
-                </div>
-                <div class="device-frame">
-                  <div class="device-topbar">
-                    <span>hippo-app / Prompt</span>
-                    <span class="pill-badge">IDE Context Attached</span>
-                  </div>
-                  <pre
-                  ><code><span class="t-comment">// Streaming JobEventEnvelope seq=14..17</span>
-<span class="t-out">[ide] active_file: crates/hippo-daemon/src/workspace.rs</span>
-<span class="t-out">[tool] read_file crates/hippo-daemon/src/workspace.rs</span>
-<span class="t-prompt">&gt;</span> Found symlink edge case in resolve_jailed_path().
-<span class="t-ok">[status] waiting_approval (approval_id: 9b24...)</span></code></pre>
-                </div>
-              </div>
-            </div>
-
-            <!-- Panel 3: Approve -->
-            <div
-              id="wf-panel-approve"
-              role="tabpanel"
-              aria-labelledby="wf-tab-approve"
-              hidden
-            >
-              <div class="walkthrough-grid">
-                <div class="walkthrough-notes">
-                  <h3>Read-Only, Ask Before Write, and Auto-Safe</h3>
-                  <p>
-                    Choose execution autonomy per prompt. In
-                    <strong>Ask Before Write</strong> mode, the agent runs a
-                    read-only planning pass first, then pauses before any
-                    mutation until you approve on mobile.
-                  </p>
-                  <ul class="walkthrough-bullets">
-                    <li>
-                      <span class="bullet-mark">A</span>
-                      <span
-                        >Optional biometric gate requires Face ID, Touch ID, or
-                        Android fingerprint before sending
-                        <code>ApprovalDecision</code>.</span
-                      >
-                    </li>
-                    <li>
-                      <span class="bullet-mark">B</span>
-                      <span
-                        >Inline edits in the Code tab enforce
-                        <code>base_sha256</code> optimistic concurrency and
-                        block overwrites on unsaved IDE buffers.</span
-                      >
-                    </li>
-                    <li>
-                      <span class="bullet-mark">C</span>
-                      <span
-                        >Tapping Cancel terminates the entire OS process group (<code
-                          >kill -TERM -pgid</code
-                        >
-                        or
-                        <code>taskkill /F /T</code>).</span
-                      >
-                    </li>
-                  </ul>
-                </div>
-                <div class="device-frame">
-                  <div class="device-topbar">
-                    <span>hippo-app / Approvals</span>
-                    <span class="pill-badge">Biometric Guard</span>
-                  </div>
-                  <div class="diff-preview">
-                    <span class="diff-ctx"
-                      >--- a/crates/hippo-daemon/src/workspace.rs</span
-                    >
-                    <span class="diff-ctx"
-                      >+++ b/crates/hippo-daemon/src/workspace.rs</span
-                    >
-                    <span class="diff-del"
-                      >- if !must_exist &amp;&amp; meta.file_type().is_symlink()
-                      {</span
-                    >
-                    <span class="diff-add"
-                      >+ if !must_exist &amp;&amp; is_last &amp;&amp;
-                      meta.file_type().is_symlink() {</span
-                    >
-                    <span class="diff-ctx">
-                      return Err(WorkspaceError::new(PathForbidden, ...));</span
-                    >
-                    <span class="diff-ctx"> }</span>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <!-- Panel 4: Quotas -->
-            <div
-              id="wf-panel-quotas"
-              role="tabpanel"
-              aria-labelledby="wf-tab-quotas"
-              hidden
-            >
-              <div class="walkthrough-grid">
-                <div class="walkthrough-notes">
-                  <h3>Confidence-labeled quota visibility</h3>
-                  <p>
-                    Stop losing rolling 5-hour or weekly usage windows when away
-                    from your desk. Every quota card labels where the reading
-                    came from.
-                  </p>
-                  <ul class="walkthrough-bullets">
-                    <li>
-                      <span class="bullet-mark">Exact</span>
-                      <span
-                        >Antigravity 5-hour and weekly buckets via
-                        <code>agy -p "/usage" --output-format json</code> plus
-                        Codex session JSONL rate limits.</span
-                      >
-                    </li>
-                    <li>
-                      <span class="bullet-mark">Local</span>
-                      <span
-                        >Claude Code token and request counts parsed
-                        incrementally from
-                        <code>~/.claude/projects/*.jsonl</code>, plus OpenCode
-                        usage from <code>opencode.db</code>.</span
-                      >
-                    </li>
-                    <li>
-                      <span class="bullet-mark">Alerts</span>
-                      <span
-                        >Schedule reset notifications or pin the persistent
-                        5-hour quota odometer inside your phone's notification
-                        shade.</span
-                      >
-                    </li>
-                  </ul>
-                </div>
-                <div class="device-frame">
-                  <div class="device-topbar">
-                    <span>hippo-app / Quotas</span>
-                    <span class="pill-badge">5h Reset in 01h 18m</span>
-                  </div>
-                  <div class="quota-bars">
-                    <div class="quota-row">
-                      <div class="quota-row-top">
-                        <strong>Antigravity (Gemini 5h)</strong>
-                        <span class="num">72% left · Exact</span>
-                      </div>
-                      <div
-                        class="quota-track"
-                        role="progressbar"
-                        aria-label="Antigravity Gemini 5-hour quota remaining"
-                        aria-valuenow="72"
-                        aria-valuemin="0"
-                        aria-valuemax="100"
-                      >
-                        <div class="quota-fill" style="width: 72%;"></div>
-                      </div>
-                    </div>
-                    <div class="quota-row">
-                      <div class="quota-row-top">
-                        <strong>OpenAI Codex (Window)</strong>
-                        <span class="num">88% left · Exact</span>
-                      </div>
-                      <div
-                        class="quota-track"
-                        role="progressbar"
-                        aria-label="OpenAI Codex quota remaining"
-                        aria-valuenow="88"
-                        aria-valuemin="0"
-                        aria-valuemax="100"
-                      >
-                        <div class="quota-fill" style="width: 88%;"></div>
-                      </div>
-                    </div>
-                    <div class="quota-row">
-                      <div class="quota-row-top">
-                        <strong>Claude Code (1h budget)</strong>
-                        <span class="num">14 / 50 reqs · Configured</span>
-                      </div>
-                      <div
-                        class="quota-track"
-                        role="progressbar"
-                        aria-label="Claude Code request budget used"
-                        aria-valuenow="28"
-                        aria-valuemin="0"
-                        aria-valuemax="100"
-                      >
-                        <div class="quota-fill" style="width: 28%;"></div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-
           <div class="mobile-gallery" id="mobile-gallery" data-reveal>
-            <div class="mobile-gallery-head">
-              <h3>Inside <code>hippo-app</code> (Light &amp; Dark Themes)</h3>
-              <p>
-                Captured directly from the Flutter client paired with a live
-                local daemon.
-              </p>
-            </div>
             <div class="mobile-gallery-grid">
               <article class="mobile-pair-card">
                 <div class="mobile-pair-header">
-                  <h4>Live Quotas &amp; Reset Timers</h4>
+                  <h3>Live Quotas &amp; Reset Timers</h3>
                   <span class="pill-badge">Quotas</span>
                 </div>
                 <div class="mobile-pair-shots">
@@ -836,7 +463,7 @@ $ hippo pair</code></pre>
 
               <article class="mobile-pair-card">
                 <div class="mobile-pair-header">
-                  <h4>Prompt Composer &amp; Session History</h4>
+                  <h3>Prompt Composer &amp; Session History</h3>
                   <span class="pill-badge">Prompt</span>
                 </div>
                 <div class="mobile-pair-shots">
@@ -861,7 +488,7 @@ $ hippo pair</code></pre>
 
               <article class="mobile-pair-card">
                 <div class="mobile-pair-header">
-                  <h4>Allowlisted Repository Browser</h4>
+                  <h3>Allowlisted Repository Browser</h3>
                   <span class="pill-badge">Code &middot; Files</span>
                 </div>
                 <div class="mobile-pair-shots">
@@ -886,7 +513,7 @@ $ hippo pair</code></pre>
 
               <article class="mobile-pair-card">
                 <div class="mobile-pair-header">
-                  <h4>Uncommitted Diffs &amp; Commit History</h4>
+                  <h3>Uncommitted Diffs &amp; Commit History</h3>
                   <span class="pill-badge">Code &middot; Diff</span>
                 </div>
                 <div class="mobile-pair-shots">
@@ -1210,12 +837,12 @@ $ hippo pair --relay-url wss://relay.yourdomain.net/ws</code></pre>
                   </svg>
                 </div>
                 <div class="capability-body">
-                  <h3>Code browser, git diff &amp; dirty-buffer protection</h3>
+                  <h3>Code browser, git diff &amp; safe inline edits</h3>
                   <p>
-                    Browse files (512 KB read cap), inspect unstaged diffs, and
-                    perform quick inline edits guarded by
-                    <code>base_sha256</code> optimistic concurrency and live IDE
-                    unsaved-buffer detection.
+                    Browse allowlisted files (512 KB read cap), inspect
+                    uncommitted diffs and commit history, and make quick inline
+                    edits guarded by <code>base_sha256</code> optimistic
+                    concurrency.
                   </p>
                 </div>
               </article>
@@ -1463,15 +1090,28 @@ hippo pair</code></pre>
             <li class="step-row">
               <span class="step-index">03</span>
               <div class="step-body">
-                <h3>Launch the Flutter mobile app</h3>
+                <h3>Install the mobile APK &amp; scan the QR code</h3>
                 <p>
-                  Requires Flutter with Dart SDK <code>^3.9.2</code>. Build to
-                  your phone and tap <strong>Scan Desktop QR</strong> or paste
-                  the <code>hippo://pair?d=...</code> URI.
+                  Download and install the Android APK on your phone from
+                  <a
+                    href="https://github.com/adhwaithAS/hippo/releases/latest"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    >GitHub Releases</a
+                  >. Open <strong>HippO</strong>, tap
+                  <strong>Scan Desktop QR</strong>, and scan the QR code printed
+                  by <code>hippo pair</code> (or paste the
+                  <code>hippo://pair?d=...</code> URI) to connect over E2EE.
                 </p>
-                <pre><code>cd mobile
-flutter pub get
-flutter run</code></pre>
+                <div class="download-actions">
+                  <a
+                    class="btn btn-primary"
+                    href="https://github.com/adhwaithAS/hippo/releases/latest"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    >Download Android APK</a
+                  >
+                </div>
               </div>
             </li>
           </ol>
@@ -1632,7 +1272,7 @@ flutter run</code></pre>
               <div class="doc-tile-text">
                 <span class="doc-tile-title">Contributing</span>
                 <span class="doc-tile-desc"
-                  >Test suites across Rust/TS/Flutter and adding new CLI
+                  >Rust &amp; Flutter checks, pre-commit hooks, and adding CLI
                   adapters.</span
                 >
               </div>
@@ -1755,7 +1395,6 @@ flutter run</code></pre>
       </div>
     </footer>
 
-    <script src="assets/config.js"></script>
     <script src="assets/main.js"></script>
   </body>
 </html>

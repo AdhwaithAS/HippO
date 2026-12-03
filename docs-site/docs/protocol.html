@@ -17,7 +17,7 @@
     <title>Wire Protocol (v1) | Hippo</title>
     <meta
       name="description"
-      content="HippO v1 wire protocol: CLI adapter flags, RelayEnvelope routing, ClientMessage and HostMessage RPCs, JobEvents, and IDE bridge IPC."
+      content="HippO v1 wire protocol: CLI adapter flags, RelayEnvelope routing, ClientMessage and HostMessage RPCs, and JobEvents."
     >
     <link
       rel="canonical"
@@ -219,7 +219,6 @@
               <li>
                 <a href="#job-events" data-toc-link>JobEvent &amp; Status</a>
               </li>
-              <li><a href="#ide-ipc" data-toc-link>IDE Bridge IPC</a></li>
             </ul>
           </div>
 
@@ -231,7 +230,6 @@
               <li><a href="#client-rpc">ClientMessage RPCs</a></li>
               <li><a href="#host-rpc">HostMessage Events</a></li>
               <li><a href="#job-events">JobEvent &amp; Status</a></li>
-              <li><a href="#ide-ipc">IDE Bridge IPC</a></li>
             </ul>
           </details>
         </aside>
@@ -397,7 +395,7 @@
                   <th scope="row"><code>list_workspaces</code></th>
                   <td data-label="Fields">None</td>
                   <td data-label="Purpose">
-                    Returns allowlisted repositories and IDE link status.
+                    Returns allowlisted repositories.
                   </td>
                 </tr>
                 <tr>
@@ -436,8 +434,7 @@
                     <code>force_dirty</code>
                   </td>
                   <td data-label="Purpose">
-                    Writes file with optimistic SHA-256 and dirty-buffer
-                    concurrency checks.
+                    Writes file with optimistic SHA-256 concurrency checks.
                   </td>
                 </tr>
                 <tr>
@@ -664,34 +661,9 @@
           <p>
             Each <code>QuotaStatus</code> entry also includes a
             <code>QuotaConfidence</code> enum value: <code>exact</code>,
-            <code>observed</code>, <code>configured</code>,
-            <code>local_usage</code>, or <code>ide_bridge</code>.
+            <code>observed</code>, <code>configured</code>, or
+            <code>local_usage</code>.
           </p>
-
-          <h2 id="ide-ipc">
-            Local IDE Bridge (<code>ws://127.0.0.1:7750/ide</code>)
-          </h2>
-          <p>
-            <code>hippo-ext</code> authenticates using
-            <code>~/.hippo/daemon.json</code>'s <code>local_token</code> and
-            exchanges three message types:
-          </p>
-          <ul>
-            <li>
-              <code>auth { local_token }</code> (extension to daemon, must
-              arrive within 3 seconds).
-            </li>
-            <li>
-              <code>context_update { context }</code> (extension to daemon:
-              editor name, workspace root, active file, dirty files, diagnostics
-              summary, and active IDE AI tools).
-            </li>
-            <li>
-              <code>file_updated_by_mobile { workspace_root, path }</code>
-              (daemon to extension: prompts the editor to display a
-              non-intrusive status alert or reload).
-            </li>
-          </ul>
 
           <nav class="doc-pager" aria-label="Documentation pagination">
             <a class="pager-link" href="security.html">
