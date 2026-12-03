@@ -77,7 +77,9 @@ class _PairingScreenState extends State<PairingScreen> {
                   child: ClipRRect(
                     borderRadius: BorderRadius.circular(16),
                     child: Image.asset(
-                      'assets/hippo-mascot.jpg',
+                      theme.brightness == Brightness.dark
+                          ? 'assets/hippo-logo.png'
+                          : 'assets/hippo-logo-dark.png',
                       width: 88,
                       height: 88,
                       fit: BoxFit.cover,
