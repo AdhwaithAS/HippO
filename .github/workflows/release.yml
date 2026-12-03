@@ -38,7 +38,7 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release --locked --target ${{ matrix.target }} -p hippo-daemon
+      - run: cargo build --release --target ${{ matrix.target }} -p hippo-daemon
       - name: Package archive (Unix)
         if: runner.os != 'Windows'
         run: |

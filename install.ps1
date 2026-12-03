@@ -16,8 +16,9 @@ if ((Test-Path "Cargo.toml") -and (Test-Path "crates\hippo-daemon")) {
     $TmpZip = Join-Path $env:TEMP $Asset
     $TmpSums = Join-Path $env:TEMP "hippo-SHA256SUMS.txt"
     Write-Host "Downloading $BaseUrl/$Asset and SHA256SUMS.txt..."
-    Invoke-WebRequest -Uri "$BaseUrl/$Asset" -OutFile $TmpZip
-    Invoke-WebRequest -Uri "$BaseUrl/SHA256SUMS.txt" -OutFile $TmpSums
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    Invoke-WebRequest -UseBasicParsing -Uri "$BaseUrl/$Asset" -OutFile $TmpZip
+    Invoke-WebRequest -UseBasicParsing -Uri "$BaseUrl/SHA256SUMS.txt" -OutFile $TmpSums
 
     $ExpectedLine = Get-Content $TmpSums | Where-Object { $_ -match "\s+\.?/?$([regex]::Escape($Asset))$" } | Select-Object -First 1
     if (-not $ExpectedLine) {
@@ -36,8 +37,10 @@ if ((Test-Path "Cargo.toml") -and (Test-Path "crates\hippo-daemon")) {
 }
 
 $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
-if (-not ($UserPath -split ";" | Where-Object { $_ -eq $InstallDir })) {
-    [Environment]::SetEnvironmentVariable("Path", "$UserPath;$InstallDir", "User")
+$PathEntries = @($UserPath -split ";" | Where-Object { $_ -and $_.Trim() -ne "" })
+if (-not ($PathEntries -contains $InstallDir)) {
+    $NewPath = ($PathEntries + $InstallDir) -join ";"
+    [Environment]::SetEnvironmentVariable("Path", $NewPath, "User")
     $env:Path = "$env:Path;$InstallDir"
 }
 
