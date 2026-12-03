@@ -36,6 +36,19 @@ if ((Test-Path "Cargo.toml") -and (Test-Path "crates\hippo-daemon")) {
     Remove-Item $TmpZip, $TmpSums -Force
 }
 
+$CloudflaredPath = Join-Path $InstallDir "cloudflared.exe"
+if (-not (Get-Command cloudflared -ErrorAction SilentlyContinue) -and -not (Test-Path $CloudflaredPath)) {
+    Write-Host "Installing cloudflared for off-LAN quick tunnels..."
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        $CfUrl = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe"
+        Invoke-WebRequest -UseBasicParsing -Uri $CfUrl -OutFile $CloudflaredPath
+        Write-Host "Installed cloudflared.exe to $CloudflaredPath"
+    } catch {
+        Write-Warning "Optional: could not install cloudflared automatically ($_). Install it manually for off-LAN quick tunnels."
+    }
+}
+
 $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
 $PathEntries = @($UserPath -split ";" | Where-Object { $_ -and $_.Trim() -ne "" })
 if (-not ($PathEntries -contains $InstallDir)) {

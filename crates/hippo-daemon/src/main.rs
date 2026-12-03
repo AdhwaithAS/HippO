@@ -501,18 +501,55 @@ async fn main() -> Result<()> {
 }
 
 fn resolve_cloudflared_bin() -> String {
-    if let Ok(out) = Command::new("which").arg("cloudflared").output() {
-        if out.status.success() {
-            let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !p.is_empty() {
-                return p;
+    let bin_name = if cfg!(windows) {
+        "cloudflared.exe"
+    } else {
+        "cloudflared"
+    };
+
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let sibling = dir.join(bin_name);
+            if sibling.is_file() {
+                return sibling.to_string_lossy().into_owned();
             }
         }
     }
-    if std::path::Path::new("/usr/local/bin/cloudflared").exists() {
-        return "/usr/local/bin/cloudflared".into();
+
+    let lookup_cmd = if cfg!(windows) { "where" } else { "which" };
+    if let Ok(out) = Command::new(lookup_cmd).arg("cloudflared").output() {
+        if out.status.success() {
+            if let Some(first) = String::from_utf8_lossy(&out.stdout).lines().next() {
+                let p = first.trim();
+                if !p.is_empty() {
+                    return p.to_string();
+                }
+            }
+        }
     }
-    "cloudflared".into()
+
+    #[cfg(not(windows))]
+    {
+        for candidate in [
+            "/usr/local/bin/cloudflared",
+            "/opt/homebrew/bin/cloudflared",
+        ] {
+            if std::path::Path::new(candidate).is_file() {
+                return candidate.into();
+            }
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            let local = PathBuf::from(home)
+                .join(".local")
+                .join("bin")
+                .join("cloudflared");
+            if local.is_file() {
+                return local.to_string_lossy().into_owned();
+            }
+        }
+    }
+
+    bin_name.into()
 }
 
 fn read_public_ws_url(paths: &HippoPaths) -> Option<String> {

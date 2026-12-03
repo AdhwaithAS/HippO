@@ -57,6 +57,61 @@ fi
 chmod +x "$BIN_PATH"
 echo "Installed hippo to $BIN_PATH"
 
+install_cloudflared() {
+  if command -v cloudflared >/dev/null 2>&1 || [[ -x "$INSTALL_DIR/cloudflared" ]] || [[ -x "/usr/local/bin/cloudflared" ]]; then
+    return 0
+  fi
+  local os arch cf_url cf_tmp
+  os="$(uname -s | tr '[:upper:]' '[:lower:]')"
+  arch="$(uname -m)"
+  cf_tmp="$(mktemp -d)"
+  echo "Installing cloudflared for off-LAN quick tunnels..."
+  case "$os/$arch" in
+    linux/x86_64)
+      cf_url="https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64"
+      if curl -fsSL "$cf_url" -o "$cf_tmp/cloudflared"; then
+        install -m 755 "$cf_tmp/cloudflared" "$INSTALL_DIR/cloudflared"
+        echo "Installed cloudflared to $INSTALL_DIR/cloudflared"
+      else
+        echo "Warning: could not download cloudflared automatically. Install it manually for off-LAN quick tunnels." >&2
+      fi
+      ;;
+    linux/aarch64 | linux/arm64)
+      cf_url="https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-arm64"
+      if curl -fsSL "$cf_url" -o "$cf_tmp/cloudflared"; then
+        install -m 755 "$cf_tmp/cloudflared" "$INSTALL_DIR/cloudflared"
+        echo "Installed cloudflared to $INSTALL_DIR/cloudflared"
+      else
+        echo "Warning: could not download cloudflared automatically. Install it manually for off-LAN quick tunnels." >&2
+      fi
+      ;;
+    darwin/arm64)
+      cf_url="https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-darwin-arm64.tgz"
+      if curl -fsSL "$cf_url" -o "$cf_tmp/cloudflared.tgz" && tar -xzf "$cf_tmp/cloudflared.tgz" -C "$cf_tmp"; then
+        install -m 755 "$cf_tmp/cloudflared" "$INSTALL_DIR/cloudflared"
+        echo "Installed cloudflared to $INSTALL_DIR/cloudflared"
+      else
+        echo "Warning: could not download cloudflared automatically. Install it manually for off-LAN quick tunnels." >&2
+      fi
+      ;;
+    darwin/x86_64)
+      cf_url="https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-darwin-amd64.tgz"
+      if curl -fsSL "$cf_url" -o "$cf_tmp/cloudflared.tgz" && tar -xzf "$cf_tmp/cloudflared.tgz" -C "$cf_tmp"; then
+        install -m 755 "$cf_tmp/cloudflared" "$INSTALL_DIR/cloudflared"
+        echo "Installed cloudflared to $INSTALL_DIR/cloudflared"
+      else
+        echo "Warning: could not download cloudflared automatically. Install it manually for off-LAN quick tunnels." >&2
+      fi
+      ;;
+    *)
+      echo "Warning: automatic cloudflared install not supported for $os/$arch." >&2
+      ;;
+  esac
+  rm -rf "$cf_tmp"
+}
+
+install_cloudflared
+
 "$BIN_PATH" init
 "$BIN_PATH" service install
 
