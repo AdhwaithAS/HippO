@@ -1,7 +1,7 @@
 # Hippo — Architecture & Design Specification
 
 <p align="center">
-  <img src="assets/hippo-mascot.jpg" alt="Hippo Mascot" width="120">
+  <img src="assets/hippo-logo.png" alt="HippO Logo" width="120">
 </p>
 
 > **Status**: Implemented (v1 Core Complete)  
