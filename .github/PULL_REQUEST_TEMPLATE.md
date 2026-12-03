@@ -16,4 +16,4 @@ Describe what changed and why.
 
 ## Contributor License Agreement
 
-By submitting this pull request, I agree that my contribution is governed by the [LICENSE](LICENSE) (Adhwaith A S retains full rights to use, modify, relicense, and distribute submitted contributions as part of HippO).
+By submitting this pull request, I agree to the [Contributor License Agreement](CLA.md) (granting Adhwaith A S full perpetual rights to use, modify, relicense, and distribute this contribution) under [PolyForm Shield 1.0.0](LICENSE).

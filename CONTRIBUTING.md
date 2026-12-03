@@ -77,7 +77,7 @@ shfmt -d -i 2 -ci install.sh scripts/build-deb.sh
 1. Branch off `main` and keep changes focused on a single feature or fix.
 2. Make sure `cargo test --workspace`, `flutter test`, and formatting/lint checks pass before pushing.
 3. Use clear commit messages (for example, `feat(daemon): ...`, `fix(mobile): ...`, `docs: ...`).
-4. By opening a pull request, you agree to the contribution terms in [LICENSE](LICENSE) (Adhwaith A S retains full rights to submitted changes as part of HippO).
+4. By opening a pull request, you agree to the [Contributor License Agreement](CLA.md) (Adhwaith A S retains full rights over submitted changes) and the [PolyForm Shield License 1.0.0](LICENSE).
 
 ## Security Disclosures
 
