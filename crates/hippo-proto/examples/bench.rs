@@ -7,7 +7,9 @@
 
 use std::time::Instant;
 
-use hippo_proto::crypto::{accept_client_handshake, finish_client_handshake, start_client_handshake};
+use hippo_proto::crypto::{
+    accept_client_handshake, finish_client_handshake, start_client_handshake,
+};
 use hippo_proto::messages::{
     ConversationTurn, GitChangedFile, GitCommitSummary, HostMessage, JobStatus,
 };
@@ -22,7 +24,14 @@ struct Row {
     unit: &'static str,
 }
 
-fn bench<F: FnMut()>(name: impl Into<String>, group: &'static str, iters: u32, units: f64, unit: &'static str, mut body: F) -> Row {
+fn bench<F: FnMut()>(
+    name: impl Into<String>,
+    group: &'static str,
+    iters: u32,
+    units: f64,
+    unit: &'static str,
+    mut body: F,
+) -> Row {
     // warmup
     for _ in 0..(iters / 10).max(1) {
         body();
@@ -58,7 +67,9 @@ fn fmt_count(v: f64) -> String {
 }
 
 fn payload(size: usize) -> Vec<u8> {
-    (0..size).map(|i| (i.wrapping_mul(31) % 251) as u8).collect()
+    (0..size)
+        .map(|i| (i.wrapping_mul(31) % 251) as u8)
+        .collect()
 }
 
 fn new_session() -> (hippo_proto::SessionCipher, hippo_proto::SessionCipher) {
@@ -87,7 +98,9 @@ fn make_git_history(commits: usize, files_per_commit: usize, diff_files: usize) 
         ));
         for i in 0..24 {
             if i % 3 == 2 {
-                diff.push_str(&format!("-    let old_{i} = compute_{i}();\n+    let new_{i} = compute_new_{i}();\n"));
+                diff.push_str(&format!(
+                    "-    let old_{i} = compute_{i}();\n+    let new_{i} = compute_new_{i}();\n"
+                ));
                 diff.push_str(&format!("+    let extra_{i} = compute_extra_{i}();\n"));
             } else {
                 diff.push_str(&format!("     widget.build(context, index: {i});\n"));
@@ -137,7 +150,8 @@ fn make_git_history(commits: usize, files_per_commit: usize, diff_files: usize) 
 }
 
 fn make_conversation(turns: usize, output_chars: usize) -> HostMessage {
-    let output = "## Answer\n\n".to_string() + &"The mobile client handles this incrementally. ".repeat(output_chars / 47);
+    let output = "## Answer\n\n".to_string()
+        + &"The mobile client handles this incrementally. ".repeat(output_chars / 47);
     HostMessage::ConversationLoaded {
         conversation_id: "conv-bench".to_string(),
         workspace_id: "ws-bench".to_string(),
@@ -215,43 +229,78 @@ fn main() {
         ));
     }
 
-    rows.push(bench("full handshake (X25519+Ed25519+HKDF)", "crypto", 200, 1.0, "op", || {
-        let host = DeviceKeypair::generate();
-        let client = DeviceKeypair::generate();
-        let host_id = Uuid::new_v4();
-        let client_id = Uuid::new_v4();
-        let (init, pending) = start_client_handshake(
-            host_id,
-            host.verifying_key(),
-            client_id,
-            "bench".to_string(),
-            &client,
-            Some("secret".to_string()),
-        );
-        let (ack, _) = accept_client_handshake(&init, host_id, &host).unwrap();
-        std::hint::black_box(finish_client_handshake(pending, &ack).unwrap());
-    }));
+    rows.push(bench(
+        "full handshake (X25519+Ed25519+HKDF)",
+        "crypto",
+        200,
+        1.0,
+        "op",
+        || {
+            let host = DeviceKeypair::generate();
+            let client = DeviceKeypair::generate();
+            let host_id = Uuid::new_v4();
+            let client_id = Uuid::new_v4();
+            let (init, pending) = start_client_handshake(
+                host_id,
+                host.verifying_key(),
+                client_id,
+                "bench".to_string(),
+                &client,
+                Some("secret".to_string()),
+            );
+            let (ack, _) = accept_client_handshake(&init, host_id, &host).unwrap();
+            std::hint::black_box(finish_client_handshake(pending, &ack).unwrap());
+        },
+    ));
 
     // --- JSON ---------------------------------------------------------------
     let git = make_git_history(60, 12, 10);
     let git_json = serde_json::to_string(&git).unwrap();
     let git_bytes = git_json.len() as f64;
-    rows.push(bench("serialize git_history (60 commits)", "json", 300, git_bytes, "B", || {
-        std::hint::black_box(serde_json::to_string(&git).unwrap());
-    }));
-    rows.push(bench("deserialize git_history (60 commits)", "json", 300, git_bytes, "B", || {
-        std::hint::black_box(serde_json::from_str::<HostMessage>(&git_json).unwrap());
-    }));
+    rows.push(bench(
+        "serialize git_history (60 commits)",
+        "json",
+        300,
+        git_bytes,
+        "B",
+        || {
+            std::hint::black_box(serde_json::to_string(&git).unwrap());
+        },
+    ));
+    rows.push(bench(
+        "deserialize git_history (60 commits)",
+        "json",
+        300,
+        git_bytes,
+        "B",
+        || {
+            std::hint::black_box(serde_json::from_str::<HostMessage>(&git_json).unwrap());
+        },
+    ));
 
     let conv = make_conversation(200, 1800);
     let conv_json = serde_json::to_string(&conv).unwrap();
     let conv_bytes = conv_json.len() as f64;
-    rows.push(bench("serialize conversation (200 turns)", "json", 50, conv_bytes, "B", || {
-        std::hint::black_box(serde_json::to_string(&conv).unwrap());
-    }));
-    rows.push(bench("deserialize conversation (200 turns)", "json", 50, conv_bytes, "B", || {
-        std::hint::black_box(serde_json::from_str::<HostMessage>(&conv_json).unwrap());
-    }));
+    rows.push(bench(
+        "serialize conversation (200 turns)",
+        "json",
+        50,
+        conv_bytes,
+        "B",
+        || {
+            std::hint::black_box(serde_json::to_string(&conv).unwrap());
+        },
+    ));
+    rows.push(bench(
+        "deserialize conversation (200 turns)",
+        "json",
+        50,
+        conv_bytes,
+        "B",
+        || {
+            std::hint::black_box(serde_json::from_str::<HostMessage>(&conv_json).unwrap());
+        },
+    ));
 
     // --- print --------------------------------------------------------------
     println!(

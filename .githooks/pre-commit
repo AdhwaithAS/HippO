@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+staged_files="$(git diff --cached --name-only --diff-filter=ACMR)"
+if [[ -z $staged_files ]]; then
+  exit 0
+fi
+
+echo "[pre-commit] Checking staged files..."
+
+# Prevent committing merge conflict markers
+while IFS= read -r file; do
+  if [[ -f $file ]] && grep -qE '^(<<<<<<<|=======|>>>>>>>)' "$file"; then
+    echo "[pre-commit] Merge conflict markers found in $file."
+    exit 1
+  fi
+done <<<"$staged_files"
+
+# Rust daemon, proto, and relay checks
+if echo "$staged_files" | grep -qE '^(crates/|Cargo\.(toml|lock)$)'; then
+  echo "[pre-commit] Running cargo fmt & clippy..."
+  cargo fmt --all -- --check
+  cargo clippy --workspace --all-targets -- -D warnings
+fi
+
+# Flutter mobile app checks
+if echo "$staged_files" | grep -qE '^mobile/(lib|test)/.*\.dart$'; then
+  echo "[pre-commit] Running dart format & analyze..."
+  (
+    cd mobile
+    dart format --output=none --set-exit-if-changed lib test
+    dart analyze
+  )
+fi
+
+# Shell script checks
+shell_files="$(echo "$staged_files" | grep -E '^(install\.sh|scripts/.*\.sh|\.githooks/.*)$' || true)"
+if [[ -n $shell_files ]]; then
+  if command -v shellcheck >/dev/null 2>&1; then
+    echo "[pre-commit] Running shellcheck..."
+    # shellcheck disable=SC2086
+    shellcheck $shell_files
+  fi
+  if command -v shfmt >/dev/null 2>&1; then
+    echo "[pre-commit] Running shfmt..."
+    # shellcheck disable=SC2086
+    shfmt -d -i 2 -ci $shell_files
+  fi
+fi
+
+# Docs & docs-site Biome checks
+doc_files="$(echo "$staged_files" | grep -E '^(biome\.json|README\.md|CONTRIBUTING\.md|docs/.*\.(md|json)|docs-site/.*\.(html|css|js|json|md))$' || true)"
+if [[ -n $doc_files ]]; then
+  if command -v biome >/dev/null 2>&1; then
+    echo "[pre-commit] Running biome ci..."
+    # shellcheck disable=SC2086
+    biome ci $doc_files
+  elif [[ -x ./extension/node_modules/.bin/biome ]]; then
+    echo "[pre-commit] Running biome ci..."
+    # shellcheck disable=SC2086
+    ./extension/node_modules/.bin/biome ci $doc_files
+  fi
+fi
+
+echo "[pre-commit] All checks passed."

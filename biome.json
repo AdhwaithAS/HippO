@@ -10,10 +10,7 @@
     "includes": [
       "biome.json",
       "README.md",
-      "extension/package.json",
-      "extension/tsconfig.json",
-      "extension/README.md",
-      "extension/src/**",
+      "CONTRIBUTING.md",
       "docs/**",
       "docs-site/**",
       "!**/node_modules",

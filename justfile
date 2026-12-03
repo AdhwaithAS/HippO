@@ -1,10 +1,15 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
-scripts := "install.sh scripts/build-deb.sh"
+scripts := "install.sh scripts/build-deb.sh .githooks/pre-commit"
 
 # List available tasks
 default:
     @just --list
+
+# Install local git pre-commit hooks
+install-hooks:
+    chmod +x .githooks/pre-commit
+    git config core.hooksPath .githooks
 
 # Run all linters, format checks, and test suites
 check: lint format-check test
@@ -19,7 +24,7 @@ format-check: fmt-rust-check fmt-flutter-check fmt-biome-check fmt-scripts-check
 format: fmt-rust fmt-flutter fmt-biome fmt-scripts
 
 # Run all test suites
-test: test-rust test-extension test-flutter
+test: test-rust test-flutter
 
 # --- Rust (cargo clippy + cargo fmt) ---
 

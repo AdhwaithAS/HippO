@@ -1,0 +1,63 @@
+default_install_hook_types: [pre-commit]
+fail_fast: true
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: check-merge-conflict
+      - id: check-yaml
+      - id: check-toml
+      - id: check-json
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+      - id: check-added-large-files
+        args: [--maxkb=2048]
+
+  - repo: local
+    hooks:
+      - id: rust-fmt
+        name: cargo fmt --check
+        entry: cargo fmt --all -- --check
+        language: system
+        files: (^crates/|Cargo\.(toml|lock)$)
+        pass_filenames: false
+
+      - id: rust-clippy
+        name: cargo clippy
+        entry: cargo clippy --workspace --all-targets -- -D warnings
+        language: system
+        files: (^crates/|Cargo\.(toml|lock)$)
+        pass_filenames: false
+
+      - id: dart-format
+        name: dart format
+        entry: bash -euo pipefail -c 'cd mobile && dart format --output=none --set-exit-if-changed lib test'
+        language: system
+        files: ^mobile/(lib|test)/.*\.dart$
+        pass_filenames: false
+
+      - id: dart-analyze
+        name: dart analyze
+        entry: bash -euo pipefail -c 'cd mobile && dart analyze'
+        language: system
+        files: ^mobile/(lib|test)/.*\.dart$
+        pass_filenames: false
+
+      - id: shellcheck
+        name: shellcheck
+        entry: shellcheck
+        language: system
+        files: ^(install\.sh|scripts/.*\.sh|\.githooks/.*)$
+
+      - id: shfmt
+        name: shfmt
+        entry: shfmt -d -i 2 -ci
+        language: system
+        files: ^(install\.sh|scripts/.*\.sh|\.githooks/.*)$
+
+      - id: biome-ci
+        name: biome ci
+        entry: bash -euo pipefail -c 'if command -v biome >/dev/null 2>&1; then biome ci "$@"; elif [ -x ./extension/node_modules/.bin/biome ]; then ./extension/node_modules/.bin/biome ci "$@"; else echo "biome not found; skipping"; fi' --
+        language: system
+        files: ^(biome\.json|README\.md|CONTRIBUTING\.md|docs/.*\.(md|json)|docs-site/.*\.(html|css|js|json|md))$

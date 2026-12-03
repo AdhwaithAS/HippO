@@ -446,7 +446,7 @@ where
     loop {
         let next_msg = tokio::select! {
             _ = ping_interval.tick() => {
-                if out_tx.send(TMsg::Ping(Vec::new().into())).await.is_err() {
+                if out_tx.send(TMsg::Ping(Vec::new())).await.is_err() {
                     break;
                 }
                 continue;

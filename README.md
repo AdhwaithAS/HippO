@@ -7,13 +7,14 @@
 
 <h1 align="center">HippO</h1>
 
-<p align="center"><strong>Your workstation's AI coding agents, in your pocket.</strong><br>A local Rust daemon and Flutter mobile app for Linux, macOS, and Windows.</p>
+<p align="center"><strong>Your workstation's AI coding agents, in your pocket.</strong><br>A self-hosted, encrypted pocket agent for Linux, macOS, and Windows.</p>
 
 <p align="center">
   <a href="https://github.com/adhwaithAS/hippo/releases/latest"><strong>Download</strong></a> ·
   <a href="#install">Install</a> ·
   <a href="#pair-your-phone">Pair your phone</a> ·
-  <a href="docs/DESIGN.md">Architecture</a>
+  <a href="docs/DESIGN.md">Architecture</a> ·
+  <a href="CONTRIBUTING.md">Contribute</a>
 </p>
 
 <p align="center">
@@ -23,11 +24,11 @@
   <a href="extension/LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="MIT license" /></a>
 </p>
 
-HippO runs quietly on your workstation and streams **Antigravity (`agy`)**,
-**Claude Code (`claude`)**, **OpenAI Codex (`codex`)**, and **OpenCode
-(`opencode`)** to your phone over an end-to-end encrypted WebSocket. Your code
-stays on your machine behind a strict workspace jail — no cloud IDE, no
-third-party prompt storage.
+HippO is a self-hosted, end-to-end encrypted pocket agent powered by a local
+Rust daemon and Flutter mobile app. Prompt **Antigravity (`agy`)**, **Claude
+Code (`claude`)**, **OpenAI Codex (`codex`)**, and **OpenCode (`opencode`)**
+from anywhere — while your code stays strictly on your own machine behind a
+workspace jail.
 
 <table>
   <thead>
@@ -71,10 +72,10 @@ third-party prompt storage.
 <details>
 <summary><strong>View Light &amp; Dark themes side by side</strong></summary>
 
-| Quotas | Prompt &amp; History | File Browser | Git Diff &amp; Commits |
-| :---: | :---: | :---: | :---: |
+|                                  Quotas                                   |                           Prompt &amp; History                            |                             File Browser                              |                        Git Diff &amp; Commits                         |
+| :-----------------------------------------------------------------------: | :-----------------------------------------------------------------------: | :-------------------------------------------------------------------: | :-------------------------------------------------------------------: |
 | <img src="docs/assets/quotas-light.png" alt="Quotas Light" width="190" /> | <img src="docs/assets/prompt-light.png" alt="Prompt Light" width="190" /> | <img src="docs/assets/code-light.png" alt="Code Light" width="190" /> | <img src="docs/assets/diff-light.png" alt="Diff Light" width="190" /> |
-| <img src="docs/assets/quotas-dark.png" alt="Quotas Dark" width="190" /> | <img src="docs/assets/prompt-dark.png" alt="Prompt Dark" width="190" /> | <img src="docs/assets/code-dark.png" alt="Code Dark" width="190" /> | <img src="docs/assets/diff-dark.png" alt="Diff Dark" width="190" /> |
+|  <img src="docs/assets/quotas-dark.png" alt="Quotas Dark" width="190" />  |  <img src="docs/assets/prompt-dark.png" alt="Prompt Dark" width="190" />  |  <img src="docs/assets/code-dark.png" alt="Code Dark" width="190" />  |  <img src="docs/assets/diff-dark.png" alt="Diff Dark" width="190" />  |
 
 </details>
 
@@ -82,36 +83,38 @@ third-party prompt storage.
 
 ## Your agents, in your pocket
 
-| Feature | What you can do |
-|---|---|
-| **AI CLI runners** | Stream **Antigravity (`agy`)**, **Claude Code**, **OpenAI Codex**, and **OpenCode** with persistent multi-turn history and automatic reconnect replay. |
-| **Live quotas** | Track 5-hour and weekly buckets, local token/request logs, 429 rate-limit detection, custom budgets, and reset alerts. |
-| **Safety &amp; approvals** | Run in **Read-Only**, **Ask Before Write**, or **Auto-Safe** mode, with optional biometric confirmation before edits land. |
-| **Code &amp; git diffs** | Browse allowlisted repos, inspect syntax-highlighted files, review uncommitted diffs and commit history, and make safe SHA-checked edits. |
-| **Off-LAN access** | Connect directly over LAN, Tailscale, or built-in Cloudflare quick tunnels (`wss://`), or route through a self-hosted `hippo-relay`. |
-| **Themes** | Switch between **White (Light)**, **Dark**, and **Auto**, with four accent presets (**Slate Teal**, **Monochrome**, **Cobalt**, **Amber**). |
-| **End-to-end encrypted** | `Ed25519` device identities, ephemeral `X25519` + `HKDF-SHA256` handshake, and `ChaCha20-Poly1305` frames with monotonic nonces. |
+| Feature                    | What you can do                                                                                                                                        |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **AI CLI runners**         | Stream **Antigravity (`agy`)**, **Claude Code**, **OpenAI Codex**, and **OpenCode** with persistent multi-turn history and automatic reconnect replay. |
+| **Live quotas**            | Track 5-hour and weekly buckets, local token/request logs, 429 rate-limit detection, custom budgets, and reset alerts.                                 |
+| **Safety &amp; approvals** | Run in **Read-Only**, **Ask Before Write**, or **Auto-Safe** mode, with optional biometric confirmation before edits land.                             |
+| **Code &amp; git diffs**   | Browse allowlisted repos, inspect syntax-highlighted files, review uncommitted diffs and commit history, and make safe SHA-checked edits.              |
+| **Off-LAN access**         | Connect directly over LAN, Tailscale, or built-in Cloudflare quick tunnels (`wss://`), or route through a self-hosted `hippo-relay`.                   |
+| **Themes**                 | Switch between **White (Light)**, **Dark**, and **Auto**, with four accent presets (**Slate Teal**, **Monochrome**, **Cobalt**, **Amber**).            |
+| **End-to-end encrypted**   | `Ed25519` device identities, ephemeral `X25519` + `HKDF-SHA256` handshake, and `ChaCha20-Poly1305` frames with monotonic nonces.                       |
 
 ## Install
 
 Requires `git` and at least one supported CLI (`agy`, `claude`, `codex`, or `opencode`) signed in on your workstation.
 
-| Platform | Installation |
-|---|---|
-| **Linux &amp; macOS** | `curl -fsSL https://raw.githubusercontent.com/adhwaithAS/hippo/main/install.sh \| bash` |
-| **Debian / Ubuntu** | `./scripts/build-deb.sh && sudo dpkg -i dist/hippo_0.1.0_amd64.deb` |
-| **Windows (PowerShell)** | `irm https://raw.githubusercontent.com/adhwaithAS/hippo/main/install.ps1 \| iex` |
+| Platform                   | Installation                                                                                                             |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| **Linux &amp; macOS**      | `curl -fsSL https://raw.githubusercontent.com/adhwaithAS/hippo/main/install.sh \| bash`                                  |
+| **Debian / Ubuntu**        | `./scripts/build-deb.sh && sudo dpkg -i dist/hippo_0.1.0_amd64.deb`                                                      |
+| **Windows (PowerShell)**   | `irm https://raw.githubusercontent.com/adhwaithAS/hippo/main/install.ps1 \| iex`                                         |
 | **Mobile (Android / iOS)** | Download the APK from [Releases](https://github.com/adhwaithAS/hippo/releases/latest) or run `cd mobile && flutter run`. |
-| **From source** | `cargo build --release -p hippo-daemon` |
+| **From source**            | `cargo build --release -p hippo-daemon`                                                                                  |
 
 ## Pair your phone
 
 1. Allowlist a repository and check your environment:
+
    ```sh
    hippo workspace add /path/to/your/repo
    hippo doctor
    ```
 2. Generate a short-lived pairing QR code and URI:
+
    ```sh
    hippo pair
    ```
@@ -121,14 +124,14 @@ Requires `git` and at least one supported CLI (`agy`, `claude`, `codex`, or `ope
 
 ## Guides and help
 
-| You want to… | Read |
-|---|---|
-| Understand the architecture and security model | [Design &amp; Architecture](docs/DESIGN.md) |
-| Inspect the E2EE handshake and RPC wire schema | [Wire Protocol](docs/PROTOCOL.md) |
-| Review daemon &amp; mobile performance notes | [Performance](docs/PERFORMANCE.md) |
-| See how self-updates work | [Auto-Update](docs/AUTO_UPDATE.md) |
-| Self-host the stateless WebSocket relay | [Stateless Relay](crates/hippo-relay/README.md) |
-| Run linters, format checks, and tests | [Justfile](justfile) &amp; [CI Workflow](.github/workflows/ci.yml) |
+| You want to…                                   | Read                                                               |
+| ---------------------------------------------- | ------------------------------------------------------------------ |
+| Understand the architecture and security model | [Design &amp; Architecture](docs/DESIGN.md)                        |
+| Inspect the E2EE handshake and RPC wire schema | [Wire Protocol](docs/PROTOCOL.md)                                  |
+| Review daemon &amp; mobile performance notes   | [Performance](docs/PERFORMANCE.md)                                 |
+| See how self-updates work                      | [Auto-Update](docs/AUTO_UPDATE.md)                                 |
+| Self-host the stateless WebSocket relay        | [Stateless Relay](crates/hippo-relay/README.md)                    |
+| Run linters, format checks, and tests          | [Justfile](justfile) &amp; [CI Workflow](.github/workflows/ci.yml) |
 
 ## Development
 

@@ -10,30 +10,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  biome:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: "npm"
-          cache-dependency-path: extension/package-lock.json
-      - run: npm ci
-        working-directory: extension
-      - run: ./extension/node_modules/.bin/biome ci .
-
-  scripts:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: |
-          sudo apt-get update
-          sudo apt-get install -y shfmt
-      - run: shellcheck install.sh scripts/build-deb.sh
-      - run: shfmt -d -i 2 -ci install.sh scripts/build-deb.sh
-
   rust:
+    name: Rust Daemon & Relay (${{ matrix.os }})
     strategy:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
@@ -49,25 +27,8 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
 
-  extension:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: extension
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: "npm"
-          cache-dependency-path: extension/package-lock.json
-      - run: npm ci
-      - run: npm run lint
-      - run: npm run format:check
-      - run: npm run build
-      - run: npm test
-
   mobile:
+    name: Flutter Mobile App
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -88,3 +49,24 @@ jobs:
       - run: dart analyze
       - run: flutter test
       - run: flutter build apk --debug --target-platform android-arm64
+
+  docs:
+    name: Docs & Site (Biome)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: biomejs/setup-biome@v2
+        with:
+          version: "2"
+      - run: biome ci biome.json README.md CONTRIBUTING.md docs docs-site
+
+  scripts:
+    name: Shell Scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y shfmt
+      - run: shellcheck install.sh scripts/build-deb.sh .githooks/pre-commit
+      - run: shfmt -d -i 2 -ci install.sh scripts/build-deb.sh .githooks/pre-commit

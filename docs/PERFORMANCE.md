@@ -6,12 +6,12 @@ is still worth doing.
 
 Benchmark harnesses:
 
-| Suite | Location | Measures | Runs on |
-| --- | --- | --- | --- |
-| core | `mobile/benchmark/bench_core.dart` | diff parsing, intraline diff, JSON model parsing, AEAD, handshake | Dart VM (JIT) / AOT |
-| widgets | `mobile/benchmark/bench_ui_test.dart` | syntax highlighting, markdown streaming, code-viewer first frame/rebuild, diff-detail rebuild, per-tick shell rebuild | `flutter test` (debug) |
-| device | `mobile/integration_test/perf_test.dart` | real frame build/raster times in profile mode | emulator / phone |
-| rust | `crates/hippo-proto/examples/bench.rs` | daemon-side AEAD, handshake, git-history/conversation JSON | `cargo run --release` |
+| Suite   | Location                                 | Measures                                                                                                              | Runs on                |
+| ------- | ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------- | ---------------------- |
+| core    | `mobile/benchmark/bench_core.dart`       | diff parsing, intraline diff, JSON model parsing, AEAD, handshake                                                     | Dart VM (JIT) / AOT    |
+| widgets | `mobile/benchmark/bench_ui_test.dart`    | syntax highlighting, markdown streaming, code-viewer first frame/rebuild, diff-detail rebuild, per-tick shell rebuild | `flutter test` (debug) |
+| device  | `mobile/integration_test/perf_test.dart` | real frame build/raster times in profile mode                                                                         | emulator / phone       |
+| rust    | `crates/hippo-proto/examples/bench.rs`   | daemon-side AEAD, handshake, git-history/conversation JSON                                                            | `cargo run --release`  |
 
 ```bash
 # Host suites (core Dart + Flutter widgets + Rust)
@@ -53,11 +53,11 @@ now rebuilds only the tail block.
 
 Measured (widget suite, 8.6 KB answer arriving in 120 chunks):
 
-| | before | after | delta |
-| --- | --- | --- | --- |
-| median per tick | 42.2–43.0 ms | 17.3–18.4 ms | **−57…−60 %** |
-| p90 per tick | 51.5–52.4 ms | 23.6–25.4 ms | −52…−55 % |
-| total for 120 ticks | 5.04–5.06 s | 2.26–2.43 s | **−52…−55 %** |
+|                     | before       | after        | delta         |
+| ------------------- | ------------ | ------------ | ------------- |
+| median per tick     | 42.2–43.0 ms | 17.3–18.4 ms | **−57…−60 %** |
+| p90 per tick        | 51.5–52.4 ms | 23.6–25.4 ms | −52…−55 %     |
+| total for 120 ticks | 5.04–5.06 s  | 2.26–2.43 s  | **−52…−55 %** |
 
 On device (profile): `build_p50` 12.5–13.1 ms → 12.1–12.2 ms; total frame time
 is dominated by rasterising text and vsync, so the wall-clock win is smaller.
@@ -82,9 +82,9 @@ Fix:
 
 Measured (widget suite, `HomeShell` in a 1080×2400 viewport):
 
-| tick | before (root notifier wired to `MaterialApp`) | after (chat domain only) |
-| --- | --- | --- |
-| median | 21.6 ms | 6.9 ms |
+| tick   | before (root notifier wired to `MaterialApp`) | after (chat domain only) |
+| ------ | --------------------------------------------- | ------------------------ |
+| median | 21.6 ms                                       | 6.9 ms                   |
 
 i.e. a streaming tick no longer costs a full app-shell rebuild.
 
@@ -98,10 +98,10 @@ changes. It also rebuilt the entire display-row list each time.
 Parsing cost (core suite, Dart JIT):
 
 | diff size | `parseUnifiedDiff` |
-| --- | --- |
-| 7 KB | 143 µs |
-| 136 KB | 2.78 ms |
-| 823 KB | 22.2 ms |
+| --------- | ------------------ |
+| 7 KB      | 143 µs             |
+| 136 KB    | 2.78 ms            |
+| 823 KB    | 22.2 ms            |
 
 Fix (`mobile/lib/ui/widgets/diff_viewer.dart`):
 
@@ -161,32 +161,32 @@ the simpler code.
 
 ### Core Dart (JIT, median)
 
-| Case | Time | Throughput |
-| --- | --- | --- |
-| `parseUnifiedDiff` 7 KB | 146 µs | 48 MB/s |
-| `parseUnifiedDiff` 136 KB | 2.87 ms | 49 MB/s |
-| `parseUnifiedDiff` 823 KB | 23.2 ms | 36 MB/s |
-| `splitFileLinesPreservingContent` 5k lines | 962 µs | 5.2 M lines/s |
-| `computeIntralineRanges` 60 lines | 35.5 µs | 28 k ops/s |
-| `GitHistorySnapshot.fromJson` 60 commits | 232 µs | 692 MB/s |
-| `jsonDecode` git history 156 KB | 1.15 ms | 140 MB/s |
-| `SessionCipher.encrypt` 1 KB | 64 µs | 15.9 MB/s |
-| `SessionCipher.decrypt` 1 KB | 54 µs | 19.0 MB/s |
-| `SessionCipher.encrypt` 64 KB | 3.27 ms | 20.0 MB/s |
-| `startClientHandshake` | 3.78 ms | 265 ops/s |
+| Case                                       | Time    | Throughput    |
+| ------------------------------------------ | ------- | ------------- |
+| `parseUnifiedDiff` 7 KB                    | 146 µs  | 48 MB/s       |
+| `parseUnifiedDiff` 136 KB                  | 2.87 ms | 49 MB/s       |
+| `parseUnifiedDiff` 823 KB                  | 23.2 ms | 36 MB/s       |
+| `splitFileLinesPreservingContent` 5k lines | 962 µs  | 5.2 M lines/s |
+| `computeIntralineRanges` 60 lines          | 35.5 µs | 28 k ops/s    |
+| `GitHistorySnapshot.fromJson` 60 commits   | 232 µs  | 692 MB/s      |
+| `jsonDecode` git history 156 KB            | 1.15 ms | 140 MB/s      |
+| `SessionCipher.encrypt` 1 KB               | 64 µs   | 15.9 MB/s     |
+| `SessionCipher.decrypt` 1 KB               | 54 µs   | 19.0 MB/s     |
+| `SessionCipher.encrypt` 64 KB              | 3.27 ms | 20.0 MB/s     |
+| `startClientHandshake`                     | 3.78 ms | 265 ops/s     |
 
 ### Rust proto (release, median)
 
-| Case | Time | Throughput |
-| --- | --- | --- |
-| `SessionCipher.encrypt` 1 KB | 2.4 µs | 420 MB/s |
-| `SessionCipher.encrypt` 64 KB | 86 µs | 766 MB/s |
-| `SessionCipher.decrypt` 64 KB | 97 µs | 677 MB/s |
+| Case                                 | Time   | Throughput  |
+| ------------------------------------ | ------ | ----------- |
+| `SessionCipher.encrypt` 1 KB         | 2.4 µs | 420 MB/s    |
+| `SessionCipher.encrypt` 64 KB        | 86 µs  | 766 MB/s    |
+| `SessionCipher.decrypt` 64 KB        | 97 µs  | 677 MB/s    |
 | full handshake (X25519+Ed25519+HKDF) | 289 µs | 3.5 k ops/s |
-| serialize git history (60 commits) | 112 µs | 1.0 GB/s |
-| deserialize git history (60 commits) | 428 µs | 265 MB/s |
-| serialize conversation (200 turns) | 160 µs | 2.48 GB/s |
-| deserialize conversation (200 turns) | 269 µs | 1.48 GB/s |
+| serialize git history (60 commits)   | 112 µs | 1.0 GB/s    |
+| deserialize git history (60 commits) | 428 µs | 265 MB/s    |
+| serialize conversation (200 turns)   | 160 µs | 2.48 GB/s   |
+| deserialize conversation (200 turns) | 269 µs | 1.48 GB/s   |
 
 Dart AEAD is ~25–40× slower than the Rust implementation for the same payload.
 Moving mobile crypto to a native implementation is the single largest remaining
@@ -194,27 +194,27 @@ client-side CPU win.
 
 ### Widgets (Flutter debug, range across 3 runs)
 
-| Case | Before | After | Delta |
-| --- | --- | --- | --- |
-| markdown stream tick (8.6 KB, 120 chunks) | 42.2–43.0 ms | 17.3–18.4 ms | **−57…−60 %** |
-| markdown whole stream, 120 ticks | 5.04–5.06 s | 2.26–2.43 s | **−52…−55 %** |
-| app shell rebuild per chat tick | 20.8–22.3 ms | 6.7–7.2 ms | **−66…−69 %** |
-| syntax highlight 5k lines (cold) | 33–34 ms | 33–34 ms | — |
-| code viewer 5k lines, first frame | 354–369 ms | 354–361 ms | ~0 % |
-| code viewer rebuild (find hit / selection) | 45.8–48.5 ms | 49.2–64.4 ms | noise |
-| diff detail rebuild (10 files / 40 hunks) | 206–216 ms | 206–216 ms | ~0 % |
+| Case                                       | Before       | After        | Delta         |
+| ------------------------------------------ | ------------ | ------------ | ------------- |
+| markdown stream tick (8.6 KB, 120 chunks)  | 42.2–43.0 ms | 17.3–18.4 ms | **−57…−60 %** |
+| markdown whole stream, 120 ticks           | 5.04–5.06 s  | 2.26–2.43 s  | **−52…−55 %** |
+| app shell rebuild per chat tick            | 20.8–22.3 ms | 6.7–7.2 ms   | **−66…−69 %** |
+| syntax highlight 5k lines (cold)           | 33–34 ms     | 33–34 ms     | —             |
+| code viewer 5k lines, first frame          | 354–369 ms   | 354–361 ms   | ~0 %          |
+| code viewer rebuild (find hit / selection) | 45.8–48.5 ms | 49.2–64.4 ms | noise         |
+| diff detail rebuild (10 files / 40 hunks)  | 206–216 ms   | 206–216 ms   | ~0 %          |
 
 Debug-mode widget timings move ±10–20 % run to run on a loaded machine; the
 markdown and app-shell changes are far outside that band.
 
 ### Device (Pixel 7a emulator, profile, 2 runs each)
 
-| Case | Before p50 / p90 / jank | After p50 / p90 / jank |
-| --- | --- | --- |
-| code viewer, fling 5k lines | 8.1–8.6 / 23.8–24.7 ms / 15–22 % | **7.1–7.4** / 22.5–23.7 ms / 20–23 % |
-| diff detail, toggle wrap ×6 | 21.1–22.5 / 39.3–43.2 ms / 59–64 % | 21.5–22.8 / 42.7–45.7 ms / 67–70 % |
-| markdown stream (150 updates) | 16.2–16.4 / 26.5 ms / 47–49 % | 14.8–19.4 / 26.3 ms / 42–75 % |
-| markdown frame `build_p50` | 12.5–13.1 ms | 12.1 ms |
+| Case                          | Before p50 / p90 / jank            | After p50 / p90 / jank               |
+| ----------------------------- | ---------------------------------- | ------------------------------------ |
+| code viewer, fling 5k lines   | 8.1–8.6 / 23.8–24.7 ms / 15–22 %   | **7.1–7.4** / 22.5–23.7 ms / 20–23 % |
+| diff detail, toggle wrap ×6   | 21.1–22.5 / 39.3–43.2 ms / 59–64 % | 21.5–22.8 / 42.7–45.7 ms / 67–70 %   |
+| markdown stream (150 updates) | 16.2–16.4 / 26.5 ms / 47–49 %      | 14.8–19.4 / 26.3 ms / 42–75 %        |
+| markdown frame `build_p50`    | 12.5–13.1 ms                       | 12.1 ms                              |
 
 Emulator frame numbers are vsync-quantised and vary run to run; treat p50
 differences below ~15 % as noise. The reliable signals are: code-viewer p50
@@ -223,20 +223,20 @@ frames dropped from ~75–83 ms towards ~68 ms.
 
 ## Where to optimize next (ranked)
 
-| # | Area | Issue | Suggested fix |
-| --- | --- | --- | --- |
-| 1 | Crypto | Pure-Dart ChaCha20-Poly1305 AEAD and base64 run on the UI isolate for every frame (`mobile/lib/protocol/hippo_crypto.dart`, `pubspec.yaml` has no `cryptography_flutter`) | Add `cryptography_flutter` (or a Rust FFI shim) so AEAD uses native code; decrypt/encrypt off the UI isolate for large frames |
-| 2 | Chat list | Every tick rebuilds the whole prompt tab and copies `StringBuffer.toString()` per turn (`mobile/lib/ui/home_shell.dart`, `PromptTurn.output`) | Cache the rendered string per turn; wrap each turn in a `RepaintBoundary` and a per-turn `ListenableBuilder`/`ValueListenable` |
-| 3 | Networking | Relay path base64-encodes ciphertext, then JSON-escapes it inside `payload_json` (~2.3× wire size), and the outer `jsonDecode` runs on the UI isolate (`mobile/lib/services/hippo_client.dart`) | Send binary frames (`seq` + ciphertext), or at least skip the base64 layer; decode envelopes in a persistent worker isolate |
-| 4 | Networking | Global `_sendChain` serialises all RPCs; a large `write_file` blocks keepalive, and the pong timer starts before the ping is written | Per-priority queues, start the pong timer after the write completes |
-| 5 | Receive path | Unserialised async frame handling with per-message `Isolate.run` (>32 KB) can reorder frames; one decrypt error tears down a direct connection (`hippo_client.dart`) | Serialise frame processing per connection, reuse one long-lived isolate, drop bad frames without a full teardown |
-| 6 | Memory | `diffFileCache` (full diff + file content) and `promptHistory` are unbounded; the whole conversation is re-materialised on load | LRU-cap the diff cache and history, paginate conversations/turns |
-| 7 | Diff UI | `_GitHubDiffTable` builds ~20 widgets per row and uses `IntrinsicHeight` in wrap mode | Custom `RenderBox`/`TextPainter` rows or fixed-extent rows; avoid `IntrinsicHeight` |
-| 8 | Lists | Commit list and working-tree files use eager `ListView(children: [...])` | `ListView.builder` with memoised filtering |
-| 9 | Daemon | Blocking SQLite/`std::fs` on the async runtime; one global `Mutex<Connection>` serialises all persistence; `load_conversation` materialises one row per event | `spawn_blocking` (a `run_blocking_store` helper exists), pooled WAL readers, aggregate in SQL |
-| 10 | Daemon | Chunk coalescer commits a SQLite transaction every 40 ms/4 KB per stream; external history scans do an N+1 count per session | Commit on a larger window/timer; aggregate external history with `GROUP BY` |
-| 11 | Startup | `await client.init()` does 11 sequential secure-storage reads, Ed25519 keygen and `tz.initializeTimeZones()` before `runApp` (`mobile/lib/main.dart`) | Load settings in parallel, defer notification/timezone init, show the first frame earlier |
-| 12 | UI plumbing | `_turnForJob` scans `promptHistory` per output chunk; `pendingApprovals` is not deduped; quota alert rescheduling fires every poll | Index turns by job id, dedupe approvals, diff quota snapshots before rescheduling |
+| #   | Area         | Issue                                                                                                                                                                                           | Suggested fix                                                                                                                  |
+| --- | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| 1   | Crypto       | Pure-Dart ChaCha20-Poly1305 AEAD and base64 run on the UI isolate for every frame (`mobile/lib/protocol/hippo_crypto.dart`, `pubspec.yaml` has no `cryptography_flutter`)                       | Add `cryptography_flutter` (or a Rust FFI shim) so AEAD uses native code; decrypt/encrypt off the UI isolate for large frames  |
+| 2   | Chat list    | Every tick rebuilds the whole prompt tab and copies `StringBuffer.toString()` per turn (`mobile/lib/ui/home_shell.dart`, `PromptTurn.output`)                                                   | Cache the rendered string per turn; wrap each turn in a `RepaintBoundary` and a per-turn `ListenableBuilder`/`ValueListenable` |
+| 3   | Networking   | Relay path base64-encodes ciphertext, then JSON-escapes it inside `payload_json` (~2.3× wire size), and the outer `jsonDecode` runs on the UI isolate (`mobile/lib/services/hippo_client.dart`) | Send binary frames (`seq` + ciphertext), or at least skip the base64 layer; decode envelopes in a persistent worker isolate    |
+| 4   | Networking   | Global `_sendChain` serialises all RPCs; a large `write_file` blocks keepalive, and the pong timer starts before the ping is written                                                            | Per-priority queues, start the pong timer after the write completes                                                            |
+| 5   | Receive path | Unserialised async frame handling with per-message `Isolate.run` (>32 KB) can reorder frames; one decrypt error tears down a direct connection (`hippo_client.dart`)                            | Serialise frame processing per connection, reuse one long-lived isolate, drop bad frames without a full teardown               |
+| 6   | Memory       | `diffFileCache` (full diff + file content) and `promptHistory` are unbounded; the whole conversation is re-materialised on load                                                                 | LRU-cap the diff cache and history, paginate conversations/turns                                                               |
+| 7   | Diff UI      | `_GitHubDiffTable` builds ~20 widgets per row and uses `IntrinsicHeight` in wrap mode                                                                                                           | Custom `RenderBox`/`TextPainter` rows or fixed-extent rows; avoid `IntrinsicHeight`                                            |
+| 8   | Lists        | Commit list and working-tree files use eager `ListView(children: [...])`                                                                                                                        | `ListView.builder` with memoised filtering                                                                                     |
+| 9   | Daemon       | Blocking SQLite/`std::fs` on the async runtime; one global `Mutex<Connection>` serialises all persistence; `load_conversation` materialises one row per event                                   | `spawn_blocking` (a `run_blocking_store` helper exists), pooled WAL readers, aggregate in SQL                                  |
+| 10  | Daemon       | Chunk coalescer commits a SQLite transaction every 40 ms/4 KB per stream; external history scans do an N+1 count per session                                                                    | Commit on a larger window/timer; aggregate external history with `GROUP BY`                                                    |
+| 11  | Startup      | `await client.init()` does 11 sequential secure-storage reads, Ed25519 keygen and `tz.initializeTimeZones()` before `runApp` (`mobile/lib/main.dart`)                                           | Load settings in parallel, defer notification/timezone init, show the first frame earlier                                      |
+| 12  | UI plumbing  | `_turnForJob` scans `promptHistory` per output chunk; `pendingApprovals` is not deduped; quota alert rescheduling fires every poll                                                              | Index turns by job id, dedupe approvals, diff quota snapshots before rescheduling                                              |
 
 ## Daemon-side findings (detail)
 
