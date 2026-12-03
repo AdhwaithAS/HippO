@@ -226,6 +226,93 @@ pub fn resolve_opencode_bin(configured: Option<&str>) -> String {
     )
 }
 
+fn resolve_cli_with_where(resolved: String, fallback_name: &str) -> String {
+    if resolved != fallback_name {
+        return resolved;
+    }
+    #[cfg(windows)]
+    {
+        if let Ok(out) = std::process::Command::new("where")
+            .arg(fallback_name)
+            .output()
+        {
+            if out.status.success() {
+                for line in String::from_utf8_lossy(&out.stdout).lines() {
+                    let trimmed = line.trim();
+                    if !trimmed.is_empty() {
+                        // Prefer .exe over .cmd/.bat if both exist, otherwise take first match.
+                        if trimmed.to_ascii_lowercase().ends_with(".exe") {
+                            return trimmed.to_string();
+                        }
+                    }
+                }
+                if let Some(first) = String::from_utf8_lossy(&out.stdout).lines().next() {
+                    let trimmed = first.trim();
+                    if !trimmed.is_empty() {
+                        return trimmed.to_string();
+                    }
+                }
+            }
+        }
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            let npm_cmd = PathBuf::from(&appdata)
+                .join("npm")
+                .join(format!("{fallback_name}.cmd"));
+            if npm_cmd.is_file() {
+                return npm_cmd.to_string_lossy().into_owned();
+            }
+        }
+        if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+            let local_exe = PathBuf::from(&local_app)
+                .join("Programs")
+                .join(fallback_name)
+                .join(format!("{fallback_name}.exe"));
+            if local_exe.is_file() {
+                return local_exe.to_string_lossy().into_owned();
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        for prefix in ["/usr/local/bin", "/opt/homebrew/bin"] {
+            let p = PathBuf::from(prefix).join(fallback_name);
+            if p.is_file() {
+                return p.to_string_lossy().into_owned();
+            }
+        }
+    }
+    resolved
+}
+
+pub fn resolve_claude_bin(configured: Option<&str>) -> String {
+    let local = resolve_local_cli_bin(
+        configured,
+        &[
+            &[".local", "bin", "claude"],
+            &[".claude", "local", "claude"],
+            #[cfg(windows)]
+            &[".local", "bin", "claude.exe"],
+            #[cfg(windows)]
+            &[".claude", "local", "claude.exe"],
+        ],
+        "claude",
+    );
+    resolve_cli_with_where(local, "claude")
+}
+
+pub fn resolve_codex_bin(configured: Option<&str>) -> String {
+    let local = resolve_local_cli_bin(
+        configured,
+        &[
+            &[".local", "bin", "codex"],
+            #[cfg(windows)]
+            &[".local", "bin", "codex.exe"],
+        ],
+        "codex",
+    );
+    resolve_cli_with_where(local, "codex")
+}
+
 pub fn load_devices(paths: &HippoPaths) -> Result<DevicesRegistry> {
     let path = paths.devices_file();
     if !path.exists() {

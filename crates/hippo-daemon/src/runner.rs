@@ -1,5 +1,7 @@
 use crate::{
-    config::{resolve_agy_bin, resolve_opencode_bin, HostConfig},
+    config::{
+        resolve_agy_bin, resolve_claude_bin, resolve_codex_bin, resolve_opencode_bin, HostConfig,
+    },
     quota::QuotaManager,
     store::Store,
 };
@@ -329,12 +331,9 @@ impl JobRunner {
         bins.insert("agy".into(), resolve_agy_bin(cfg.agy_bin.as_deref()));
         bins.insert(
             "claude".into(),
-            cfg.claude_bin.clone().unwrap_or_else(|| "claude".into()),
+            resolve_claude_bin(cfg.claude_bin.as_deref()),
         );
-        bins.insert(
-            "codex".into(),
-            cfg.codex_bin.clone().unwrap_or_else(|| "codex".into()),
-        );
+        bins.insert("codex".into(), resolve_codex_bin(cfg.codex_bin.as_deref()));
         bins.insert(
             "opencode".into(),
             resolve_opencode_bin(cfg.opencode_bin.as_deref()),
@@ -960,7 +959,7 @@ impl JobRunner {
                 let bin = self.bins.get("agy").map(String::as_str).unwrap_or("agy");
                 let args = AdapterKind::build_persistent_agy_args(phase, model, conversation_id);
                 info!("spawning persistent agy ({}) in {:?}", bin, workspace_root);
-                let mut cmd = Command::new(bin);
+                let mut cmd = command_for_cli(bin);
                 cmd.current_dir(workspace_root)
                     .args(&args)
                     .stdin(Stdio::piped())
@@ -1136,7 +1135,7 @@ impl JobRunner {
             conversation_id.is_some()
         );
 
-        let mut cmd = Command::new(bin);
+        let mut cmd = command_for_cli(bin);
         cmd.current_dir(workspace_root)
             .args(&args)
             .stdin(Stdio::null())
@@ -1413,15 +1412,28 @@ impl TurnTracker {
     }
 }
 
+fn command_for_cli(bin: &str) -> Command {
+    #[cfg(windows)]
+    {
+        let lower = bin.to_ascii_lowercase();
+        if lower.ends_with(".cmd") || lower.ends_with(".bat") {
+            let mut cmd = Command::new("cmd");
+            cmd.args(["/C", bin]);
+            return cmd;
+        }
+    }
+    Command::new(bin)
+}
+
 async fn probe_cli(bin: &str, flag: &str) -> bool {
-    let fut = Command::new(bin)
+    let fut = command_for_cli(bin)
         .arg(flag)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true)
         .status();
-    match tokio::time::timeout(Duration::from_secs(2), fut).await {
+    match tokio::time::timeout(Duration::from_secs(5), fut).await {
         Ok(Ok(s)) => s.success(),
         _ => false,
     }
@@ -1432,7 +1444,7 @@ async fn probe_cli_models(
     timeout: Duration,
     parser: fn(&str) -> Vec<ModelOption>,
 ) -> Vec<ModelOption> {
-    let fut = Command::new(bin)
+    let fut = command_for_cli(bin)
         .arg("models")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

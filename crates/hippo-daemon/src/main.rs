@@ -16,9 +16,10 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use chrono::Utc;
 use clap::{Parser, Subcommand};
 use config::{
-    load_devices, load_or_init_host_config, load_workspaces, resolve_agy_bin, resolve_opencode_bin,
-    save_devices, save_host_config, save_workspaces, write_lockfile, DaemonLockfile, HippoPaths,
-    PendingPairing, QuotaBudgetConfig, RegisteredWorkspace,
+    load_devices, load_or_init_host_config, load_workspaces, resolve_agy_bin, resolve_claude_bin,
+    resolve_codex_bin, resolve_opencode_bin, save_devices, save_host_config, save_workspaces,
+    write_lockfile, DaemonLockfile, HippoPaths, PendingPairing, QuotaBudgetConfig,
+    RegisteredWorkspace,
 };
 use hippo_proto::PairingBundle;
 use ide_bridge::{serve_ide_bridge_on_listener, IdeBridgeState};
@@ -191,19 +192,13 @@ async fn main() -> Result<()> {
                     .unwrap_or("(none — direct mode only)")
             );
             let agy_cmd = resolve_agy_bin(cfg.agy_bin.as_deref());
+            let claude_cmd = resolve_claude_bin(cfg.claude_bin.as_deref());
+            let codex_cmd = resolve_codex_bin(cfg.codex_bin.as_deref());
             let opencode_cmd = resolve_opencode_bin(cfg.opencode_bin.as_deref());
             for (label, bin, flag) in [
                 ("agy CLI", agy_cmd.as_str(), "--help"),
-                (
-                    "claude CLI",
-                    cfg.claude_bin.as_deref().unwrap_or("claude"),
-                    "--version",
-                ),
-                (
-                    "codex CLI",
-                    cfg.codex_bin.as_deref().unwrap_or("codex"),
-                    "--version",
-                ),
+                ("claude CLI", claude_cmd.as_str(), "--version"),
+                ("codex CLI", codex_cmd.as_str(), "--version"),
                 ("opencode CLI", opencode_cmd.as_str(), "--version"),
                 (
                     "cloudflared",
@@ -213,7 +208,17 @@ async fn main() -> Result<()> {
                 ("tailscale", "tailscale", "version"),
                 ("git CLI", "git", "--version"),
             ] {
-                let ok = Command::new(bin).arg(flag).output().is_ok();
+                let ok = if cfg!(windows)
+                    && (bin.to_ascii_lowercase().ends_with(".cmd")
+                        || bin.to_ascii_lowercase().ends_with(".bat"))
+                {
+                    Command::new("cmd")
+                        .args(["/C", bin, flag])
+                        .output()
+                        .is_ok_and(|o| o.status.success())
+                } else {
+                    Command::new(bin).arg(flag).output().is_ok()
+                };
                 println!(
                     "{label:<12} {}",
                     if ok { "OK" } else { "NOT FOUND on PATH" }
