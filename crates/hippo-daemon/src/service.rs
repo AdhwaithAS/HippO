@@ -221,6 +221,44 @@ pub fn uninstall_user_service() -> Result<bool> {
     Ok(false)
 }
 
+/// Restarts the installed OS user service if its definition file exists.
+pub fn restart_user_service_if_installed() -> Result<bool> {
+    let os = TargetOs::current()?;
+    let path = service_file_path(os)?;
+    if !path.exists() {
+        return Ok(false);
+    }
+    let ok = match os {
+        TargetOs::Linux => Command::new("systemctl")
+            .args(["--user", "restart", "hippo.service"])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false),
+        TargetOs::MacOs => {
+            let _ = Command::new("launchctl")
+                .args(["unload", "-w"])
+                .arg(&path)
+                .status();
+            Command::new("launchctl")
+                .args(["load", "-w"])
+                .arg(&path)
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
+        }
+        TargetOs::Windows => Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                "Stop-ScheduledTask -TaskName 'HippoDaemon' -ErrorAction SilentlyContinue; Start-ScheduledTask -TaskName 'HippoDaemon'",
+            ])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false),
+    };
+    Ok(ok)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

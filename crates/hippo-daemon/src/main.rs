@@ -8,6 +8,7 @@ mod runner;
 mod service;
 mod store;
 mod transport;
+mod updater;
 mod workspace;
 
 use anyhow::{bail, Result};
@@ -31,7 +32,7 @@ use transport::{run_relay_loop, serve_direct_ws_on_listener, DaemonState};
 use uuid::Uuid;
 
 #[derive(Parser)]
-#[command(name = "hippo", about = "Hippo desktop host daemon and CLI")]
+#[command(name = "hippo", version, about = "Hippo desktop host daemon and CLI")]
 struct Cli {
     #[arg(long, global = true, help = "Override ~/.hippo state directory")]
     state_dir: Option<PathBuf>,
@@ -86,6 +87,14 @@ enum Commands {
     Daemon {
         #[command(subcommand)]
         action: DaemonAction,
+    },
+    /// Check for or install daemon updates from GitHub Releases
+    Update {
+        #[arg(
+            long,
+            help = "Check if a newer release is available without installing"
+        )]
+        check: bool,
     },
 }
 
@@ -289,7 +298,6 @@ async fn main() -> Result<()> {
                 .light_color(unicode::Dense1x2::Dark)
                 .build();
             println!("{rendered}\n");
-            println!("Direct URLs: {:?}", direct_urls);
             if let Some(ref r) = bundle.relay_url {
                 println!("Relay URL:   {r}");
             }
@@ -411,6 +419,9 @@ async fn main() -> Result<()> {
                     println!("Cleared quota limit for {provider}");
                 }
             }
+        }
+        Commands::Update { check } => {
+            updater::run_update(check)?;
         }
         Commands::Daemon {
             action: DaemonAction::Run,

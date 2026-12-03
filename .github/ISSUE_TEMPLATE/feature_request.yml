@@ -1,0 +1,19 @@
+name: Feature Request
+description: Suggest a feature or CLI adapter improvement for HippO
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What workflow or limitation does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the CLI flag, protocol change, or mobile UI behavior you have in mind.
+    validations:
+      required: true

@@ -1,0 +1,42 @@
+name: Bug Report
+description: Report a bug in the HippO Rust daemon or Flutter mobile app
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - Desktop Host Daemon (`hippo`)
+        - Mobile App (`hippo-app`)
+        - Stateless Relay (`hippo-relay`)
+        - Documentation / Install Script
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      placeholder: "e.g. hippo 0.1.0 / hippo-app 0.1.0+1"
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: OS / Device
+      placeholder: "e.g. Ubuntu 24.04 + Android 15 (Pixel 7a)"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and steps to reproduce.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs or output
+      render: shell

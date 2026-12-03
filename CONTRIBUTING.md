@@ -72,12 +72,13 @@ shfmt -d -i 2 -ci install.sh scripts/build-deb.sh
 - **Mobile UI changes:** Follow the 8px `HippoSpacing` tokens and semantic color roles in `mobile/lib/theme/hippo_theme.dart` so changes render cleanly in both Light and Dark themes.
 - **Safety boundaries:** Never weaken workspace path canonicalization (`WorkspaceManager`), frame nonce monotonicity (`SessionCipher`), or `base_sha256` file write checks.
 
-## Pull Requests
+## Pull Requests & Licensing
 
 1. Branch off `main` and keep changes focused on a single feature or fix.
 2. Make sure `cargo test --workspace`, `flutter test`, and formatting/lint checks pass before pushing.
 3. Use clear commit messages (for example, `feat(daemon): ...`, `fix(mobile): ...`, `docs: ...`).
+4. By opening a pull request, you agree to the contribution terms in [LICENSE](LICENSE) (Adhwaith A S retains full rights to submitted changes as part of HippO).
 
 ## Security Disclosures
 
-Please do **not** open public GitHub issues for vulnerabilities affecting E2EE cryptography, pairing verification, or workspace path-jail isolation. Contact the maintainers privately via GitHub security advisories instead.
+Please do **not** open public GitHub issues for security vulnerabilities. Follow [SECURITY.md](SECURITY.md) to report issues privately via GitHub Security Advisories.

@@ -21,7 +21,7 @@
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/Daemon-Rust-orange.svg" alt="Built with Rust" /></a>
   <a href="mobile/pubspec.yaml"><img src="https://img.shields.io/badge/Mobile-Flutter-02569B.svg" alt="Flutter Mobile App" /></a>
   <a href=".github/workflows/ci.yml"><img src="https://github.com/adhwaithAS/hippo/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-  <a href="extension/LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="MIT license" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Source--Available-blue.svg" alt="HippO Source-Available License" /></a>
 </p>
 
 HippO is a self-hosted, end-to-end encrypted pocket agent powered by a local
@@ -140,7 +140,7 @@ Individual stacks: `just test-rust`, `just test-flutter`, `just ci-biome`, and `
 
 ## License
 
-Licensed under the [MIT License](extension/LICENSE).
+Source-available for personal &amp; internal use under [LICENSE](LICENSE). All rights reserved by Adhwaith A S — no rebranding, redistribution, or competing derivatives without permission. PRs are welcome (maintainer retains full rights to submitted contributions).
 
 ## Star history
 

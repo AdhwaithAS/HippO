@@ -1,6 +1,7 @@
-import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../services/app_updater.dart';
 import '../services/device_services.dart';
 import '../services/hippo_client.dart';
 import '../theme/hippo_theme.dart';
@@ -9,7 +10,8 @@ import 'widgets/hippo_shared_widgets.dart';
 
 class SettingsSheet extends StatelessWidget {
   final HippoClient client;
-  const SettingsSheet({super.key, required this.client});
+  final AppUpdater? updater;
+  const SettingsSheet({super.key, required this.client, this.updater});
 
   Future<void> _editEndpoints(BuildContext context) async {
     final host = client.pairedHost;
@@ -445,18 +447,7 @@ class SettingsSheet extends StatelessWidget {
                   ),
                   const SizedBox(height: HippoSpacing.s24),
                   _sectionHeader(theme, 'ABOUT'),
-                  const _AboutSettingsCard(),
-                  const SizedBox(height: HippoSpacing.s16),
-                  Center(
-                    child: Text(
-                      'HippO v1.0.0 (1)',
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.onSurface.withValues(
-                          alpha: 0.5,
-                        ),
-                      ),
-                    ),
-                  ),
+                  _AboutSettingsCard(updater: updater),
                 ],
               ),
             ),
@@ -468,40 +459,182 @@ class SettingsSheet extends StatelessWidget {
 }
 
 class _AboutSettingsCard extends StatefulWidget {
-  const _AboutSettingsCard();
+  final AppUpdater? updater;
+  const _AboutSettingsCard({this.updater});
 
   @override
   State<_AboutSettingsCard> createState() => _AboutSettingsCardState();
+}
+
+enum _UpdatePhase {
+  idle,
+  checking,
+  upToDate,
+  available,
+  downloading,
+  needsPermission,
+  error,
 }
 
 class _AboutSettingsCardState extends State<_AboutSettingsCard> {
   static const String _githubUrl = 'https://github.com/adhwaithAS/hippo';
   static const String _supportUrl = 'https://buymeacoffee.com/adhwaithas';
 
-  bool _checkingUpdate = false;
-  bool _checkedUpdate = false;
-  Timer? _updateTimer;
+  AppUpdater get _updater => widget.updater ?? AppUpdater.instance;
+
+  AppVersionInfo _installed = const AppVersionInfo(
+    versionName: '0.1.0',
+    buildNumber: 1,
+  );
+  _UpdatePhase _phase = _UpdatePhase.idle;
+  AppUpdateInfo? _availableUpdate;
+  String? _statusText;
+  double? _downloadProgress;
+  String? _cachedApkPath;
 
   @override
-  void dispose() {
-    _updateTimer?.cancel();
-    super.dispose();
+  void initState() {
+    super.initState();
+    _loadVersion();
   }
 
-  void _checkForUpdates() {
-    if (_checkingUpdate) return;
+  Future<void> _loadVersion() async {
+    final info = await _updater.getInstalledVersion();
+    if (!mounted) return;
+    setState(() => _installed = info);
+  }
+
+  Future<void> _checkForUpdates() async {
+    if (_phase == _UpdatePhase.checking || _phase == _UpdatePhase.downloading) {
+      return;
+    }
     setState(() {
-      _checkingUpdate = true;
-      _checkedUpdate = false;
+      _phase = _UpdatePhase.checking;
+      _statusText = 'Checking GitHub Releases...';
+      _downloadProgress = null;
+      _availableUpdate = null;
+      _cachedApkPath = null;
     });
-    _updateTimer?.cancel();
-    _updateTimer = Timer(const Duration(seconds: 5), () {
+    try {
+      final installed = await _updater.getInstalledVersion();
+      final release = await _updater.fetchLatestRelease(installed: installed);
+      if (!mounted) return;
+      _installed = installed;
+      if (release == null ||
+          !isNewerVersion(installed.versionName, release.version)) {
+        setState(() {
+          _phase = _UpdatePhase.upToDate;
+          _statusText =
+              'You\'re on the latest version (${installed.displayLabel})';
+        });
+        return;
+      }
+      setState(() {
+        _phase = _UpdatePhase.available;
+        _availableUpdate = release;
+        _statusText = 'Update available: ${release.tagName}';
+      });
+    } on AppUpdateException catch (e) {
       if (!mounted) return;
       setState(() {
-        _checkingUpdate = false;
-        _checkedUpdate = true;
+        _phase = _UpdatePhase.error;
+        _statusText = e.message;
       });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _phase = _UpdatePhase.error;
+        _statusText = 'Update check failed: $e';
+      });
+    }
+  }
+
+  Future<void> _installOrOpenUpdate() async {
+    final update = _availableUpdate;
+    if (update == null) return;
+
+    final canSelfUpdateAndroid =
+        !kIsWeb &&
+        defaultTargetPlatform == TargetPlatform.android &&
+        update.apkAsset != null;
+    if (!canSelfUpdateAndroid) {
+      await _openLink(update.releaseUrl);
+      return;
+    }
+
+    if (_phase == _UpdatePhase.needsPermission && _cachedApkPath != null) {
+      setState(() {
+        _phase = _UpdatePhase.downloading;
+        _downloadProgress = null;
+        _statusText = 'Opening Android installer...';
+      });
+      try {
+        final res = await _updater.installApkFile(_cachedApkPath!);
+        if (!mounted) return;
+        setState(() {
+          _phase = res.needsPermission
+              ? _UpdatePhase.needsPermission
+              : _UpdatePhase.available;
+          _statusText = res.needsPermission
+              ? 'Allow installs from HippO in Settings, then tap Install again'
+              : 'Installer launched for ${update.tagName}';
+        });
+      } catch (e) {
+        if (!mounted) return;
+        setState(() {
+          _phase = _UpdatePhase.error;
+          _statusText = 'Could not launch installer: $e';
+        });
+      }
+      return;
+    }
+
+    setState(() {
+      _phase = _UpdatePhase.downloading;
+      _downloadProgress = 0;
+      _statusText = 'Starting download...';
     });
+    try {
+      final res = await _updater.downloadAndInstall(
+        update,
+        installed: _installed,
+        onProgress: (fraction, status) {
+          if (!mounted) return;
+          setState(() {
+            _downloadProgress = fraction;
+            _statusText = status;
+          });
+        },
+      );
+      if (!mounted) return;
+      final cacheDir = _installed.updateCacheDir;
+      if (cacheDir != null) {
+        _cachedApkPath = '$cacheDir/hippo-update.apk';
+      }
+      setState(() {
+        _phase = res.needsPermission
+            ? _UpdatePhase.needsPermission
+            : _UpdatePhase.available;
+        _downloadProgress = null;
+        _statusText = res.needsPermission
+            ? 'Allow installs from HippO in Settings, then tap Install'
+            : 'Installer launched for ${update.tagName}';
+      });
+    } on AppUpdateException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _phase = _UpdatePhase.error;
+        _downloadProgress = null;
+        _statusText = e.message;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _phase = _UpdatePhase.error;
+        _downloadProgress = null;
+        _statusText = 'Update failed: $e';
+      });
+    }
   }
 
   Future<void> _openLink(String url) async {
@@ -518,47 +651,106 @@ class _AboutSettingsCardState extends State<_AboutSettingsCard> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Card(
-      clipBehavior: Clip.antiAlias,
-      child: Column(
-        children: [
-          ListTile(
-            leading: _checkingUpdate
-                ? const SizedBox(
-                    width: 24,
-                    height: 24,
-                    child: CircularProgressIndicator(strokeWidth: 2.2),
-                  )
-                : const Icon(Icons.system_update_outlined),
-            title: const Text('Check for updates'),
-            subtitle: Text(
-              _checkingUpdate
-                  ? 'Checking for updates...'
-                  : _checkedUpdate
-                  ? 'You\'re on the latest version (v1.0.0)'
-                  : 'Version 1.0.0',
+    final busy =
+        _phase == _UpdatePhase.checking || _phase == _UpdatePhase.downloading;
+    final update = _availableUpdate;
+    final hasApkAction =
+        update != null &&
+        (_phase == _UpdatePhase.available ||
+            _phase == _UpdatePhase.needsPermission);
+    final canSelfUpdateAndroid =
+        !kIsWeb &&
+        defaultTargetPlatform == TargetPlatform.android &&
+        update?.apkAsset != null;
+
+    final subtitleText =
+        _statusText ??
+        'Version ${_installed.versionName} (${_installed.buildNumber})';
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Card(
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            children: [
+              ListTile(
+                leading: busy
+                    ? const SizedBox(
+                        width: 24,
+                        height: 24,
+                        child: CircularProgressIndicator(strokeWidth: 2.2),
+                      )
+                    : Icon(
+                        hasApkAction
+                            ? Icons.download_for_offline_outlined
+                            : Icons.system_update_outlined,
+                        color: hasApkAction ? theme.colorScheme.primary : null,
+                      ),
+                title: Text(
+                  hasApkAction
+                      ? 'Update available (${update.tagName})'
+                      : 'Check for updates',
+                ),
+                subtitle: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(subtitleText),
+                    if (_phase == _UpdatePhase.downloading) ...[
+                      const SizedBox(height: HippoSpacing.s8),
+                      LinearProgressIndicator(value: _downloadProgress),
+                    ],
+                  ],
+                ),
+                trailing: hasApkAction
+                    ? FilledButton(
+                        onPressed: _installOrOpenUpdate,
+                        child: Text(
+                          _phase == _UpdatePhase.needsPermission
+                              ? 'Install'
+                              : canSelfUpdateAndroid
+                              ? 'Download'
+                              : 'Open',
+                        ),
+                      )
+                    : null,
+                enabled: !busy,
+                onTap: busy
+                    ? null
+                    : hasApkAction
+                    ? _installOrOpenUpdate
+                    : _checkForUpdates,
+              ),
+              Divider(height: 1, color: theme.dividerColor),
+              ListTile(
+                leading: const Icon(Icons.code_rounded),
+                title: const Text('GitHub'),
+                subtitle: const Text('github.com/adhwaithAS/hippo'),
+                trailing: const Icon(Icons.open_in_new, size: 18),
+                onTap: () => _openLink(_githubUrl),
+              ),
+              Divider(height: 1, color: theme.dividerColor),
+              ListTile(
+                leading: const Icon(Icons.coffee_outlined),
+                title: const Text('Support this project'),
+                subtitle: const Text('Buy Me a Coffee • adhwaithas'),
+                trailing: const Icon(Icons.open_in_new, size: 18),
+                onTap: () => _openLink(_supportUrl),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: HippoSpacing.s16),
+        Center(
+          child: Text(
+            'HippO ${_installed.displayLabel} (${_installed.buildNumber})',
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurface.withValues(alpha: 0.5),
             ),
-            enabled: !_checkingUpdate,
-            onTap: _checkForUpdates,
           ),
-          Divider(height: 1, color: theme.dividerColor),
-          ListTile(
-            leading: const Icon(Icons.code_rounded),
-            title: const Text('GitHub'),
-            subtitle: const Text('github.com/adhwaithAS/hippo'),
-            trailing: const Icon(Icons.open_in_new, size: 18),
-            onTap: () => _openLink(_githubUrl),
-          ),
-          Divider(height: 1, color: theme.dividerColor),
-          ListTile(
-            leading: const Icon(Icons.coffee_outlined),
-            title: const Text('Support this project'),
-            subtitle: const Text('Buy Me a Coffee • adhwaithas'),
-            trailing: const Icon(Icons.open_in_new, size: 18),
-            onTap: () => _openLink(_supportUrl),
-          ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 }

@@ -1,11 +1,10 @@
 name: Release
 
 on:
+  push:
+    tags:
+      - 'v*'
   workflow_dispatch:
-  # Temporarily disabled automatic tag releases:
-  # push:
-  #   tags:
-  #     - 'v*'
 
 permissions:
   contents: write
@@ -59,26 +58,6 @@ jobs:
           name: release-${{ matrix.target }}
           path: dist/*
 
-  build-extension:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: extension
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: 'npm'
-          cache-dependency-path: extension/package-lock.json
-      - run: npm ci
-      - run: npm test
-      - run: npm run package
-      - uses: actions/upload-artifact@v4
-        with:
-          name: hippo-vsix
-          path: extension/*.vsix
-
   build-mobile:
     runs-on: ubuntu-latest
     defaults:
@@ -97,7 +76,25 @@ jobs:
           cache: true
       - run: flutter pub get
       - run: flutter test
-      - run: flutter build apk --release --split-per-abi --obfuscate --split-debug-info=build/app/outputs/symbols
+      - name: Decode Android release keystore (if configured)
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_B64" ]; then
+            echo "$ANDROID_KEYSTORE_B64" | base64 --decode > android/release-keystore.jks
+            echo "HIPPO_ANDROID_KEYSTORE=$PWD/android/release-keystore.jks" >> "$GITHUB_ENV"
+          else
+            echo "::warning::ANDROID_KEYSTORE_B64 secret not set; falling back to ephemeral debug key."
+          fi
+      - name: Build Android release APKs
+        env:
+          HIPPO_ANDROID_STORE_PASSWORD: ${{ secrets.HIPPO_ANDROID_STORE_PASSWORD }}
+          HIPPO_ANDROID_KEY_ALIAS: ${{ secrets.HIPPO_ANDROID_KEY_ALIAS }}
+          HIPPO_ANDROID_KEY_PASSWORD: ${{ secrets.HIPPO_ANDROID_KEY_PASSWORD }}
+        run: flutter build apk --release --split-per-abi --obfuscate --split-debug-info=build/app/outputs/symbols
+      - name: Clean up decoded keystore
+        if: always()
+        run: rm -f android/release-keystore.jks
       - name: Stage release APKs
         run: |
           mkdir -p dist
@@ -110,7 +107,7 @@ jobs:
           path: mobile/dist/*.apk
 
   publish:
-    needs: [build-daemon, build-extension, build-mobile]
+    needs: [build-daemon, build-mobile]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
