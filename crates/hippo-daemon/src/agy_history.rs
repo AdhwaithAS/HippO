@@ -228,6 +228,12 @@ fn workspace_uris_match(
             continue;
         };
         let decoded = percent_decode(raw_path);
+        #[cfg(windows)]
+        let decoded = if decoded.starts_with('/') && decoded.as_bytes().get(2) == Some(&b':') {
+            decoded[1..].to_string()
+        } else {
+            decoded
+        };
         let p = Path::new(&decoded);
         if p == workspace_root {
             return true;
@@ -334,14 +340,16 @@ mod tests {
         )
         .unwrap();
 
-        let encoded_uri = format!(
-            "[\"file://{}\"]",
+        let encoded_uri = serde_json::to_string(&vec![format!(
+            "file://{}",
             ws_root
                 .to_string_lossy()
+                .replace('\\', "/")
                 .replace(' ', "%20")
                 .replace('(', "%28")
                 .replace(')', "%29")
-        );
+        )])
+        .unwrap();
         conn.execute(
             "INSERT INTO conversation_summaries VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             rusqlite::params![

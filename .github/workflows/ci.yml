@@ -42,6 +42,7 @@ jobs:
           cache: "gradle"
       - uses: subosito/flutter-action@v2
         with:
+          flutter-version: "3.35.7"
           channel: stable
           cache: true
       - run: flutter pub get
@@ -57,7 +58,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: biomejs/setup-biome@v2
         with:
-          version: "2"
+          version: "2.6.9"
       - run: biome ci biome.json README.md CONTRIBUTING.md docs docs-site
 
   scripts:
