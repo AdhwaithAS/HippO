@@ -30,7 +30,11 @@ class HippoKeepAliveService : Service() {
                     putExtra(EXTRA_STATUS_TEXT, statusText)
                 }
             }
-            ContextCompat.startForegroundService(appCtx, intent)
+            try {
+                ContextCompat.startForegroundService(appCtx, intent)
+            } catch (_: Throwable) {
+                // Android 12+ may restrict starting a foreground service from the background.
+            }
         }
 
         fun stop(context: Context) {
@@ -63,8 +67,6 @@ class HippoKeepAliveService : Service() {
 
         isRunning = true
         promoteToForeground()
-        // If restarted by Android after process termination, boot the shared Flutter engine headlessly.
-        HippoEngineHost.getOrCreateEngine(applicationContext)
         return START_STICKY
     }
 
