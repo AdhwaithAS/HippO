@@ -1801,10 +1801,16 @@ class HippoClient extends ChangeNotifier {
       pinnedConversationIds.contains(conversationId);
 
   List<ConversationSummary> get orderedConversations {
-    if (pinnedConversationIds.isEmpty || conversations.isEmpty) {
-      return conversations;
+    if (conversations.isEmpty) return const [];
+    final seen = <String>{};
+    final unique = <ConversationSummary>[
+      for (final c in conversations)
+        if (seen.add(c.id)) c,
+    ];
+    if (pinnedConversationIds.isEmpty) {
+      return unique;
     }
-    final byId = {for (final c in conversations) c.id: c};
+    final byId = {for (final c in unique) c.id: c};
     final pinned = <ConversationSummary>[];
     final pinnedSet = <String>{};
     for (final id in pinnedConversationIds) {
@@ -1813,10 +1819,10 @@ class HippoClient extends ChangeNotifier {
         pinned.add(conv);
       }
     }
-    if (pinned.isEmpty) return conversations;
+    if (pinned.isEmpty) return unique;
     return [
       ...pinned,
-      for (final c in conversations)
+      for (final c in unique)
         if (!pinnedSet.contains(c.id)) c,
     ];
   }

@@ -14,13 +14,13 @@
         }
       } catch {}
     </script>
-    <title>Hippo | Mobile AI Coding Companion</title>
+    <title>HippO | Mobile AI Coding Companion</title>
     <meta
       name="description"
       content="Control local AI coding CLIs (Antigravity, Claude Code, Codex, OpenCode) from your phone over an end-to-end encrypted WebSocket connection."
     >
     <link rel="canonical" href="https://adhwaithas.github.io/hippo/">
-    <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+    <link rel="icon" type="image/png" href="assets/hippo-logo.png">
     <link
       rel="preload"
       href="assets/fonts/instrument-sans-400_700-normal.woff2"
@@ -36,7 +36,7 @@
       crossorigin
     >
     <meta property="og:type" content="website">
-    <meta property="og:title" content="Hippo | Mobile AI Coding Companion">
+    <meta property="og:title" content="HippO | Mobile AI Coding Companion">
     <meta
       property="og:description"
       content="Control local AI coding CLIs from your phone over an end-to-end encrypted WebSocket connection."
@@ -46,7 +46,7 @@
       content="https://adhwaithas.github.io/hippo/assets/og.png"
     >
     <meta name="twitter:card" content="summary_large_image">
-    <meta name="twitter:title" content="Hippo | Mobile AI Coding Companion">
+    <meta name="twitter:title" content="HippO | Mobile AI Coding Companion">
     <meta
       name="twitter:description"
       content="End-to-end encrypted mobile companion for Antigravity, Claude Code, Codex, and OpenCode on your workstation."
@@ -65,12 +65,12 @@
         <a class="brand-link" href="index.html">
           <img
             class="brand-avatar"
-            src="assets/hippo-mascot.jpg"
-            alt="Hippo armored mascot emblem"
+            src="assets/hippo-logo.png"
+            alt="HippO armored mascot emblem"
             width="32"
             height="32"
           >
-          <span>hippo</span>
+          <span>HippO</span>
           <span class="brand-version">v0.1.0 Beta</span>
         </a>
 
@@ -232,8 +232,8 @@
                 <dd class="fact-value">Flutter (Android, iOS)</dd>
               </div>
               <div class="fact-item">
-                <dt class="fact-label">IDE Bridge</dt>
-                <dd class="fact-value">VS Code &amp; Antigravity</dd>
+                <dt class="fact-label">AI Agents</dt>
+                <dd class="fact-value">agy, claude, codex, opencode</dd>
               </div>
             </dl>
           </div>
@@ -330,12 +330,11 @@ $ hippo pair</code></pre>
           <div class="section-head">
             <span class="section-num">01 / Downloads (Beta)</span>
             <h2 id="downloads-heading" class="section-title">
-              Three lightweight components, one encrypted workflow.
+              Two lightweight components, one encrypted workflow.
             </h2>
             <p class="section-desc">
               Install the desktop daemon on your workstation and the mobile app
-              on your phone. Add the IDE extension if you want live editor
-              context and unsaved-buffer protection.
+              on your phone.
             </p>
           </div>
 
@@ -343,10 +342,16 @@ $ hippo pair</code></pre>
             <article class="download-card">
               <div>
                 <div class="download-card-head">
-                  <span class="spec-card-tag">Required &middot; Desktop</span>
                   <span class="pill-badge">Linux / macOS / Win</span>
                 </div>
                 <h3>Desktop Host Daemon (<code>hippo</code>)</h3>
+                <div class="download-shot">
+                  <img
+                    src="assets/daemon-cli.png"
+                    alt="HippO desktop host daemon CLI commands screenshot"
+                    loading="lazy"
+                  >
+                </div>
                 <p>
                   Runs locally on your workstation to execute AI CLI tools (<code
                     >agy</code
@@ -383,10 +388,16 @@ $ hippo pair</code></pre>
             <article class="download-card">
               <div>
                 <div class="download-card-head">
-                  <span class="spec-card-tag">Required &middot; Mobile</span>
                   <span class="pill-badge">Android APK / iOS</span>
                 </div>
                 <h3>Mobile App (<code>hippo-app</code>)</h3>
+                <div class="download-shot">
+                  <img
+                    src="assets/app-quotas.png"
+                    alt="HippO mobile app showing Antigravity Gemini and OpenCode quota cards"
+                    loading="lazy"
+                  >
+                </div>
                 <p>
                   Your pocket remote for prompting agents, browsing files &amp;
                   commit diffs, approving edits with biometrics, and keeping a
@@ -414,45 +425,6 @@ $ hippo pair</code></pre>
                   >Download APK</a
                 >
                 <a class="btn btn-secondary" href="#walkthrough">See app</a>
-              </div>
-            </article>
-
-            <article class="download-card">
-              <div>
-                <div class="download-card-head">
-                  <span class="spec-card-tag"
-                    >Optional &middot; IDE Bridge</span
-                  >
-                  <span class="pill-badge">VS Code / Antigravity</span>
-                </div>
-                <h3>IDE Extension (<code>hippo-ext</code>)</h3>
-                <p>
-                  Connects VS Code, Antigravity, Cursor, or Windsurf to your
-                  local daemon over <code>127.0.0.1:7750</code> to attach active
-                  file/diagnostics context and block overwrites on dirty
-                  buffers.
-                </p>
-                <div class="download-meta">
-                  <span
-                    ><strong>Use:</strong> Live editor context &amp;
-                    unsaved-file safety.</span
-                  >
-                  <span
-                    ><strong>How to:</strong> Install the <code>.vsix</code> and
-                    confirm <code>Hippo: Connected</code> in the status
-                    bar.</span
-                  >
-                </div>
-              </div>
-              <div class="download-actions">
-                <a
-                  class="btn btn-primary"
-                  href="https://github.com/adhwaithAS/hippo/releases/latest"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  >Download .vsix</a
-                >
-                <a class="btn btn-secondary" href="#install">Extension setup</a>
               </div>
             </article>
           </div>
@@ -608,8 +580,7 @@ $ hippo pair</code></pre>
                     Dispatch tasks to Antigravity (<code>agy</code>), Claude
                     Code (<code>claude</code>), OpenAI Codex (<code>codex</code
                     >), or OpenCode (<code>opencode</code>) against any
-                    allowlisted repository, optionally attaching live IDE
-                    diagnostics from <code>hippo-ext</code>.
+                    allowlisted repository and follow streaming output live.
                   </p>
                   <ul class="walkthrough-bullets">
                     <li>
@@ -828,6 +799,117 @@ $ hippo pair</code></pre>
               </div>
             </div>
           </div>
+
+          <div class="mobile-gallery" id="mobile-gallery" data-reveal>
+            <div class="mobile-gallery-head">
+              <h3>Inside <code>hippo-app</code> (Light &amp; Dark Themes)</h3>
+              <p>
+                Captured directly from the Flutter client paired with a live
+                local daemon.
+              </p>
+            </div>
+            <div class="mobile-gallery-grid">
+              <article class="mobile-pair-card">
+                <div class="mobile-pair-header">
+                  <h4>Live Quotas &amp; Reset Timers</h4>
+                  <span class="pill-badge">Quotas</span>
+                </div>
+                <div class="mobile-pair-shots">
+                  <figure class="mobile-shot-frame">
+                    <img
+                      src="assets/quotas-light.png"
+                      alt="HippO mobile Quotas screen in light theme"
+                      loading="lazy"
+                    >
+                    <figcaption>Light</figcaption>
+                  </figure>
+                  <figure class="mobile-shot-frame">
+                    <img
+                      src="assets/quotas-dark.png"
+                      alt="HippO mobile Quotas screen in dark theme"
+                      loading="lazy"
+                    >
+                    <figcaption>Dark</figcaption>
+                  </figure>
+                </div>
+              </article>
+
+              <article class="mobile-pair-card">
+                <div class="mobile-pair-header">
+                  <h4>Prompt Composer &amp; Session History</h4>
+                  <span class="pill-badge">Prompt</span>
+                </div>
+                <div class="mobile-pair-shots">
+                  <figure class="mobile-shot-frame">
+                    <img
+                      src="assets/prompt-light.png"
+                      alt="HippO mobile Prompt screen in light theme"
+                      loading="lazy"
+                    >
+                    <figcaption>Light</figcaption>
+                  </figure>
+                  <figure class="mobile-shot-frame">
+                    <img
+                      src="assets/prompt-dark.png"
+                      alt="HippO mobile Prompt screen in dark theme"
+                      loading="lazy"
+                    >
+                    <figcaption>Dark</figcaption>
+                  </figure>
+                </div>
+              </article>
+
+              <article class="mobile-pair-card">
+                <div class="mobile-pair-header">
+                  <h4>Allowlisted Repository Browser</h4>
+                  <span class="pill-badge">Code &middot; Files</span>
+                </div>
+                <div class="mobile-pair-shots">
+                  <figure class="mobile-shot-frame">
+                    <img
+                      src="assets/code-light.png"
+                      alt="HippO mobile Code file browser in light theme"
+                      loading="lazy"
+                    >
+                    <figcaption>Light</figcaption>
+                  </figure>
+                  <figure class="mobile-shot-frame">
+                    <img
+                      src="assets/code-dark.png"
+                      alt="HippO mobile Code file browser in dark theme"
+                      loading="lazy"
+                    >
+                    <figcaption>Dark</figcaption>
+                  </figure>
+                </div>
+              </article>
+
+              <article class="mobile-pair-card">
+                <div class="mobile-pair-header">
+                  <h4>Uncommitted Diffs &amp; Commit History</h4>
+                  <span class="pill-badge">Code &middot; Diff</span>
+                </div>
+                <div class="mobile-pair-shots">
+                  <figure class="mobile-shot-frame">
+                    <img
+                      src="assets/diff-light.png"
+                      alt="HippO mobile Git Diff view in light theme"
+                      loading="lazy"
+                    >
+                    <figcaption>Light</figcaption>
+                  </figure>
+                  <figure class="mobile-shot-frame">
+                    <img
+                      src="assets/diff-dark.png"
+                      alt="HippO mobile Git Diff view in dark theme"
+                      loading="lazy"
+                    >
+                    <figcaption>Dark</figcaption>
+                  </figure>
+                </div>
+              </article>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -901,12 +983,6 @@ $ hippo pair</code></pre>
                   <span class="arch-node-meta"
                     >agy, claude, codex, opencode subprocess &amp; pool
                     manager</span
-                  >
-                </div>
-                <div class="arch-node">
-                  <span class="arch-node-title">hippo-ext (IDE)</span>
-                  <span class="arch-node-meta"
-                    >Localhost bridge ws://127.0.0.1:7750/ide</span
                   >
                 </div>
               </div>
@@ -1157,34 +1233,6 @@ $ hippo pair --relay-url wss://relay.yourdomain.net/ws</code></pre>
                     stroke-linecap="round"
                     stroke-linejoin="round"
                   >
-                    <rect x="2" y="3" width="20" height="14" rx="2" />
-                    <path d="M8 21h8M12 17v4" />
-                  </svg>
-                </div>
-                <div class="capability-body">
-                  <h3>Optional thin IDE bridge (hippo-ext)</h3>
-                  <p>
-                    Compatible with VS Code, Antigravity, Cursor, and Windsurf.
-                    Streams active file, dirty flags, diagnostics, and active
-                    IDE models over authenticated
-                    <code>ws://127.0.0.1:7750/ide</code>.
-                  </p>
-                </div>
-              </article>
-
-              <article class="capability-row">
-                <div class="capability-icon" aria-hidden="true">
-                  <svg
-                    aria-hidden="true"
-                    width="20"
-                    height="20"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.75"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                  >
                     <rect x="6" y="2" width="12" height="20" rx="2" />
                     <path d="M12 18h.01" />
                   </svg>
@@ -1208,8 +1256,8 @@ $ hippo pair --relay-url wss://relay.yourdomain.net/ws</code></pre>
               <div class="mascot-frame">
                 <img
                   class="mascot-img"
-                  src="assets/hippo-mascot.jpg"
-                  alt="Hippo armored mascot illustration"
+                  src="assets/hippo-logo.png"
+                  alt="HippO armored mascot illustration"
                   width="64"
                   height="64"
                 >
@@ -1415,24 +1463,6 @@ hippo pair</code></pre>
             <li class="step-row">
               <span class="step-index">03</span>
               <div class="step-body">
-                <h3>Install the IDE extension (optional)</h3>
-                <p>
-                  Install <code>hippo-ext</code> in VS Code, Antigravity,
-                  Cursor, or Windsurf to stream active files, dirty-buffer
-                  flags, and diagnostics. Look for
-                  <code>Hippo: Connected</code> in the bottom-left status bar.
-                </p>
-                <pre><code>cd extension
-npm ci &amp;&amp; npm run package
-code --install-extension hippo-ext-0.1.0.vsix
-# or in Antigravity:
-antigravity --install-extension hippo-ext-0.1.0.vsix</code></pre>
-              </div>
-            </li>
-
-            <li class="step-row">
-              <span class="step-index">04</span>
-              <div class="step-body">
                 <h3>Launch the Flutter mobile app</h3>
                 <p>
                   Requires Flutter with Dart SDK <code>^3.9.2</code>. Build to
@@ -1578,8 +1608,8 @@ flutter run</code></pre>
               <div class="doc-tile-text">
                 <span class="doc-tile-title">Wire Protocol</span>
                 <span class="doc-tile-desc"
-                  >Relay envelopes, ClientMessage/HostMessage RPCs, JobEvents,
-                  and IDE bridge.</span
+                  >Relay envelopes, ClientMessage/HostMessage RPCs, and
+                  JobEvents.</span
                 >
               </div>
               <svg
@@ -1633,12 +1663,12 @@ flutter run</code></pre>
             <a class="brand-link" href="index.html">
               <img
                 class="brand-avatar"
-                src="assets/hippo-mascot.jpg"
-                alt="Hippo emblem"
+                src="assets/hippo-logo.png"
+                alt="HippO emblem"
                 width="32"
                 height="32"
               >
-              <span>hippo</span>
+              <span>HippO</span>
               <span class="brand-version">v0.1.0 Beta</span>
             </a>
             <p>
