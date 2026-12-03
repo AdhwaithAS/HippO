@@ -555,14 +555,14 @@ void main() {
       WorkspaceInfo(
         id: 'ws1',
         name: 'hippo',
-        rootPath: '/home/adhwaithas/Projects (c)/OpenSource/hippo',
+        rootPath: '/home/dev/Projects (c)/OpenSource/hippo',
         ideConnected: false,
       ),
     ];
     client.selectedWorkspaceId = 'ws1';
 
     final resolved = client.resolveFileTarget(
-      'file:///home/adhwaithas/Projects%20(c)/OpenSource/hippo/crates/hippo-daemon/src/main.rs#L10-L20',
+      'file:///home/dev/Projects%20(c)/OpenSource/hippo/crates/hippo-daemon/src/main.rs#L10-L20',
     );
     expect(resolved, isNotNull);
     expect(resolved!.workspaceId, 'ws1');
@@ -602,7 +602,7 @@ void main() {
         WorkspaceInfo(
           id: 'ws1',
           name: 'hippo',
-          rootPath: '/home/adhwaithas/Projects (c)/OpenSource/hippo',
+          rootPath: '/home/dev/Projects (c)/OpenSource/hippo',
           ideConnected: false,
         ),
       ];
@@ -616,7 +616,7 @@ void main() {
         status: 'completed',
       );
       turn1.output.write(
-        'Hi! How can I help you with hippo or [main.rs](file:///home/adhwaithas/Projects%20(c)/OpenSource/hippo/crates/hippo-daemon/src/main.rs) today?',
+        'Hi! How can I help you with hippo or [main.rs](file:///home/dev/Projects%20(c)/OpenSource/hippo/crates/hippo-daemon/src/main.rs) today?',
       );
       client.promptHistory.add(turn1);
 
