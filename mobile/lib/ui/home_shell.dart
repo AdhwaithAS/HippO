@@ -145,7 +145,7 @@ class _HomeShellState extends State<HomeShell> {
         final theme = Theme.of(context);
         final isConnected = c.status == ConnectionStatus.connected;
 
-        return Scaffold(
+        final scaffold = Scaffold(
           appBar: AppBar(
             title: Row(
               children: [
@@ -273,6 +273,23 @@ class _HomeShellState extends State<HomeShell> {
                   ),
                 )
               : null,
+        );
+
+        return ListenableBuilder(
+          listenable: c.chatNotifier,
+          child: scaffold,
+          builder: (context, child) {
+            final inIndividualChat =
+                isConnected && _tab == 1 && c.promptHistory.isNotEmpty;
+            return PopScope(
+              canPop: !inIndividualChat,
+              onPopInvokedWithResult: (didPop, _) {
+                if (didPop || !inIndividualChat) return;
+                unawaited(c.startNewChat());
+              },
+              child: child!,
+            );
+          },
         );
       },
     );
