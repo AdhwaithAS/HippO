@@ -13,7 +13,7 @@
 
 **HippO** is an open-source mobile-to-desktop AI coding companion consisting of:
 
-- **`hippo-daemon` (Rust)**: Cross-platform host daemon + CLI running alongside your local repositories and AI CLI tools (`agy`, `claude`, `codex`, `opencode`).
+- **`hippo-daemon` (Rust)**: Cross-platform host daemon + CLI running alongside your local repositories and AI CLI tools (`agy`, `claude`, `codex`, `opencode`). Also includes an E2EE loopback-only HTTP preview proxy for local dev servers.
 - **`hippo-relay` (Rust, optional)**: Stateless end-to-end encrypted WebSocket forwarder for off-LAN connections without a VPN.
 - **`hippo-ext` (TypeScript)**: Lightweight VS Code / Antigravity extension bridging active editor context, dirty buffers, and diagnostics over localhost.
 - **`hippo-app` (Flutter)**: Android mobile client for prompting, streaming output, reviewing git history/diffs, quick file edits, approving actions, and tracking AI tool quotas.
@@ -58,6 +58,7 @@
 - **`config`**: Host identity (`~/.hippo/config.toml`), paired devices (`~/.hippo/devices.json`), allowlisted repos (`~/.hippo/workspaces.toml`), local bridge token (`~/.hippo/daemon.json`), and SQLite path (`~/.hippo/hippo.db`).
 - **`transport`**: Axum WebSocket server (direct mode) + auto-reconnecting relay client sharing one RPC handler.
 - **`workspace`**: Canonical path jail, file tree/reader, `git status` / `git diff` / commit history & file diffs, and `base_sha256`-guarded file writes.
+- **`preview`**: Loopback-only (`127.0.0.1`) HTTP preview proxy and active port discovery with strict port allowlisting (blocking HippO's own daemon/IDE bridge ports and local DB/infra ports), SSRF redirect filtering, and 2.5 MB response capping.
 - **`runner`**: Cross-platform process manager running `agy`, `claude`, `codex`, and `opencode` in `read_only`, `ask_before_write`, or `auto_safe` modes with process-group / Job-Object cancellation.
 - **`quota`**: Tracks provider usage windows and reset timers (`Exact`, `Observed`, `Configured`, `LocalUsage`) and emits `QuotasSnapshot` updates.
 - **`agy_history` / `opencode_history` / `desktop_watcher`**: Imports desktop Antigravity and OpenCode sessions and emits `DesktopTaskFinished` alerts when desktop runs complete.
@@ -76,6 +77,7 @@
 ### D. `hippo-app` (`mobile/`)
 
 - **Pairing & Transport**: QR / URI pairing, `flutter_secure_storage` key storage, direct/relay auto-reconnect, and `HippoKeepAliveService` foreground sync on Android.
-- **Chat & Approvals**: Workspace/adapter/model selection, prompt queuing, streaming markdown output, `last_seen_seq` replay, and biometric-gated (`local_auth`) approval decisions.
+- **Chat & Stacked Approvals**: Workspace/adapter/model selection, prompt queuing, streaming markdown output, `last_seen_seq` replay, and direct stacked approval popups (`ApprovalOverlay`) with biometric-gated (`local_auth`) decisions.
+- **Browser Preview & Feedback**: Ephemeral mobile loopback HTTP bridge (`LocalPreviewServer`) forwarding traffic over E2EE to workstation dev ports, DOM element inspection, screenshot capture, and direct correction prompt handoff.
 - **Code & Git Diffs**: File browser, search, quick edits with `base_sha256` & dirty-buffer checks, working-tree diff, and commit history drill-down.
 - **Quotas & Notifications**: Provider quota cards, persistent 5-hour odometer notification (`QuotaOdometerNotifier`), reset alerts, and in-app GitHub Release updates (`AppUpdater`).

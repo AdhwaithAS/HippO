@@ -68,6 +68,8 @@ When traversing `hippo-relay`, WebSocket frames carry routing metadata and opaqu
   - `ResetSession { workspace_id, adapter }`
   - `GetQuotas { workspace_id }`
   - `SetQuotaBudget { provider, budget_usd, reset_period_days }`
+  - `ListPreviewPorts`
+  - `ProxyHttpRequest { request_id, port, method, path_and_query, headers, body_b64 }`
 
 - **Host -> Client (`HostMessage`)**:
   - `Pong { server_time }`
@@ -87,6 +89,9 @@ When traversing `hippo-relay`, WebSocket frames carry routing metadata and opaqu
   - `QuotasSnapshot { quotas }`
   - `IdeContextSnapshot { workspace_id, context }`
   - `SessionReset { workspace_id, adapter }`
+  - `HostEndpoints { direct_urls, relay_url }`
+  - `PreviewPortsList { ports }`
+  - `ProxyHttpResponse { request_id, status, headers, body_b64, truncated, error }`
   - `Error { request_id, code, message }`
 
 - **Local IDE Bridge (`IdeBridgeMessage`, `hippo-ext` <-> `hippo-daemon`)**:
