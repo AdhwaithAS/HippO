@@ -582,51 +582,168 @@ class _QuotaTabState extends State<_QuotaTab> {
     String provider = options.first.key;
     final reqCtrl = TextEditingController(text: '30');
     final winCtrl = TextEditingController(text: '5');
+    String labelForKey(String k) => options
+        .firstWhere((o) => o.key == k, orElse: () => options.first)
+        .label;
 
     await showModalBottomSheet(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
       builder: (ctx) {
         return StatefulBuilder(
-          builder: (ctx, setModalState) => SafeArea(
-            child: Padding(
+          builder: (ctx, setModalState) {
+            final theme = Theme.of(ctx);
+            final currentReqs = int.tryParse(reqCtrl.text.trim());
+            final currentHrs = int.tryParse(winCtrl.text.trim());
+            final canSave = currentReqs != null && currentReqs > 0;
+
+            return SingleChildScrollView(
               padding: EdgeInsets.only(
                 left: HippoSpacing.s24,
                 right: HippoSpacing.s24,
-                top: HippoSpacing.s24,
+                top: HippoSpacing.s8,
                 bottom: MediaQuery.of(ctx).viewInsets.bottom + HippoSpacing.s24,
               ),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Text(
-                    'Configure Custom Limit',
-                    style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w600,
-                    ),
+                  Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: theme.colorScheme.primary.withValues(
+                            alpha: 0.12,
+                          ),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Icon(
+                          Icons.tune_rounded,
+                          size: 20,
+                          color: theme.colorScheme.primary,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Set Quota Limit',
+                              style: theme.textTheme.titleMedium?.copyWith(
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            Text(
+                              'Rolling request budget per tool or model',
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: theme.colorScheme.onSurface.withValues(
+                                  alpha: 0.65,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                   ),
                   const SizedBox(height: HippoSpacing.s16),
-                  DropdownButtonFormField<String>(
-                    initialValue: provider,
-                    isExpanded: true,
-                    decoration: const InputDecoration(
-                      labelText: 'Tool / Model',
+                  Text(
+                    'Tool / Model',
+                    style: theme.textTheme.labelMedium?.copyWith(
+                      color: theme.colorScheme.onSurface.withValues(alpha: 0.7),
                     ),
-                    items: options
-                        .map(
-                          (o) => DropdownMenuItem(
-                            value: o.key,
+                  ),
+                  const SizedBox(height: 6),
+                  InkWell(
+                    borderRadius: BorderRadius.circular(14),
+                    onTap: () async {
+                      final picked = await showModalBottomSheet<String>(
+                        context: ctx,
+                        useSafeArea: true,
+                        showDragHandle: true,
+                        builder: (pickCtx) => SafeArea(
+                          child: ListView(
+                            shrinkWrap: true,
+                            padding: const EdgeInsets.fromLTRB(
+                              HippoSpacing.s16,
+                              0,
+                              HippoSpacing.s16,
+                              HippoSpacing.s16,
+                            ),
+                            children: [
+                              Padding(
+                                padding: HippoSpacing.p8,
+                                child: Text(
+                                  'Select Tool or Model',
+                                  style: Theme.of(pickCtx).textTheme.titleMedium
+                                      ?.copyWith(fontWeight: FontWeight.w700),
+                                ),
+                              ),
+                              for (final o in options)
+                                ListTile(
+                                  leading: AdapterLogo(
+                                    adapterId: o.key,
+                                    size: 24,
+                                  ),
+                                  title: Text(
+                                    o.label,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  trailing: provider == o.key
+                                      ? const Icon(Icons.check_rounded)
+                                      : null,
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  onTap: () => Navigator.of(pickCtx).pop(o.key),
+                                ),
+                            ],
+                          ),
+                        ),
+                      );
+                      if (picked != null) {
+                        setModalState(() => provider = picked);
+                      }
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 12,
+                      ),
+                      decoration: BoxDecoration(
+                        color: theme.colorScheme.surface,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: theme.dividerColor),
+                      ),
+                      child: Row(
+                        children: [
+                          AdapterLogo(adapterId: provider, size: 22),
+                          const SizedBox(width: 10),
+                          Expanded(
                             child: Text(
-                              o.label,
+                              labelForKey(provider),
+                              maxLines: 1,
                               overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                fontWeight: FontWeight.w600,
+                              ),
                             ),
                           ),
-                        )
-                        .toList(),
-                    onChanged: (v) {
-                      if (v != null) setModalState(() => provider = v);
-                    },
+                          Icon(
+                            Icons.unfold_more_rounded,
+                            size: 18,
+                            color: theme.colorScheme.onSurface.withValues(
+                              alpha: 0.6,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
                   const SizedBox(height: HippoSpacing.s16),
                   Row(
@@ -635,27 +752,60 @@ class _QuotaTabState extends State<_QuotaTab> {
                         child: TextField(
                           controller: reqCtrl,
                           keyboardType: TextInputType.number,
+                          onChanged: (_) => setModalState(() {}),
                           decoration: const InputDecoration(
                             labelText: 'Requests',
+                            suffixText: 'reqs',
                           ),
                         ),
                       ),
-                      const SizedBox(width: HippoSpacing.s8),
+                      const SizedBox(width: 12),
                       Expanded(
                         child: TextField(
                           controller: winCtrl,
                           keyboardType: TextInputType.number,
+                          onChanged: (_) => setModalState(() {}),
                           decoration: const InputDecoration(
-                            labelText: 'Window (hrs)',
+                            labelText: 'Window',
+                            suffixText: 'hrs',
                           ),
                         ),
                       ),
                     ],
                   ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final preset in const [
+                        (label: '5h', hrs: 5),
+                        (label: '24h', hrs: 24),
+                        (label: '7d', hrs: 168),
+                      ])
+                        ChoiceChip(
+                          label: Text(preset.label),
+                          selected: currentHrs == preset.hrs,
+                          visualDensity: VisualDensity.compact,
+                          onSelected: (_) => setModalState(() {
+                            winCtrl.text = preset.hrs.toString();
+                          }),
+                        ),
+                      for (final reqPreset in const [30, 50, 100, 250])
+                        ChoiceChip(
+                          label: Text('$reqPreset reqs'),
+                          selected: currentReqs == reqPreset,
+                          visualDensity: VisualDensity.compact,
+                          onSelected: (_) => setModalState(() {
+                            reqCtrl.text = reqPreset.toString();
+                          }),
+                        ),
+                    ],
+                  ),
                   const SizedBox(height: HippoSpacing.s24),
                   Row(
                     children: [
-                      OutlinedButton(
+                      OutlinedButton.icon(
                         onPressed: () {
                           widget.client.setQuotaBudget(
                             provider: provider,
@@ -664,32 +814,33 @@ class _QuotaTabState extends State<_QuotaTab> {
                           );
                           Navigator.of(ctx).pop();
                         },
-                        child: const Text('Clear'),
+                        icon: const Icon(Icons.delete_outline, size: 17),
+                        label: const Text('Clear'),
                       ),
                       const SizedBox(width: HippoSpacing.s8),
                       Expanded(
-                        child: FilledButton(
-                          onPressed: () {
-                            final reqs = int.tryParse(reqCtrl.text.trim());
-                            final hrs = int.tryParse(winCtrl.text.trim()) ?? 1;
-                            if (reqs != null && reqs > 0) {
-                              widget.client.setQuotaBudget(
-                                provider: provider,
-                                maxRequests: reqs,
-                                windowHours: hrs,
-                              );
-                            }
-                            Navigator.of(ctx).pop();
-                          },
-                          child: const Text('Save Limit'),
+                        child: FilledButton.icon(
+                          onPressed: canSave
+                              ? () {
+                                  final hrs = (currentHrs ?? 1).clamp(1, 8760);
+                                  widget.client.setQuotaBudget(
+                                    provider: provider,
+                                    maxRequests: currentReqs,
+                                    windowHours: hrs,
+                                  );
+                                  Navigator.of(ctx).pop();
+                                }
+                              : null,
+                          icon: const Icon(Icons.check_rounded, size: 18),
+                          label: const Text('Save Limit'),
                         ),
                       ),
                     ],
                   ),
                 ],
               ),
-            ),
-          ),
+            );
+          },
         );
       },
     );
