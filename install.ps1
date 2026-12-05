@@ -60,6 +60,24 @@ if (-not ($PathEntries -contains $InstallDir)) {
 & $BinPath init
 & $BinPath service install
 
+try {
+    $IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+        [Security.Principal.WindowsBuiltInRole]::Administrator
+    )
+    $ExistingRule = Get-NetFirewallRule -DisplayName "HippO Daemon" -ErrorAction SilentlyContinue
+    if (-not $ExistingRule) {
+        if ($IsAdmin) {
+            New-NetFirewallRule -DisplayName "HippO Daemon" -Direction Inbound -Protocol TCP -LocalPort 7749 -Action Allow | Out-Null
+            Write-Host "Added Windows Firewall rule for TCP port 7749 (HippO Daemon)."
+        } else {
+            Write-Host "Tip: If LAN/Wi-Fi connections are blocked by Windows Firewall, allow hippo.exe when prompted or run as Administrator:"
+            Write-Host "  New-NetFirewallRule -DisplayName 'HippO Daemon' -Direction Inbound -Protocol TCP -LocalPort 7749 -Action Allow"
+        }
+    }
+} catch {
+    Write-Warning "Optional: could not configure Windows Firewall automatically ($_)."
+}
+
 Write-Host ""
 Write-Host "Installed hippo.exe to $BinPath"
 Write-Host "Next: hippo workspace add C:\path\to\repo && hippo pair"

@@ -115,6 +115,34 @@ install_cloudflared
 "$BIN_PATH" init
 "$BIN_PATH" service install
 
+configure_firewall() {
+  local os
+  os="$(uname -s | tr '[:upper:]' '[:lower:]')"
+  if [[ "$os" != "linux" ]]; then
+    return 0
+  fi
+
+  if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
+    if [[ $EUID -eq 0 ]]; then
+      ufw allow 7749/tcp >/dev/null 2>&1 && echo "Allowed TCP port 7749 in ufw."
+    elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+      sudo ufw allow 7749/tcp >/dev/null 2>&1 && echo "Allowed TCP port 7749 in ufw."
+    else
+      echo "Tip: ufw is active. Run 'sudo ufw allow 7749/tcp' for direct LAN/Wi-Fi access."
+    fi
+  elif command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state 2>/dev/null | grep -q "running"; then
+    if [[ $EUID -eq 0 ]]; then
+      firewall-cmd --add-port=7749/tcp --permanent >/dev/null 2>&1 && firewall-cmd --reload >/dev/null 2>&1 && echo "Allowed TCP port 7749 in firewalld."
+    elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+      sudo firewall-cmd --add-port=7749/tcp --permanent >/dev/null 2>&1 && sudo firewall-cmd --reload >/dev/null 2>&1 && echo "Allowed TCP port 7749 in firewalld."
+    else
+      echo "Tip: firewalld is active. Run 'sudo firewall-cmd --add-port=7749/tcp --permanent && sudo firewall-cmd --reload' for direct LAN/Wi-Fi access."
+    fi
+  fi
+}
+
+configure_firewall
+
 if [[ ":$PATH:" != *":$INSTALL_DIR:"* ]]; then
   echo ""
   echo "Add $INSTALL_DIR to your PATH (for example in ~/.bashrc or ~/.zshrc):"
