@@ -669,7 +669,7 @@ class HippoClient extends ChangeNotifier {
     if (urls.isEmpty) return (ws: null, lastError: null);
     final completer = Completer<WebSocketChannel?>();
     var remaining = urls.length;
-    Object? lastError;
+    final errors = <String, String>{};
 
     for (final rawUrl in urls) {
       final isTls = rawUrl.trim().toLowerCase().startsWith('wss://');
@@ -689,7 +689,7 @@ class HippoClient extends ChangeNotifier {
           }
         } catch (e) {
           debugPrint('HippoClient: dial failed $rawUrl ($e)');
-          lastError = e;
+          errors[rawUrl] = e.toString();
         }
         if (ch != null) {
           unawaited(ch.sink.close().catchError((_) {}));
@@ -702,7 +702,10 @@ class HippoClient extends ChangeNotifier {
     }
 
     final winner = await completer.future;
-    return (ws: winner, lastError: lastError);
+    final summary = errors.isEmpty
+        ? null
+        : errors.entries.map((e) => '${e.key} (${e.value})').join('; ');
+    return (ws: winner, lastError: summary);
   }
 
   Future<void> connect({
@@ -1244,6 +1247,41 @@ class HippoClient extends ChangeNotifier {
           unawaited(loadConversations());
         }
         _emitDomains(connection: true);
+        break;
+      case 'host_endpoints':
+        final host = pairedHost;
+        if (host != null) {
+          final incomingDirect = ((msg['direct_urls'] as List?) ?? const [])
+              .map((e) => e.toString().trim())
+              .where(
+                (u) => u.isNotEmpty && !isLoopbackUrl(u) && isValidWsUrl(u),
+              )
+              .toList();
+          final incomingRelayRaw = (msg['relay_url'] as String?)?.trim();
+          final incomingRelay =
+              (incomingRelayRaw != null &&
+                  incomingRelayRaw.isNotEmpty &&
+                  isValidWsUrl(incomingRelayRaw))
+              ? incomingRelayRaw
+              : host.relayUrl;
+          // Preserve non-ephemeral existing URLs while replacing stale trycloudflare.com URLs.
+          final mergedDirect = <String>[
+            ...incomingDirect,
+            for (final u in host.directUrls)
+              if (!u.contains('.trycloudflare.com') &&
+                  !incomingDirect.contains(u))
+                u,
+          ];
+          if (mergedDirect.isNotEmpty || incomingRelay != null) {
+            final updated = host.copyWith(
+              directUrls: mergedDirect,
+              relayUrl: () => incomingRelay,
+            );
+            pairedHost = updated;
+            await _kv.write('hippo_paired_host', jsonEncode(updated.toJson()));
+            _emitDomains(connection: true);
+          }
+        }
         break;
       case 'adapters_list':
         adapters = (msg['adapters'] as List)

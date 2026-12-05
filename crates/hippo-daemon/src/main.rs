@@ -117,6 +117,7 @@ enum QuotaAction {
 enum ServiceAction {
     Install,
     Uninstall,
+    Restart,
 }
 
 #[derive(Subcommand)]
@@ -397,6 +398,21 @@ async fn main() -> Result<()> {
                     println!("No installed service definition found.");
                 }
             }
+            ServiceAction::Restart => {
+                let os = service::TargetOs::current()?;
+                let path = service::service_file_path(os)?;
+                if !path.exists() {
+                    anyhow::bail!(
+                        "No installed service definition found at {}. Run `hippo service install` first.",
+                        path.display()
+                    );
+                }
+                if service::restart_user_service_if_installed()? {
+                    println!("Restarted HippO user service.");
+                } else {
+                    anyhow::bail!("Failed to restart HippO user service.");
+                }
+            }
         },
         Commands::Quota { action } => {
             let (mut cfg, _) = load_or_init_host_config(&paths)?;
@@ -481,9 +497,9 @@ async fn main() -> Result<()> {
             );
 
             if cfg.cloudflare_tunnel {
-                let tunnel_paths = state.paths.clone();
+                let tunnel_state = state.clone();
                 tokio::spawn(async move {
-                    run_cloudflare_tunnel_loop(ws_port, tunnel_paths).await;
+                    run_cloudflare_tunnel_loop(ws_port, tunnel_state).await;
                 });
             }
 
@@ -574,6 +590,25 @@ fn update_lockfile_public_ws_url(paths: &HippoPaths, url: Option<String>) {
     let _ = write_lockfile(paths, &lock);
 }
 
+pub(crate) fn collect_direct_urls(paths: &HippoPaths, cfg: &config::HostConfig) -> Vec<String> {
+    let mut direct_urls = Vec::new();
+    if let Some(tunnel_ws) = read_public_ws_url(paths) {
+        direct_urls.push(tunnel_ws);
+    }
+    if let Ok(bind_sock) = parse_bind_addr(&cfg.bind_addr) {
+        if !bind_sock.ip().is_loopback() {
+            let port = bind_sock.port();
+            for ip in detect_reachable_ipv4s() {
+                let url = format!("ws://{ip}:{port}/ws");
+                if !direct_urls.contains(&url) {
+                    direct_urls.push(url);
+                }
+            }
+        }
+    }
+    direct_urls
+}
+
 fn extract_trycloudflare_ws_url(line: &str) -> Option<String> {
     let start = line.find("https://")?;
     let rest = &line[start..];
@@ -581,15 +616,41 @@ fn extract_trycloudflare_ws_url(line: &str) -> Option<String> {
         .find(|c: char| c.is_whitespace() || matches!(c, '|' | '"' | '\'' | ')' | ']'))
         .unwrap_or(rest.len());
     let https_url = &rest[..end];
-    if !https_url.contains(".trycloudflare.com") {
+    let host = https_url.strip_prefix("https://")?.trim_end_matches('/');
+    if host.contains('/')
+        || !host.ends_with(".trycloudflare.com")
+        || host == "api.trycloudflare.com"
+        || host.starts_with("api.")
+    {
         return None;
     }
-    let host = https_url.strip_prefix("https://")?.trim_end_matches('/');
     Some(format!("wss://{host}/ws"))
 }
 
-async fn run_cloudflare_tunnel_loop(ws_port: u16, paths: HippoPaths) {
-    use tracing::warn;
+async fn probe_cloudflare_tunnel(ws_url: &str) -> bool {
+    let probe_url = format!("{ws_url}?probe=1");
+    let Ok(res) = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        tokio_tungstenite::connect_async(&probe_url),
+    )
+    .await
+    else {
+        return false;
+    };
+    match res {
+        Ok((mut ws, _)) => {
+            let _ = ws.close(None).await;
+            true
+        }
+        Err(tokio_tungstenite::tungstenite::Error::Http(resp)) => {
+            resp.status() == axum::http::StatusCode::NO_CONTENT || resp.status().is_success()
+        }
+        Err(_) => false,
+    }
+}
+
+async fn run_cloudflare_tunnel_loop(ws_port: u16, state: DaemonState) {
+    use tracing::{info, warn};
 
     let target_url = format!("http://127.0.0.1:{ws_port}");
     loop {
@@ -610,14 +671,68 @@ async fn run_cloudflare_tunnel_loop(ws_port: u16, paths: HippoPaths) {
             }
         };
 
-        let err_task = spawn_tunnel_url_watcher(child.stderr.take(), paths.clone());
-        let out_task = spawn_tunnel_url_watcher(child.stdout.take(), paths.clone());
+        let (url_tx, mut url_rx) = tokio::sync::mpsc::channel::<String>(4);
+        let err_task = spawn_tunnel_url_watcher(child.stderr.take(), url_tx.clone());
+        let out_task = spawn_tunnel_url_watcher(child.stdout.take(), url_tx);
 
-        let _ = child.wait().await;
+        let mut active_url: Option<String> = None;
+        let mut consecutive_failures: u8 = 0;
+        let startup_deadline = tokio::time::sleep(std::time::Duration::from_secs(45));
+        tokio::pin!(startup_deadline);
+        let mut health_tick = tokio::time::interval(std::time::Duration::from_secs(60));
+        health_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        health_tick.tick().await;
+
+        loop {
+            tokio::select! {
+                _ = child.wait() => {
+                    warn!("cloudflared exited; restarting in 5s");
+                    break;
+                }
+                Some(ws_url) = url_rx.recv() => {
+                    info!("Cloudflare tunnel active: {ws_url}");
+                    update_lockfile_public_ws_url(&state.paths, Some(ws_url.clone()));
+                    active_url = Some(ws_url);
+                    consecutive_failures = 0;
+                    let direct_urls = collect_direct_urls(&state.paths, &state.config);
+                    let _ = state.desktop_tx.send(hippo_proto::HostMessage::HostEndpoints {
+                        direct_urls,
+                        relay_url: state.config.relay_url.clone(),
+                    });
+                    // Wait 20s before first probe to let Cloudflare DNS propagate.
+                    health_tick.reset_after(std::time::Duration::from_secs(20));
+                }
+                _ = &mut startup_deadline, if active_url.is_none() => {
+                    warn!("cloudflared did not publish a tunnel URL within 45s; restarting");
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                    break;
+                }
+                _ = health_tick.tick(), if active_url.is_some() => {
+                    if let Some(ref url) = active_url {
+                        if probe_cloudflare_tunnel(url).await {
+                            consecutive_failures = 0;
+                        } else {
+                            consecutive_failures = consecutive_failures.saturating_add(1);
+                            warn!(
+                                "Cloudflare tunnel health check failed ({}/2) for {}",
+                                consecutive_failures, url
+                            );
+                            if consecutive_failures >= 2 {
+                                warn!("Cloudflare tunnel {} unreachable; restarting cloudflared", url);
+                                let _ = child.kill().await;
+                                let _ = child.wait().await;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         let _ = err_task.await;
         let _ = out_task.await;
-        update_lockfile_public_ws_url(&paths, None);
-        warn!("cloudflared exited; restarting in 5s");
+        update_lockfile_public_ws_url(&state.paths, None);
         tokio::time::sleep(std::time::Duration::from_secs(5)).await;
     }
 }
@@ -627,20 +742,21 @@ fn parse_bind_addr(raw: &str) -> Result<SocketAddr> {
         .map_err(|e| anyhow::anyhow!("invalid bind_addr '{raw}': {e}"))
 }
 
-fn spawn_tunnel_url_watcher<R>(stream: Option<R>, paths: HippoPaths) -> tokio::task::JoinHandle<()>
+fn spawn_tunnel_url_watcher<R>(
+    stream: Option<R>,
+    url_tx: tokio::sync::mpsc::Sender<String>,
+) -> tokio::task::JoinHandle<()>
 where
     R: tokio::io::AsyncRead + Unpin + Send + 'static,
 {
     use tokio::io::{AsyncBufReadExt, BufReader};
-    use tracing::info;
 
     tokio::spawn(async move {
         let Some(s) = stream else { return };
         let mut lines = BufReader::new(s).lines();
         while let Ok(Some(line)) = lines.next_line().await {
             if let Some(ws_url) = extract_trycloudflare_ws_url(&line) {
-                info!("Cloudflare tunnel active: {ws_url}");
-                update_lockfile_public_ws_url(&paths, Some(ws_url));
+                let _ = url_tx.send(ws_url).await;
             }
         }
     })
@@ -749,6 +865,12 @@ mod tests {
         assert_eq!(
             extract_trycloudflare_ws_url(line).as_deref(),
             Some("wss://gentle-hippo-1234.trycloudflare.com/ws")
+        );
+        assert_eq!(
+            extract_trycloudflare_ws_url(
+                "failed to request quick Tunnel: Post \"https://api.trycloudflare.com/tunnel\": dial tcp"
+            ),
+            None
         );
         assert_eq!(extract_trycloudflare_ws_url("unrelated log line"), None);
     }

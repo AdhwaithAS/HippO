@@ -426,6 +426,11 @@ pub enum HostMessage {
         workspace_id: String,
         adapter: String,
     },
+    HostEndpoints {
+        direct_urls: Vec<String>,
+        #[serde(default)]
+        relay_url: Option<String>,
+    },
     Error {
         request_id: Option<Uuid>,
         code: ErrorCode,

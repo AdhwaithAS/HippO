@@ -16,7 +16,7 @@ use crate::{
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        State,
+        RawQuery, State,
     },
     http::StatusCode,
     response::IntoResponse,
@@ -181,8 +181,12 @@ pub async fn serve_direct_ws_on_listener(
 
 async fn direct_ws_handler(
     ws: WebSocketUpgrade,
+    RawQuery(query): RawQuery,
     State(state): State<DaemonState>,
 ) -> impl IntoResponse {
+    if query.as_deref() == Some("probe=1") {
+        return StatusCode::NO_CONTENT.into_response();
+    }
     let Ok(permit) = state.direct_conn_sem.clone().try_acquire_owned() else {
         return (StatusCode::SERVICE_UNAVAILABLE, "too many connections").into_response();
     };
@@ -868,7 +872,16 @@ async fn handle_rpc(state: &DaemonState, msg: ClientMessage) -> Vec<HostMessage>
                     ide_connected,
                 });
             }
-            vec![HostMessage::WorkspacesList { workspaces: out }]
+            let mut msgs = vec![HostMessage::WorkspacesList { workspaces: out }];
+            let host_cfg = state.get_config().await;
+            let direct_urls = crate::collect_direct_urls(&state.paths, &host_cfg);
+            if !direct_urls.is_empty() || host_cfg.relay_url.is_some() {
+                msgs.push(HostMessage::HostEndpoints {
+                    direct_urls,
+                    relay_url: host_cfg.relay_url.clone(),
+                });
+            }
+            msgs
         }
         ClientMessage::ListAdapters => {
             let ide_ctxs = state.ide_bridge.all_contexts().await;
