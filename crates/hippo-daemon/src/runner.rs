@@ -563,6 +563,7 @@ impl JobRunner {
         mode: ApprovalMode,
         ide_ctx: Option<IdeContext>,
         images: Vec<hippo_proto::PromptImage>,
+        files: Vec<hippo_proto::PromptFile>,
     ) -> anyhow::Result<(Uuid, String)> {
         if AdapterKind::parse(&adapter).is_none() {
             bail!("unknown adapter '{adapter}'");
@@ -632,8 +633,12 @@ impl JobRunner {
                 self.store.create_conversation(
                     &workspace_id,
                     &adapter,
-                    if prompt.trim().is_empty() && !images.is_empty() {
-                        "[Image attachment]"
+                    if prompt.trim().is_empty() && (!images.is_empty() || !files.is_empty()) {
+                        if !images.is_empty() && files.is_empty() {
+                            "[Image attachment]"
+                        } else {
+                            "[File attachment]"
+                        }
                     } else {
                         &prompt
                     },
@@ -645,8 +650,15 @@ impl JobRunner {
 
         let job_id = Uuid::new_v4();
         let saved_image_paths = save_prompt_images(job_id, &images)?;
-        let display_prompt = if prompt.trim().is_empty() && !saved_image_paths.is_empty() {
-            "[Image attachment]".to_string()
+        let saved_file_paths = save_prompt_files(job_id, &files)?;
+        let display_prompt = if prompt.trim().is_empty()
+            && (!saved_image_paths.is_empty() || !saved_file_paths.is_empty())
+        {
+            if !saved_image_paths.is_empty() && saved_file_paths.is_empty() {
+                "[Image attachment]".to_string()
+            } else {
+                "[File attachment]".to_string()
+            }
         } else {
             prompt.clone()
         };
@@ -666,6 +678,12 @@ impl JobRunner {
         if !saved_image_paths.is_empty() {
             full_prompt.push_str("\n\n[Attached images]\n");
             for path in &saved_image_paths {
+                full_prompt.push_str(&format!("- {}\n", path.display()));
+            }
+        }
+        if !saved_file_paths.is_empty() {
+            full_prompt.push_str("\n\n[Attached files]\n");
+            for path in &saved_file_paths {
                 full_prompt.push_str(&format!("- {}\n", path.display()));
             }
         }
@@ -1754,6 +1772,71 @@ fn save_prompt_images(
     Ok(out)
 }
 
+fn save_prompt_files(
+    job_id: Uuid,
+    files: &[hippo_proto::PromptFile],
+) -> anyhow::Result<Vec<PathBuf>> {
+    use base64::Engine as _;
+
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    if files.len() > 4 {
+        bail!("at most 4 files can be attached per prompt");
+    }
+
+    let upload_dir = std::env::temp_dir()
+        .join("hippo-uploads")
+        .join(job_id.to_string());
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(&upload_dir)?;
+
+    let mut out = Vec::with_capacity(files.len());
+    for (idx, file) in files.iter().enumerate() {
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(file.data_b64.trim())
+            .map_err(|e| anyhow::anyhow!("invalid file base64: {e}"))?;
+        if decoded.is_empty() {
+            bail!("attached file is empty");
+        }
+        if decoded.len() > 2 * 1024 * 1024 {
+            bail!("attached file exceeds 2 MB limit");
+        }
+        let raw_name = file
+            .filename
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or("attachment.bin");
+        let sanitized: String = raw_name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .take(64)
+            .collect();
+        let trimmed = sanitized.trim_start_matches('.');
+        let safe_name = if trimmed.is_empty() {
+            "attachment.bin"
+        } else {
+            trimmed
+        };
+        let path = upload_dir.join(format!("file_{}_{}", idx + 1, safe_name));
+        std::fs::write(&path, decoded)?;
+        out.push(path);
+    }
+    Ok(out)
+}
+
 fn build_prompt_with_context(prompt: &str, ctx: Option<&IdeContext>) -> String {
     let Some(c) = ctx else {
         return prompt.to_string();
@@ -2320,6 +2403,7 @@ mod tests {
                 ApprovalMode::ReadOnly,
                 None,
                 Vec::new(),
+                Vec::new(),
             )
             .unwrap_err();
         assert!(err.to_string().contains("workspace or adapter"));
@@ -2357,6 +2441,25 @@ mod tests {
             }],
         )
         .is_err());
+
+        let txt_b64 = base64::engine::general_purpose::STANDARD.encode(b"hello world");
+        let saved_files = save_prompt_files(
+            job_id,
+            &[hippo_proto::PromptFile {
+                filename: "../../notes.md".into(),
+                mime_type: "text/markdown".into(),
+                data_b64: txt_b64,
+            }],
+        )
+        .unwrap();
+        assert_eq!(saved_files.len(), 1);
+        assert!(saved_files[0].exists());
+        assert!(saved_files[0]
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .ends_with("notes.md"));
+        let _ = std::fs::remove_dir_all(saved_files[0].parent().unwrap());
     }
 
     #[test]

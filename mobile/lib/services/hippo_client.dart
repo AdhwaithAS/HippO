@@ -75,6 +75,7 @@ class QueuedPrompt {
   String adapterId;
   String? model;
   final List<PromptImageAttachment> images;
+  final List<PromptFileAttachment> files;
 
   QueuedPrompt({
     required this.id,
@@ -84,6 +85,7 @@ class QueuedPrompt {
     required this.adapterId,
     this.model,
     this.images = const [],
+    this.files = const [],
   });
 
   Map<String, dynamic> toJson() => {
@@ -94,6 +96,7 @@ class QueuedPrompt {
     'adapter_id': adapterId,
     'model': model,
     if (images.isNotEmpty) 'images': images.map((e) => e.toJson()).toList(),
+    if (files.isNotEmpty) 'files': files.map((e) => e.toJson()).toList(),
   };
 
   factory QueuedPrompt.fromJson(Map<String, dynamic> map) => QueuedPrompt(
@@ -106,6 +109,10 @@ class QueuedPrompt {
     images: (map['images'] as List<dynamic>? ?? const [])
         .whereType<Map<String, dynamic>>()
         .map(PromptImageAttachment.fromJson)
+        .toList(),
+    files: (map['files'] as List<dynamic>? ?? const [])
+        .whereType<Map<String, dynamic>>()
+        .map(PromptFileAttachment.fromJson)
         .toList(),
   );
 }
@@ -1957,6 +1964,7 @@ class HippoClient extends ChangeNotifier {
     String? adapterId,
     String? model,
     List<PromptImageAttachment> images = const [],
+    List<PromptFileAttachment> files = const [],
   }) {
     final item = QueuedPrompt(
       id: _uuid.v4(),
@@ -1966,6 +1974,7 @@ class HippoClient extends ChangeNotifier {
       adapterId: adapterId ?? selectedAdapterId,
       model: model,
       images: List<PromptImageAttachment>.unmodifiable(images),
+      files: List<PromptFileAttachment>.unmodifiable(files),
     );
     promptQueue.add(item);
     _saveActiveQueue();
@@ -2036,6 +2045,7 @@ class HippoClient extends ChangeNotifier {
       modelOverride: next.model,
       useModelOverride: true,
       images: next.images,
+      files: next.files,
     );
   }
 
@@ -2047,6 +2057,7 @@ class HippoClient extends ChangeNotifier {
     String? modelOverride,
     bool useModelOverride = false,
     List<PromptImageAttachment> images = const [],
+    List<PromptFileAttachment> files = const [],
   }) async {
     final wsId = selectedWorkspaceId;
     if (wsId == null) return;
@@ -2068,8 +2079,11 @@ class HippoClient extends ChangeNotifier {
         ),
       );
     }
-    final displayPrompt = prompt.trim().isEmpty && images.isNotEmpty
-        ? '[Image attachment]'
+    final displayPrompt =
+        prompt.trim().isEmpty && (images.isNotEmpty || files.isNotEmpty)
+        ? (images.isNotEmpty && files.isEmpty
+              ? '[Image attachment]'
+              : '[File attachment]')
         : prompt;
     promptHistory.add(
       PromptTurn(
@@ -2092,6 +2106,7 @@ class HippoClient extends ChangeNotifier {
       'mode': approvalMode.wireValue,
       'include_ide_context': includeIdeContext,
       if (images.isNotEmpty) 'images': images.map((e) => e.toJson()).toList(),
+      if (files.isNotEmpty) 'files': files.map((e) => e.toJson()).toList(),
     });
   }
 

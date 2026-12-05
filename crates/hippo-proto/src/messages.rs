@@ -10,6 +10,13 @@ pub struct PromptImage {
     pub data_b64: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PromptFile {
+    pub filename: String,
+    pub mime_type: String,
+    pub data_b64: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum RelayEnvelope {
@@ -294,6 +301,8 @@ pub enum ClientMessage {
         include_ide_context: bool,
         #[serde(default)]
         images: Vec<PromptImage>,
+        #[serde(default)]
+        files: Vec<PromptFile>,
     },
     ListConversations {
         workspace_id: String,

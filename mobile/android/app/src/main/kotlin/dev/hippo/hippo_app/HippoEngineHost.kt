@@ -30,10 +30,12 @@ object HippoEngineHost {
     private const val UPDATER_CHANNEL = "dev.hippo.hippo_app/app_updater"
     private const val MEDIA_CHANNEL = "dev.hippo.hippo_app/media_picker"
     private const val PICK_IMAGE_REQ = 9001
+    private const val PICK_FILE_REQ = 9002
+    private const val MAX_FILE_BYTES = 2 * 1024 * 1024
 
     private var boundEngine: FlutterEngine? = null
     private var activeActivityRef: WeakReference<Activity>? = null
-    private var pendingImageResult: MethodChannel.Result? = null
+    private var pendingPickerResult: MethodChannel.Result? = null
 
     fun setActiveActivity(activity: Activity) {
         activeActivityRef = WeakReference(activity)
@@ -51,9 +53,9 @@ object HippoEngineHost {
         resultCode: Int,
         data: Intent?,
     ): Boolean {
-        if (requestCode != PICK_IMAGE_REQ) return false
-        val pending = pendingImageResult
-        pendingImageResult = null
+        if (requestCode != PICK_IMAGE_REQ && requestCode != PICK_FILE_REQ) return false
+        val pending = pendingPickerResult
+        pendingPickerResult = null
         if (pending == null) return true
 
         val uri = if (resultCode == Activity.RESULT_OK) data?.data else null
@@ -66,29 +68,68 @@ object HippoEngineHost {
         val mainHandler = Handler(Looper.getMainLooper())
         Thread {
             try {
-                val payload = encodeImageUri(appCtx, uri)
+                val payload = if (requestCode == PICK_IMAGE_REQ) {
+                    encodeImageUri(appCtx, uri)
+                } else {
+                    encodeFileUri(appCtx, uri)
+                }
                 mainHandler.post { pending.success(payload) }
             } catch (t: Throwable) {
                 mainHandler.post {
-                    pending.error("IMAGE_PICK_ERROR", t.message ?: "Failed to read image", null)
+                    pending.error("PICKER_ERROR", t.message ?: "Failed to read attachment", null)
                 }
             }
         }.start()
         return true
     }
 
-    private fun encodeImageUri(context: Context, uri: Uri): Map<String, String> {
-        val resolver = context.contentResolver
-        var filename = "image.jpg"
-        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+    private fun resolveDisplayName(context: Context, uri: Uri, fallback: String): String {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
             if (c.moveToFirst()) {
                 val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                 if (idx >= 0) {
                     val raw = c.getString(idx)?.trim()
-                    if (!raw.isNullOrEmpty()) filename = raw
+                    if (!raw.isNullOrEmpty()) return raw
                 }
             }
         }
+        return fallback
+    }
+
+    private fun encodeFileUri(context: Context, uri: Uri): Map<String, Any> {
+        val resolver = context.contentResolver
+        val filename = resolveDisplayName(context, uri, "attachment.bin")
+        val mimeType = resolver.getType(uri)?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
+        val bytes = resolver.openInputStream(uri)?.use { input ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            var total = 0
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                total += n
+                if (total > MAX_FILE_BYTES) {
+                    throw IllegalStateException("Selected file exceeds 2 MB limit")
+                }
+                out.write(buf, 0, n)
+            }
+            out.toByteArray()
+        } ?: throw IllegalStateException("Could not read selected file")
+        if (bytes.isEmpty()) {
+            throw IllegalStateException("Selected file is empty")
+        }
+        val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+        return mapOf(
+            "filename" to filename,
+            "mimeType" to mimeType,
+            "dataB64" to b64,
+            "sizeBytes" to bytes.size,
+        )
+    }
+
+    private fun encodeImageUri(context: Context, uri: Uri): Map<String, String> {
+        val resolver = context.contentResolver
+        val filename = resolveDisplayName(context, uri, "image.jpg")
 
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
@@ -304,33 +345,36 @@ object HippoEngineHost {
 
         MethodChannel(engine.dartExecutor.binaryMessenger, MEDIA_CHANNEL)
             .setMethodCallHandler { call, result ->
-                when (call.method) {
-                    "pickImage" -> {
-                        if (pendingImageResult != null) {
-                            result.error("BUSY", "Image picker already open", null)
-                            return@setMethodCallHandler
-                        }
-                        val act = activeActivityRef?.get()
-                        if (act == null) {
-                            result.error("NO_ACTIVITY", "No active activity", null)
-                            return@setMethodCallHandler
-                        }
-                        pendingImageResult = result
-                        try {
-                            val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
-                                type = "image/*"
-                                addCategory(Intent.CATEGORY_OPENABLE)
-                            }
-                            @Suppress("DEPRECATION")
-                            act.startActivityForResult(
-                                Intent.createChooser(intent, "Select image"),
-                                PICK_IMAGE_REQ,
-                            )
-                        } catch (t: Throwable) {
-                            pendingImageResult = null
-                            result.error("PICKER_ERROR", t.message ?: "Cannot open picker", null)
-                        }
+                fun launchPicker(mimeType: String, title: String, reqCode: Int) {
+                    if (pendingPickerResult != null) {
+                        result.error("BUSY", "Picker already open", null)
+                        return
                     }
+                    val act = activeActivityRef?.get()
+                    if (act == null) {
+                        result.error("NO_ACTIVITY", "No active activity", null)
+                        return
+                    }
+                    pendingPickerResult = result
+                    try {
+                        val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                            type = mimeType
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                        }
+                        @Suppress("DEPRECATION")
+                        act.startActivityForResult(
+                            Intent.createChooser(intent, title),
+                            reqCode,
+                        )
+                    } catch (t: Throwable) {
+                        pendingPickerResult = null
+                        result.error("PICKER_ERROR", t.message ?: "Cannot open picker", null)
+                    }
+                }
+
+                when (call.method) {
+                    "pickImage" -> launchPicker("image/*", "Select image", PICK_IMAGE_REQ)
+                    "pickFile" -> launchPicker("*/*", "Select file", PICK_FILE_REQ)
                     else -> result.notImplemented()
                 }
             }

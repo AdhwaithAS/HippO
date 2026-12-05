@@ -371,6 +371,34 @@ class PromptImageAttachment {
       );
 }
 
+class PromptFileAttachment {
+  final String filename;
+  final String mimeType;
+  final String dataB64;
+  final int sizeBytes;
+
+  PromptFileAttachment({
+    required this.filename,
+    required this.mimeType,
+    required this.dataB64,
+    this.sizeBytes = 0,
+  });
+
+  Map<String, dynamic> toJson() => {
+    'filename': filename,
+    'mime_type': mimeType,
+    'data_b64': dataB64,
+  };
+
+  factory PromptFileAttachment.fromJson(Map<String, dynamic> map) =>
+      PromptFileAttachment(
+        filename: map['filename'] as String? ?? 'attachment.bin',
+        mimeType: map['mime_type'] as String? ?? 'application/octet-stream',
+        dataB64: map['data_b64'] as String? ?? '',
+        sizeBytes: map['size_bytes'] as int? ?? 0,
+      );
+}
+
 class LocalMediaPicker {
   static const MethodChannel _channel = MethodChannel(
     'dev.hippo.hippo_app/media_picker',
@@ -388,6 +416,22 @@ class LocalMediaPicker {
       filename: (raw['filename'] as String?) ?? 'image.jpg',
       mimeType: (raw['mimeType'] as String?) ?? 'image/jpeg',
       dataB64: dataB64,
+    );
+  }
+
+  static Future<PromptFileAttachment?> pickFile() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+      return null;
+    }
+    final raw = await _channel.invokeMapMethod<String, dynamic>('pickFile');
+    if (raw == null) return null;
+    final dataB64 = raw['dataB64'] as String?;
+    if (dataB64 == null || dataB64.isEmpty) return null;
+    return PromptFileAttachment(
+      filename: (raw['filename'] as String?) ?? 'attachment.bin',
+      mimeType: (raw['mimeType'] as String?) ?? 'application/octet-stream',
+      dataB64: dataB64,
+      sizeBytes: (raw['sizeBytes'] as int?) ?? 0,
     );
   }
 }

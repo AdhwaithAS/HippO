@@ -1235,7 +1235,8 @@ class _PromptTabState extends State<_PromptTab> {
   final _scrollCtrl = ScrollController();
   final bool _includeIde = true;
   final List<PromptImageAttachment> _attachedImages = [];
-  bool _pickingImage = false;
+  final List<PromptFileAttachment> _attachedFiles = [];
+  bool _pickingAttachment = false;
   int _lastTurnCount = 0;
   String? _lastConversationId;
   bool _showJumpToLatest = false;
@@ -1477,8 +1478,8 @@ class _PromptTabState extends State<_PromptTab> {
   }
 
   Future<void> _pickImage() async {
-    if (_pickingImage || _attachedImages.length >= 4) return;
-    setState(() => _pickingImage = true);
+    if (_pickingAttachment || _attachedImages.length >= 4) return;
+    setState(() => _pickingAttachment = true);
     try {
       final picked = await LocalMediaPicker.pickImage();
       if (!mounted || picked == null) return;
@@ -1491,14 +1492,36 @@ class _PromptTabState extends State<_PromptTab> {
         message: e.toString(),
       );
     } finally {
-      if (mounted) setState(() => _pickingImage = false);
+      if (mounted) setState(() => _pickingAttachment = false);
+    }
+  }
+
+  Future<void> _pickFile() async {
+    if (_pickingAttachment || _attachedFiles.length >= 4) return;
+    setState(() => _pickingAttachment = true);
+    try {
+      final picked = await LocalMediaPicker.pickFile();
+      if (!mounted || picked == null) return;
+      setState(() => _attachedFiles.add(picked));
+    } catch (e) {
+      if (!mounted) return;
+      showHippoErrorDialog(
+        context,
+        title: 'File upload failed',
+        message: e.toString(),
+      );
+    } finally {
+      if (mounted) setState(() => _pickingAttachment = false);
     }
   }
 
   Future<void> _send() async {
     final text = _promptCtrl.text.trim();
-    if (text.isEmpty && _attachedImages.isEmpty) return;
+    if (text.isEmpty && _attachedImages.isEmpty && _attachedFiles.isEmpty) {
+      return;
+    }
     final images = List<PromptImageAttachment>.from(_attachedImages);
+    final files = List<PromptFileAttachment>.from(_attachedFiles);
     final c = widget.client;
     // Typing on the landing screen always begins a fresh conversation.
     if (c.promptHistory.isEmpty && c.activeConversationId != null) {
@@ -1512,14 +1535,27 @@ class _PromptTabState extends State<_PromptTab> {
         adapterId: c.selectedAdapterId,
         model: c.selectedModel,
         images: images,
+        files: files,
       );
       _promptCtrl.clear();
-      setState(() => _attachedImages.clear());
+      setState(() {
+        _attachedImages.clear();
+        _attachedFiles.clear();
+      });
       return;
     }
     _promptCtrl.clear();
-    setState(() => _attachedImages.clear());
-    await c.runPrompt(text, c.selectedSafetyMode, _includeIde, images: images);
+    setState(() {
+      _attachedImages.clear();
+      _attachedFiles.clear();
+    });
+    await c.runPrompt(
+      text,
+      c.selectedSafetyMode,
+      _includeIde,
+      images: images,
+      files: files,
+    );
   }
 
   void _pickModelForQueuedPrompt(QueuedPrompt item) {
@@ -2718,6 +2754,29 @@ class _PromptTabState extends State<_PromptTab> {
                       ),
                       const SizedBox(height: HippoSpacing.s8),
                     ],
+                    if (_attachedFiles.isNotEmpty) ...[
+                      Wrap(
+                        spacing: HippoSpacing.s8,
+                        runSpacing: 6,
+                        children: [
+                          for (var idx = 0; idx < _attachedFiles.length; idx++)
+                            Chip(
+                              avatar: const Icon(
+                                Icons.insert_drive_file_outlined,
+                                size: 16,
+                              ),
+                              label: Text(
+                                _attachedFiles[idx].filename,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              onDeleted: () =>
+                                  setState(() => _attachedFiles.removeAt(idx)),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: HippoSpacing.s8),
+                    ],
                     Container(
                       padding: const EdgeInsets.symmetric(
                         horizontal: HippoSpacing.s8,
@@ -2731,21 +2790,47 @@ class _PromptTabState extends State<_PromptTab> {
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.end,
                         children: [
-                          IconButton(
-                            key: const ValueKey('composer_attach_image_button'),
+                          PopupMenuButton<String>(
+                            key: const ValueKey('composer_attach_button'),
                             icon: const Icon(
-                              Icons.add_photo_alternate_outlined,
+                              Icons.attach_file_rounded,
                               size: 21,
                             ),
-                            tooltip: _attachedImages.length >= 4
-                                ? 'Max 4 images'
-                                : 'Attach image',
-                            onPressed:
-                                selectedWs != null &&
-                                    !_pickingImage &&
-                                    _attachedImages.length < 4
-                                ? _pickImage
-                                : null,
+                            tooltip: 'Attach image or file',
+                            enabled: selectedWs != null && !_pickingAttachment,
+                            onSelected: (choice) {
+                              if (choice == 'image') {
+                                _pickImage();
+                              } else if (choice == 'file') {
+                                _pickFile();
+                              }
+                            },
+                            itemBuilder: (_) => [
+                              PopupMenuItem(
+                                value: 'image',
+                                enabled: _attachedImages.length < 4,
+                                child: const ListTile(
+                                  dense: true,
+                                  leading: Icon(
+                                    Icons.add_photo_alternate_outlined,
+                                    size: 18,
+                                  ),
+                                  title: Text('Upload image'),
+                                ),
+                              ),
+                              PopupMenuItem(
+                                value: 'file',
+                                enabled: _attachedFiles.length < 4,
+                                child: const ListTile(
+                                  dense: true,
+                                  leading: Icon(
+                                    Icons.upload_file_outlined,
+                                    size: 18,
+                                  ),
+                                  title: Text('Upload file'),
+                                ),
+                              ),
+                            ],
                           ),
                           Expanded(
                             child: TextField(
@@ -2783,7 +2868,8 @@ class _PromptTabState extends State<_PromptTab> {
                               final canSend =
                                   selectedWs != null &&
                                   (val.text.trim().isNotEmpty ||
-                                      _attachedImages.isNotEmpty);
+                                      _attachedImages.isNotEmpty ||
+                                      _attachedFiles.isNotEmpty);
                               return IconButton.filled(
                                 key: const ValueKey('composer_send_button'),
                                 icon: Icon(
