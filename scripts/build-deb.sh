@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="0.1.0"
+VERSION="1.1.0"
 ARCH="$(dpkg --print-architecture)"
 PKG_DIR="target/deb-pkg"
 if [[ -z "${HIPPO_BIN_PATH:-}" ]]; then

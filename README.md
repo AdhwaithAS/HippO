@@ -83,15 +83,23 @@ workspace jail.
 
 ## Your agents, in your pocket
 
-| Feature                    | What you can do                                                                                                                                        |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **AI CLI runners**         | Stream **Antigravity (`agy`)**, **Claude Code**, **OpenAI Codex**, and **OpenCode** with persistent multi-turn history and automatic reconnect replay. |
-| **Live quotas**            | Track 5-hour and weekly buckets, local token/request logs, 429 rate-limit detection, custom budgets, and reset alerts.                                 |
-| **Safety &amp; approvals** | Run in **Read-Only**, **Ask Before Write**, or **Auto-Safe** mode, with optional biometric confirmation before edits land.                             |
-| **Code &amp; git diffs**   | Browse allowlisted repos, inspect syntax-highlighted files, review uncommitted diffs and commit history, and make safe SHA-checked edits.              |
-| **Off-LAN access**         | Connect directly over LAN, Tailscale, or built-in Cloudflare quick tunnels (`wss://`), or route through a self-hosted `hippo-relay`.                   |
-| **Themes**                 | Switch between **White (Light)**, **Dark**, and **Auto**, with four accent presets (**Slate Teal**, **Monochrome**, **Cobalt**, **Amber**).            |
-| **End-to-end encrypted**   | `Ed25519` device identities, ephemeral `X25519` + `HKDF-SHA256` handshake, and `ChaCha20-Poly1305` frames with monotonic nonces.                       |
+| Feature                    | What you can do                                                                                                                                                                              |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **AI CLI runners**         | Stream **Antigravity (`agy`)**, **Claude Code**, **OpenAI Codex**, and **OpenCode** with persistent multi-turn history, image &amp; file prompt attachments, and automatic reconnect replay. |
+| **Live quotas**            | Track 5-hour and weekly buckets, all-time per-project OpenCode usage, local token/request logs, 429 rate-limit detection, custom budgets, and reset alerts.                                  |
+| **Safety &amp; approvals** | Run in **Read-Only**, **Ask Before Write**, or **Auto-Safe** mode, with optional biometric confirmation before edits land.                                                                   |
+| **Code &amp; git diffs**   | Browse allowlisted repos, inspect syntax-highlighted files, preview rendered `.md` Markdown, review uncommitted diffs &amp; commit history, and make safe SHA-checked edits.                 |
+| **Off-LAN access**         | Connect directly over LAN, Tailscale, or built-in Cloudflare quick tunnels (`wss://`), or route through a self-hosted `hippo-relay`.                                                         |
+| **Themes**                 | Switch between **White (Light)**, **Dark**, and **Auto**, with four accent presets (**Slate Teal**, **Monochrome**, **Cobalt**, **Amber**).                                                  |
+| **End-to-end encrypted**   | `Ed25519` device identities, ephemeral `X25519` + `HKDF-SHA256` handshake, and `ChaCha20-Poly1305` frames with monotonic nonces.                                                             |
+
+## What's new in v1.1
+
+- **Prompt attachments**: Upload up to 4 images (auto-compressed) and up to 4 files (`.md`, logs, code, PDF, up to 2 MB each) directly from the prompt composer.
+- **Markdown viewer**: Toggle formatted `.md` / `.markdown` preview inside the mobile Code browser.
+- **Per-project OpenCode usage &amp; Set Limit UI**: View full all-time OpenCode requests/tokens for the active project, updated OpenCode &amp; DeepSeek adapter logos, and a preset-driven Set Quota Limit sheet.
+- **Better in-app errors &amp; Android stability**: Dismissible error banner with full copyable details dialog, updated HippO app &amp; adaptive launcher icon, and fixed Android RAM-kill reopen crash.
+- **Daemon &amp; installer upgrades**: Added `hippo service restart`, prevented false-positive `cloudflared` tunnel restarts across networks, resolved Windows `.cmd` shims, and auto-installed `cloudflared` + optional TCP `7749` firewall rules.
 
 ## Install
 
@@ -100,7 +108,7 @@ Requires `git` and at least one supported CLI (`agy`, `claude`, `codex`, or `ope
 | Platform                 | Installation                                                                                                                                                                                                                                                                                                                                                                                                             |
 | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | **Linux &amp; macOS**    | `curl -fsSL https://raw.githubusercontent.com/adhwaithAS/hippo/main/install.sh \| bash` or [hippo-linux-x86_64.tar.gz](https://github.com/adhwaithAS/hippo/releases/latest/download/hippo-linux-x86_64.tar.gz)                                                                                                                                                                                                           |
-| **Debian / Ubuntu**      | Download [hippo_0.1.0_amd64.deb](https://github.com/adhwaithAS/hippo/releases/latest/download/hippo_0.1.0_amd64.deb) and run `sudo dpkg -i hippo_0.1.0_amd64.deb`                                                                                                                                                                                                                                                        |
+| **Debian / Ubuntu**      | Download [hippo_1.1.0_amd64.deb](https://github.com/adhwaithAS/hippo/releases/latest/download/hippo_1.1.0_amd64.deb) and run `sudo dpkg -i hippo_1.1.0_amd64.deb`                                                                                                                                                                                                                                                        |
 | **Windows (PowerShell)** | `irm https://raw.githubusercontent.com/adhwaithAS/hippo/main/install.ps1 \| iex` or [hippo-windows-x86_64.zip](https://github.com/adhwaithAS/hippo/releases/latest/download/hippo-windows-x86_64.zip)                                                                                                                                                                                                                    |
 | **Mobile (Android)**     | [hippo-app-arm64-v8a.apk](https://github.com/adhwaithAS/hippo/releases/latest/download/hippo-app-arm64-v8a.apk) (also [armeabi-v7a](https://github.com/adhwaithAS/hippo/releases/latest/download/hippo-app-armeabi-v7a.apk), [x86_64](https://github.com/adhwaithAS/hippo/releases/latest/download/hippo-app-x86_64.apk), [SHA256SUMS.txt](https://github.com/adhwaithAS/hippo/releases/latest/download/SHA256SUMS.txt)) |
 | **From source**          | Daemon: `cargo build --release -p hippo-daemon` · Mobile (Android / iOS): `cd mobile && flutter run`                                                                                                                                                                                                                                                                                                                     |

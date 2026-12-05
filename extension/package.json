@@ -2,7 +2,7 @@
   "name": "hippo-ext",
   "displayName": "Hippo IDE Bridge",
   "description": "Thin local bridge connecting VS Code / Antigravity workspace context to hippo-daemon",
-  "version": "0.1.0",
+  "version": "1.1.0",
   "publisher": "hippo-ai",
   "license": "MIT",
   "repository": {

@@ -18,7 +18,7 @@ body:
     id: version
     attributes:
       label: Version
-      placeholder: "e.g. hippo 0.1.0 / hippo-app 0.1.0+1"
+      placeholder: "e.g. hippo 1.1.0 / hippo-app 1.1.0+2"
     validations:
       required: true
   - type: input

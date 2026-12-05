@@ -10,7 +10,7 @@ Both clients query the GitHub Releases API directly over HTTPS:
 
 - **Endpoint**: `GET https://api.github.com/repos/adhwaithAS/hippo/releases/latest`
 - **Fields used**:
-  - `tag_name` (e.g. `v0.1.0`)
+  - `tag_name` (e.g. `v1.1.0`)
   - `html_url` (fallback release page URL)
   - `body` (release notes shown in the UI/CLI)
   - `assets[]` (platform binaries/APKs and `SHA256SUMS.txt`)
@@ -71,4 +71,4 @@ Implemented in `crates/hippo-daemon/src/updater.rs`:
    - `mobile/android/app/build.gradle.kts` signs release builds using `HIPPO_ANDROID_KEYSTORE`, `HIPPO_ANDROID_STORE_PASSWORD`, `HIPPO_ANDROID_KEY_ALIAS`, and `HIPPO_ANDROID_KEY_PASSWORD` (falling back to the debug keystore when unset).
    - Every published release APK should use the **same** signing key; changing keys causes Android to reject in-place upgrades and forces an uninstall (which clears `FlutterSecureStorage` pairing keys and local settings).
 4. **Release Assets**:
-   - Releases (automated via `.github/workflows/release.yml` or uploaded manually with `gh release upload`) include split-ABI APKs (`hippo-app-arm64-v8a.apk`, `hippo-app-armeabi-v7a.apk`, `hippo-app-x86_64.apk`), desktop daemon packages (`hippo-linux-x86_64.tar.gz`, `hippo_0.1.0_amd64.deb`, etc.), and `SHA256SUMS.txt`.
+   - Releases (automated via `.github/workflows/release.yml` or uploaded manually with `gh release upload`) include split-ABI APKs (`hippo-app-arm64-v8a.apk`, `hippo-app-armeabi-v7a.apk`, `hippo-app-x86_64.apk`), desktop daemon packages (`hippo-linux-x86_64.tar.gz`, `hippo_1.1.0_amd64.deb`, etc.), and `SHA256SUMS.txt`.

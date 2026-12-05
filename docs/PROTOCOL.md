@@ -57,7 +57,7 @@ When traversing `hippo-relay`, WebSocket frames carry routing metadata and opaqu
   - `GetGitHistory { workspace_id, limit, offset }`
   - `GetCommitFileDiff { workspace_id, commit_hash, path }`
   - `GetWorkingFileDiff { workspace_id, path }`
-  - `RunPrompt { request_id, workspace_id, adapter, model, prompt, mode, include_ide_context, conversation_id }`
+  - `RunPrompt { request_id, workspace_id, adapter, model, prompt, mode, include_ide_context, conversation_id, images, files }`
   - `ListConversations { workspace_id }`
   - `LoadConversation { conversation_id }`
   - `RenameConversation { conversation_id, title }`
@@ -66,7 +66,7 @@ When traversing `hippo-relay`, WebSocket frames carry routing metadata and opaqu
   - `CancelJob { job_id }`
   - `ApprovalDecision { approval_id, approved, reason }`
   - `ResetSession { workspace_id, adapter }`
-  - `GetQuotas`
+  - `GetQuotas { workspace_id }`
   - `SetQuotaBudget { provider, budget_usd, reset_period_days }`
 
 - **Host -> Client (`HostMessage`)**:
