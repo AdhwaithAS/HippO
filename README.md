@@ -35,8 +35,6 @@ workspace jail.
   <a href="docs/assets/hippo-v1.1-launch.webm">
     <img src="docs/assets/hippo-v1.1-preview.webp" alt="HippO v1.1.0 product walkthrough video" width="760" />
   </a>
-  <br />
-  <sub>Click to open the full 1080p product walkthrough with audio (<a href="docs/assets/hippo-v1.1-launch.webm"><code>hippo-v1.1-launch.webm</code></a>).</sub>
 </p>
 
 <table>
