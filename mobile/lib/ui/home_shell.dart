@@ -1105,7 +1105,7 @@ class _QuotaTabState extends State<_QuotaTab> {
         final theme = Theme.of(context);
         final quotas = c.quotas;
         return RefreshIndicator(
-          onRefresh: () => c.sendRpc({'type': 'get_quotas'}),
+          onRefresh: () => c.requestQuotas(),
           child: ListView(
             padding: HippoSpacing.p16,
             children: [

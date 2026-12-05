@@ -204,6 +204,7 @@ pub struct QuotaManager {
     observed: Arc<Mutex<HashMap<String, ObservedLimit>>>,
     agy_cache: Arc<Mutex<AgyUsageCache>>,
     session_cache: Arc<Mutex<SessionParseCache>>,
+    active_workspace_root: Arc<Mutex<Option<PathBuf>>>,
     quota_tx: broadcast::Sender<Vec<QuotaStatus>>,
 }
 
@@ -216,6 +217,7 @@ impl QuotaManager {
             observed: Arc::new(Mutex::new(HashMap::new())),
             agy_cache: Arc::new(Mutex::new(AgyUsageCache::default())),
             session_cache: Arc::new(Mutex::new(SessionParseCache::default())),
+            active_workspace_root: Arc::new(Mutex::new(None)),
             quota_tx,
         }
     }
@@ -229,8 +231,17 @@ impl QuotaManager {
             observed: Arc::new(Mutex::new(HashMap::new())),
             agy_cache: Arc::new(Mutex::new(AgyUsageCache::default())),
             session_cache: Arc::new(Mutex::new(SessionParseCache::default())),
+            active_workspace_root: Arc::new(Mutex::new(None)),
             quota_tx,
         }
+    }
+
+    pub fn set_active_workspace(&self, root: Option<PathBuf>) {
+        let mut guard = self
+            .active_workspace_root
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *guard = root;
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<Vec<QuotaStatus>> {
@@ -330,6 +341,19 @@ impl QuotaManager {
 
     /// Returns only real usage, observed rate limits, or user-configured budgets (including per-model).
     pub fn snapshot(&self, cfg: &HostConfig) -> Vec<QuotaStatus> {
+        let ws = self
+            .active_workspace_root
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        self.snapshot_for_workspace(cfg, ws.as_deref())
+    }
+
+    pub fn snapshot_for_workspace(
+        &self,
+        cfg: &HostConfig,
+        workspace_root: Option<&Path>,
+    ) -> Vec<QuotaStatus> {
         let now = Utc::now();
         let home = self.home_dir();
         let (agy_buckets, agy_refreshing) = {
@@ -419,7 +443,7 @@ impl QuotaManager {
             let local = match (meta.id, home.as_deref()) {
                 ("codex", Some(h)) => self.read_codex_sessions(h, since, now),
                 ("claude", Some(h)) => self.read_claude_sessions(h, since),
-                ("opencode", Some(h)) => self.read_opencode_sessions(h, since),
+                ("opencode", Some(h)) => self.read_opencode_sessions(h, workspace_root),
                 _ => LocalProviderStats::default(),
             };
 
@@ -549,6 +573,12 @@ impl QuotaManager {
                         format!(
                             "{m_reqs} Hippo reqs in {window_hours}h window (pull to refresh agy /usage)"
                         )
+                    } else if meta.id == "opencode" {
+                        if workspace_root.is_some() {
+                            format!("{m_reqs} reqs in selected project")
+                        } else {
+                            format!("{m_reqs} reqs across all projects")
+                        }
                     } else {
                         format!("{m_reqs} Hippo reqs in {window_hours}h window")
                     };
@@ -679,7 +709,11 @@ impl QuotaManager {
         stats
     }
 
-    fn read_opencode_sessions(&self, home: &Path, since: DateTime<Utc>) -> LocalProviderStats {
+    fn read_opencode_sessions(
+        &self,
+        home: &Path,
+        workspace_root: Option<&Path>,
+    ) -> LocalProviderStats {
         let mut db_path = home
             .join(".local")
             .join("share")
@@ -705,16 +739,48 @@ impl QuotaManager {
             return LocalProviderStats::default();
         };
         let _ = conn.busy_timeout(std::time::Duration::from_millis(200));
-        let since_ms = since.timestamp_millis();
         let mut stats = LocalProviderStats::default();
 
-        if let Ok(mut stmt) =
-            conn.prepare("SELECT type, data FROM session_message WHERE time_created >= ?1")
-        {
-            if let Ok(rows) = stmt.query_map([since_ms], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        let matching_sessions: Option<HashSet<String>> = workspace_root.map(|ws_root| {
+            let target_canon = std::fs::canonicalize(ws_root).ok();
+            let mut ids = HashSet::new();
+            for table in ["session_v2", "session"] {
+                let sql = format!("SELECT id, directory FROM {table}");
+                let Ok(mut stmt) = conn.prepare(&sql) else {
+                    continue;
+                };
+                let Ok(rows) =
+                    stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                else {
+                    continue;
+                };
+                for (id, directory) in rows.flatten() {
+                    if crate::opencode_history::dir_matches(
+                        &directory,
+                        ws_root,
+                        target_canon.as_deref(),
+                    ) {
+                        ids.insert(id);
+                    }
+                }
+            }
+            ids
+        });
+
+        if let Ok(mut stmt) = conn.prepare("SELECT session_id, type, data FROM session_message") {
+            if let Ok(rows) = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
             }) {
-                for (msg_type, raw) in rows.flatten() {
+                for (session_id, msg_type, raw) in rows.flatten() {
+                    if let Some(ref allowed) = matching_sessions {
+                        if !allowed.contains(&session_id) {
+                            continue;
+                        }
+                    }
                     match msg_type.as_str() {
                         "user" => stats.requests_in_window += 1,
                         "assistant" => {
@@ -734,9 +800,16 @@ impl QuotaManager {
             }
         }
 
-        if let Ok(mut stmt) = conn.prepare("SELECT data FROM message WHERE time_created >= ?1") {
-            if let Ok(rows) = stmt.query_map([since_ms], |row| row.get::<_, String>(0)) {
-                for raw in rows.flatten() {
+        if let Ok(mut stmt) = conn.prepare("SELECT session_id, data FROM message") {
+            if let Ok(rows) = stmt.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            }) {
+                for (session_id, raw) in rows.flatten() {
+                    if let Some(ref allowed) = matching_sessions {
+                        if !allowed.contains(&session_id) {
+                            continue;
+                        }
+                    }
                     let Ok(val) = serde_json::from_str::<Value>(&raw) else {
                         continue;
                     };
@@ -757,7 +830,20 @@ impl QuotaManager {
             }
         }
 
-        stats.source_note = Some("Read from local ~/.local/share/opencode/opencode.db".into());
+        let scope_label = match workspace_root {
+            Some(ws) => {
+                let name = ws
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("selected");
+                format!("Project ({name})")
+            }
+            None => "All projects".to_string(),
+        };
+        stats.source_note = Some(format!(
+            "{scope_label} • ~/.local/share/opencode/opencode.db"
+        ));
         stats
     }
 }
@@ -1331,14 +1417,37 @@ mod tests {
             ],
         )
         .unwrap();
+        let proj_a = dir.path().join("proj-a");
+        let proj_b = dir.path().join("proj-b");
+        fs::create_dir_all(&proj_a).unwrap();
+        fs::create_dir_all(&proj_b).unwrap();
+        conn.execute(
+            "CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session VALUES ('s1', ?1), ('s0', ?2), ('s2', ?1)",
+            rusqlite::params![
+                proj_a.to_string_lossy().as_ref(),
+                proj_b.to_string_lossy().as_ref()
+            ],
+        )
+        .unwrap();
         drop(conn);
 
         let mgr = QuotaManager::with_home(store, home);
         let snap = mgr.snapshot(&cfg);
         let oc = snap.iter().find(|q| q.provider == "opencode").unwrap();
         assert_eq!(oc.display_name, "OpenCode");
-        assert_eq!(oc.used_requests_window, 2);
+        assert_eq!(oc.used_requests_window, 3);
         assert_eq!(oc.estimated_tokens_window, 5000);
         assert_eq!(oc.confidence, QuotaConfidence::LocalUsage);
+
+        let proj_snap = mgr.snapshot_for_workspace(&cfg, Some(&proj_a));
+        let oc_proj = proj_snap.iter().find(|q| q.provider == "opencode").unwrap();
+        assert_eq!(oc_proj.used_requests_window, 2);
+        assert_eq!(oc_proj.estimated_tokens_window, 5000);
+        assert!(oc_proj.source_note.contains("Project (proj-a)"));
     }
 }

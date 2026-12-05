@@ -989,10 +989,15 @@ class HippoClient extends ChangeNotifier {
     );
   }
 
+  Future<void> requestQuotas() {
+    final wsId = selectedWorkspaceId;
+    return sendRpc({'type': 'get_quotas', 'workspace_id': ?wsId});
+  }
+
   void _pollQuotasIfConnected() {
     if (status != ConnectionStatus.connected || _channel == null) return;
     _lastQuotaPollAt = DateTime.now();
-    unawaited(sendRpc({'type': 'get_quotas'}));
+    unawaited(requestQuotas());
   }
 
   void _notifyConnectionBroken(String reason) {
@@ -1166,7 +1171,7 @@ class HippoClient extends ChangeNotifier {
     await Future.wait([
       sendRpc({'type': 'list_workspaces'}),
       sendRpc({'type': 'list_adapters'}),
-      sendRpc({'type': 'get_quotas'}),
+      requestQuotas(),
       if (selectedWorkspaceId != null) loadConversations(),
       if (activeJobId != null)
         sendRpc({
@@ -1262,6 +1267,7 @@ class HippoClient extends ChangeNotifier {
           selectedWorkspaceId = workspaces.first.id;
           unawaited(loadTree(''));
           unawaited(loadConversations());
+          unawaited(requestQuotas());
         }
         _emitDomains(connection: true);
         break;
@@ -1675,7 +1681,7 @@ class HippoClient extends ChangeNotifier {
               ? 'Task completed.'
               : 'Exited with code $exitCode.',
         );
-        unawaited(sendRpc({'type': 'get_quotas'}));
+        unawaited(requestQuotas());
         unawaited(loadConversations());
         _streamNotifyTimer?.cancel();
         _emitDomains(chat: true);
@@ -1816,7 +1822,7 @@ class HippoClient extends ChangeNotifier {
     loadingDiffFileKey = null;
     lastCodeError = null;
     _emitDomains(connection: true, chat: true, code: true);
-    await Future.wait([loadTree(''), loadConversations()]);
+    await Future.wait([loadTree(''), loadConversations(), requestQuotas()]);
   }
 
   Future<void> loadConversations() async {

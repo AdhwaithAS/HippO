@@ -1314,13 +1314,20 @@ async fn handle_rpc(state: &DaemonState, msg: ClientMessage) -> Vec<HostMessage>
                 adapter,
             }]
         }
-        ClientMessage::GetQuotas => {
+        ClientMessage::GetQuotas { workspace_id } => {
             let cfg = state.get_config().await;
+            let workspace_root = match workspace_id.as_deref() {
+                Some(id) => state.find_workspace(id).await.map(|ws| ws.root_path),
+                None => None,
+            };
+            state.quota.set_active_workspace(workspace_root.clone());
             state.quota.trigger_agy_refresh_if_stale(cfg.clone());
             let quota = state.quota.clone();
-            let quotas = tokio::task::spawn_blocking(move || quota.snapshot(&cfg))
-                .await
-                .unwrap_or_default();
+            let quotas = tokio::task::spawn_blocking(move || {
+                quota.snapshot_for_workspace(&cfg, workspace_root.as_deref())
+            })
+            .await
+            .unwrap_or_default();
             vec![HostMessage::QuotasSnapshot { quotas }]
         }
         ClientMessage::SetQuotaBudget {

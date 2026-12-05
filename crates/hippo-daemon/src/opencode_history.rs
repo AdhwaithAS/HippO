@@ -438,7 +438,7 @@ fn open_readonly_db(db_path: &Path) -> Option<Connection> {
     Some(conn)
 }
 
-fn dir_matches(directory: &str, workspace_root: &Path, target_canon: Option<&Path>) -> bool {
+pub fn dir_matches(directory: &str, workspace_root: &Path, target_canon: Option<&Path>) -> bool {
     let p = Path::new(directory);
     if p == workspace_root {
         return true;

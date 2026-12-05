@@ -315,7 +315,10 @@ pub enum ClientMessage {
         workspace_id: String,
         adapter: String,
     },
-    GetQuotas,
+    GetQuotas {
+        #[serde(default)]
+        workspace_id: Option<String>,
+    },
     SetQuotaBudget {
         provider: String,
         max_requests: Option<u64>,
