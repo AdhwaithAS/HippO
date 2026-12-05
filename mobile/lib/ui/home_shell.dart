@@ -1477,6 +1477,68 @@ class _PromptTabState extends State<_PromptTab> {
     );
   }
 
+  void _showAttachmentPickerSheet() {
+    if (_pickingAttachment) return;
+    final theme = Theme.of(context);
+    showModalBottomSheet<void>(
+      context: context,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.fromLTRB(
+          HippoSpacing.s16,
+          0,
+          HippoSpacing.s16,
+          HippoSpacing.s24,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'Attach to prompt',
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: HippoSpacing.s16),
+            Row(
+              children: [
+                Expanded(
+                  child: _AttachmentOptionCard(
+                    icon: Icons.add_photo_alternate_outlined,
+                    title: 'Image',
+                    subtitle: 'Auto-compressed',
+                    countLabel: '${_attachedImages.length}/4',
+                    enabled: _attachedImages.length < 4,
+                    onTap: () {
+                      Navigator.of(ctx).pop();
+                      _pickImage();
+                    },
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: _AttachmentOptionCard(
+                    icon: Icons.upload_file_outlined,
+                    title: 'File',
+                    subtitle: 'Max 2 MB',
+                    countLabel: '${_attachedFiles.length}/4',
+                    enabled: _attachedFiles.length < 4,
+                    onTap: () {
+                      Navigator.of(ctx).pop();
+                      _pickFile();
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _pickImage() async {
     if (_pickingAttachment || _attachedImages.length >= 4) return;
     setState(() => _pickingAttachment = true);
@@ -2790,47 +2852,21 @@ class _PromptTabState extends State<_PromptTab> {
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.end,
                         children: [
-                          PopupMenuButton<String>(
+                          IconButton(
                             key: const ValueKey('composer_attach_button'),
-                            icon: const Icon(
-                              Icons.attach_file_rounded,
-                              size: 21,
+                            icon: Icon(
+                              Icons.add_rounded,
+                              size: 22,
+                              color:
+                                  (_attachedImages.isNotEmpty ||
+                                      _attachedFiles.isNotEmpty)
+                                  ? theme.colorScheme.primary
+                                  : null,
                             ),
                             tooltip: 'Attach image or file',
-                            enabled: selectedWs != null && !_pickingAttachment,
-                            onSelected: (choice) {
-                              if (choice == 'image') {
-                                _pickImage();
-                              } else if (choice == 'file') {
-                                _pickFile();
-                              }
-                            },
-                            itemBuilder: (_) => [
-                              PopupMenuItem(
-                                value: 'image',
-                                enabled: _attachedImages.length < 4,
-                                child: const ListTile(
-                                  dense: true,
-                                  leading: Icon(
-                                    Icons.add_photo_alternate_outlined,
-                                    size: 18,
-                                  ),
-                                  title: Text('Upload image'),
-                                ),
-                              ),
-                              PopupMenuItem(
-                                value: 'file',
-                                enabled: _attachedFiles.length < 4,
-                                child: const ListTile(
-                                  dense: true,
-                                  leading: Icon(
-                                    Icons.upload_file_outlined,
-                                    size: 18,
-                                  ),
-                                  title: Text('Upload file'),
-                                ),
-                              ),
-                            ],
+                            onPressed: selectedWs != null && !_pickingAttachment
+                                ? _showAttachmentPickerSheet
+                                : null,
                           ),
                           Expanded(
                             child: TextField(
@@ -2893,6 +2929,105 @@ class _PromptTabState extends State<_PromptTab> {
           ],
         );
       },
+    );
+  }
+}
+
+class _AttachmentOptionCard extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final String countLabel;
+  final bool enabled;
+  final VoidCallback onTap;
+
+  const _AttachmentOptionCard({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.countLabel,
+    required this.enabled,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final fg = enabled
+        ? theme.colorScheme.onSurface
+        : theme.colorScheme.onSurface.withValues(alpha: 0.38);
+
+    return Material(
+      color: theme.colorScheme.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: theme.dividerColor),
+      ),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: enabled ? onTap : null,
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: theme.colorScheme.primary.withValues(
+                        alpha: enabled ? 0.12 : 0.05,
+                      ),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Icon(
+                      icon,
+                      size: 20,
+                      color: enabled ? theme.colorScheme.primary : fg,
+                    ),
+                  ),
+                  const Spacer(),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: theme.colorScheme.onSurface.withValues(
+                        alpha: 0.06,
+                      ),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      countLabel,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        fontWeight: FontWeight.w600,
+                        color: fg.withValues(alpha: 0.7),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Text(
+                title,
+                style: theme.textTheme.titleSmall?.copyWith(
+                  fontWeight: FontWeight.w600,
+                  color: fg,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                subtitle,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: fg.withValues(alpha: 0.65),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
