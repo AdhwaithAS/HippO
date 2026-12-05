@@ -224,6 +224,20 @@ pub enum JobEvent {
     },
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PreviewPortInfo {
+    pub port: u16,
+    #[serde(default)]
+    pub process_name: Option<String>,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HttpHeaderEntry {
+    pub name: String,
+    pub value: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobEventEnvelope {
     pub job_id: Uuid,
@@ -342,6 +356,17 @@ pub enum ClientMessage {
         max_requests: Option<u64>,
         window_hours: Option<i64>,
     },
+    ListPreviewPorts,
+    ProxyHttpRequest {
+        request_id: Uuid,
+        port: u16,
+        method: String,
+        path_and_query: String,
+        #[serde(default)]
+        headers: Vec<HttpHeaderEntry>,
+        #[serde(default)]
+        body_b64: String,
+    },
 }
 
 /// Decrypted RPC response or server push sent from `hippo-daemon` to `hippo-app`.
@@ -451,6 +476,21 @@ pub enum HostMessage {
         direct_urls: Vec<String>,
         #[serde(default)]
         relay_url: Option<String>,
+    },
+    PreviewPortsList {
+        ports: Vec<PreviewPortInfo>,
+    },
+    ProxyHttpResponse {
+        request_id: Uuid,
+        status: u16,
+        #[serde(default)]
+        headers: Vec<HttpHeaderEntry>,
+        #[serde(default)]
+        body_b64: String,
+        #[serde(default)]
+        truncated: bool,
+        #[serde(default)]
+        error: Option<String>,
     },
     Error {
         request_id: Option<Uuid>,

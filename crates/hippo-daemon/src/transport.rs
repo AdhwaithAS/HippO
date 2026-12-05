@@ -1363,7 +1363,45 @@ async fn handle_rpc(state: &DaemonState, msg: ClientMessage) -> Vec<HostMessage>
                 .unwrap_or_default();
             vec![HostMessage::QuotasSnapshot { quotas }]
         }
+        ClientMessage::ListPreviewPorts => {
+            let blocked = blocked_internal_ports(state).await;
+            let ports = crate::preview::discover_preview_ports(&blocked).await;
+            vec![HostMessage::PreviewPortsList { ports }]
+        }
+        ClientMessage::ProxyHttpRequest {
+            request_id,
+            port,
+            method,
+            path_and_query,
+            headers,
+            body_b64,
+        } => {
+            let blocked = blocked_internal_ports(state).await;
+            let res = crate::preview::proxy_loopback_http(
+                port,
+                &blocked,
+                &method,
+                &path_and_query,
+                headers,
+                &body_b64,
+            )
+            .await;
+            vec![crate::preview::make_proxy_response(request_id, res)]
+        }
     }
+}
+
+async fn blocked_internal_ports(state: &DaemonState) -> Vec<u16> {
+    let cfg = state.get_config().await;
+    let mut blocked = vec![cfg.ide_bridge_port];
+    if let Ok(addr) = cfg.bind_addr.parse::<std::net::SocketAddr>() {
+        blocked.push(addr.port());
+    } else if let Some((_, port_str)) = cfg.bind_addr.rsplit_once(':') {
+        if let Ok(p) = port_str.parse::<u16>() {
+            blocked.push(p);
+        }
+    }
+    blocked
 }
 
 fn err_msg(request_id: Option<Uuid>, code: ErrorCode, message: impl Into<String>) -> HostMessage {

@@ -3,6 +3,7 @@ mod config;
 mod desktop_watcher;
 mod ide_bridge;
 mod opencode_history;
+mod preview;
 mod quota;
 mod runner;
 mod service;

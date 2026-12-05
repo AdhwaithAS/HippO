@@ -17,6 +17,11 @@ clap.workspace = true
 directories.workspace = true
 futures-util.workspace = true
 hippo-proto = { path = "../hippo-proto" }
+http = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["client", "client-legacy", "http1", "tokio"] }
+bytes = "1"
 libc.workspace = true
 qrcode.workspace = true
 rand.workspace = true
