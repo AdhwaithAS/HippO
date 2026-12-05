@@ -3,6 +3,13 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// Envelope forwarded by `hippo-relay` without inspecting encrypted inner bytes.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PromptImage {
+    pub filename: String,
+    pub mime_type: String,
+    pub data_b64: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum RelayEnvelope {
@@ -285,6 +292,8 @@ pub enum ClientMessage {
         prompt: String,
         mode: ApprovalMode,
         include_ide_context: bool,
+        #[serde(default)]
+        images: Vec<PromptImage>,
     },
     ListConversations {
         workspace_id: String,

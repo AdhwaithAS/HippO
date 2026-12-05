@@ -1036,6 +1036,7 @@ async fn handle_rpc(state: &DaemonState, msg: ClientMessage) -> Vec<HostMessage>
             prompt,
             mode,
             include_ide_context,
+            images,
         } => {
             let Some(ws) = state.find_workspace(&workspace_id).await else {
                 return vec![err_msg(
@@ -1061,6 +1062,7 @@ async fn handle_rpc(state: &DaemonState, msg: ClientMessage) -> Vec<HostMessage>
                 prompt,
                 mode,
                 ide_ctx,
+                images,
             ) {
                 Ok((job_id, conv_id)) => vec![HostMessage::JobAccepted {
                     request_id,

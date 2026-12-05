@@ -562,6 +562,7 @@ impl JobRunner {
         prompt: String,
         mode: ApprovalMode,
         ide_ctx: Option<IdeContext>,
+        images: Vec<hippo_proto::PromptImage>,
     ) -> anyhow::Result<(Uuid, String)> {
         if AdapterKind::parse(&adapter).is_none() {
             bail!("unknown adapter '{adapter}'");
@@ -628,22 +629,46 @@ impl JobRunner {
                 (cid.to_string(), meta.2)
             }
             None => (
-                self.store
-                    .create_conversation(&workspace_id, &adapter, &prompt)?,
+                self.store.create_conversation(
+                    &workspace_id,
+                    &adapter,
+                    if prompt.trim().is_empty() && !images.is_empty() {
+                        "[Image attachment]"
+                    } else {
+                        &prompt
+                    },
+                )?,
                 None,
             ),
         };
         let _ = self.store.touch_conversation(&hippo_conv_id);
 
         let job_id = Uuid::new_v4();
-        self.store
-            .create_job(job_id, &workspace_id, &adapter, &hippo_conv_id, &prompt)?;
-
-        let full_prompt = if existing_session.is_none() {
-            build_prompt_with_context(&prompt, ide_ctx.as_ref())
+        let saved_image_paths = save_prompt_images(job_id, &images)?;
+        let display_prompt = if prompt.trim().is_empty() && !saved_image_paths.is_empty() {
+            "[Image attachment]".to_string()
         } else {
-            prompt
+            prompt.clone()
         };
+        self.store.create_job(
+            job_id,
+            &workspace_id,
+            &adapter,
+            &hippo_conv_id,
+            &display_prompt,
+        )?;
+
+        let mut full_prompt = if existing_session.is_none() {
+            build_prompt_with_context(&display_prompt, ide_ctx.as_ref())
+        } else {
+            display_prompt
+        };
+        if !saved_image_paths.is_empty() {
+            full_prompt.push_str("\n\n[Attached images]\n");
+            for path in &saved_image_paths {
+                full_prompt.push_str(&format!("- {}\n", path.display()));
+            }
+        }
 
         let (cancel_tx, cancel_rx) = oneshot::channel();
         let runner = self.clone();
@@ -1660,6 +1685,75 @@ fn sanitize_context_field(s: &str, max_len: usize) -> String {
         .collect()
 }
 
+fn save_prompt_images(
+    job_id: Uuid,
+    images: &[hippo_proto::PromptImage],
+) -> anyhow::Result<Vec<PathBuf>> {
+    use base64::Engine as _;
+
+    if images.is_empty() {
+        return Ok(Vec::new());
+    }
+    if images.len() > 4 {
+        bail!("at most 4 images can be attached per prompt");
+    }
+
+    let upload_dir = std::env::temp_dir()
+        .join("hippo-uploads")
+        .join(job_id.to_string());
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(&upload_dir)?;
+
+    let mut out = Vec::with_capacity(images.len());
+    for (idx, img) in images.iter().enumerate() {
+        let ext = match img.mime_type.trim().to_ascii_lowercase().as_str() {
+            "image/png" => "png",
+            "image/jpeg" | "image/jpg" => "jpg",
+            "image/webp" => "webp",
+            "image/gif" => "gif",
+            other => bail!("unsupported image MIME type '{other}'"),
+        };
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(img.data_b64.trim())
+            .map_err(|e| anyhow::anyhow!("invalid image base64: {e}"))?;
+        if decoded.is_empty() {
+            bail!("attached image is empty");
+        }
+        if decoded.len() > 2 * 1024 * 1024 {
+            bail!("attached image exceeds 2 MB limit");
+        }
+        let stem: String = img
+            .filename
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or("image")
+            .split('.')
+            .next()
+            .unwrap_or("image")
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .take(32)
+            .collect();
+        let safe_stem = if stem.is_empty() { "image" } else { &stem };
+        let path = upload_dir.join(format!("img_{}_{}.{}", idx + 1, safe_stem, ext));
+        std::fs::write(&path, decoded)?;
+        out.push(path);
+    }
+    Ok(out)
+}
+
 fn build_prompt_with_context(prompt: &str, ctx: Option<&IdeContext>) -> String {
     let Some(c) = ctx else {
         return prompt.to_string();
@@ -2225,9 +2319,44 @@ mod tests {
                 "Sneaky prompt".into(),
                 ApprovalMode::ReadOnly,
                 None,
+                Vec::new(),
             )
             .unwrap_err();
         assert!(err.to_string().contains("workspace or adapter"));
+    }
+
+    #[test]
+    fn saves_valid_prompt_images_and_rejects_bad_mime_or_count() {
+        use base64::Engine as _;
+        let job_id = Uuid::new_v4();
+        let png_b64 = base64::engine::general_purpose::STANDARD.encode(b"\x89PNG\r\n\x1a\ntest");
+        let saved = save_prompt_images(
+            job_id,
+            &[hippo_proto::PromptImage {
+                filename: "../screen shot.png".into(),
+                mime_type: "image/png".into(),
+                data_b64: png_b64.clone(),
+            }],
+        )
+        .unwrap();
+        assert_eq!(saved.len(), 1);
+        assert!(saved[0].exists());
+        assert!(saved[0]
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .ends_with(".png"));
+        let _ = std::fs::remove_dir_all(saved[0].parent().unwrap());
+
+        assert!(save_prompt_images(
+            job_id,
+            &[hippo_proto::PromptImage {
+                filename: "evil.svg".into(),
+                mime_type: "image/svg+xml".into(),
+                data_b64: png_b64,
+            }],
+        )
+        .is_err());
     }
 
     #[test]

@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../protocol/hippo_messages.dart';
+import '../services/device_services.dart';
 import '../services/hippo_client.dart';
 import '../theme/hippo_theme.dart';
 import 'adapter_logo.dart';
@@ -1233,6 +1234,8 @@ class _PromptTabState extends State<_PromptTab> {
   final _promptCtrl = TextEditingController();
   final _scrollCtrl = ScrollController();
   final bool _includeIde = true;
+  final List<PromptImageAttachment> _attachedImages = [];
+  bool _pickingImage = false;
   int _lastTurnCount = 0;
   String? _lastConversationId;
   bool _showJumpToLatest = false;
@@ -1473,9 +1476,29 @@ class _PromptTabState extends State<_PromptTab> {
     );
   }
 
+  Future<void> _pickImage() async {
+    if (_pickingImage || _attachedImages.length >= 4) return;
+    setState(() => _pickingImage = true);
+    try {
+      final picked = await LocalMediaPicker.pickImage();
+      if (!mounted || picked == null) return;
+      setState(() => _attachedImages.add(picked));
+    } catch (e) {
+      if (!mounted) return;
+      showHippoErrorDialog(
+        context,
+        title: 'Image upload failed',
+        message: e.toString(),
+      );
+    } finally {
+      if (mounted) setState(() => _pickingImage = false);
+    }
+  }
+
   Future<void> _send() async {
     final text = _promptCtrl.text.trim();
-    if (text.isEmpty) return;
+    if (text.isEmpty && _attachedImages.isEmpty) return;
+    final images = List<PromptImageAttachment>.from(_attachedImages);
     final c = widget.client;
     // Typing on the landing screen always begins a fresh conversation.
     if (c.promptHistory.isEmpty && c.activeConversationId != null) {
@@ -1488,12 +1511,15 @@ class _PromptTabState extends State<_PromptTab> {
         includeIdeContext: _includeIde,
         adapterId: c.selectedAdapterId,
         model: c.selectedModel,
+        images: images,
       );
       _promptCtrl.clear();
+      setState(() => _attachedImages.clear());
       return;
     }
-    await c.runPrompt(text, c.selectedSafetyMode, _includeIde);
     _promptCtrl.clear();
+    setState(() => _attachedImages.clear());
+    await c.runPrompt(text, c.selectedSafetyMode, _includeIde, images: images);
   }
 
   void _pickModelForQueuedPrompt(QueuedPrompt item) {
@@ -2640,6 +2666,58 @@ class _PromptTabState extends State<_PromptTab> {
                     ],
                     if (c.promptQueue.isNotEmpty)
                       _buildPromptQueue(context, theme, c, isBusy),
+                    if (_attachedImages.isNotEmpty) ...[
+                      SizedBox(
+                        height: 64,
+                        child: ListView.separated(
+                          scrollDirection: Axis.horizontal,
+                          itemCount: _attachedImages.length,
+                          separatorBuilder: (_, _) =>
+                              const SizedBox(width: HippoSpacing.s8),
+                          itemBuilder: (_, idx) {
+                            final img = _attachedImages[idx];
+                            return Stack(
+                              clipBehavior: Clip.none,
+                              children: [
+                                ClipRRect(
+                                  borderRadius: BorderRadius.circular(10),
+                                  child: Image.memory(
+                                    img.bytes,
+                                    width: 60,
+                                    height: 60,
+                                    fit: BoxFit.cover,
+                                  ),
+                                ),
+                                Positioned(
+                                  top: -4,
+                                  right: -4,
+                                  child: InkWell(
+                                    onTap: () => setState(
+                                      () => _attachedImages.removeAt(idx),
+                                    ),
+                                    child: Container(
+                                      padding: const EdgeInsets.all(2),
+                                      decoration: BoxDecoration(
+                                        color: theme.colorScheme.surface,
+                                        shape: BoxShape.circle,
+                                        border: Border.all(
+                                          color: theme.dividerColor,
+                                        ),
+                                      ),
+                                      child: const Icon(
+                                        Icons.close_rounded,
+                                        size: 14,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            );
+                          },
+                        ),
+                      ),
+                      const SizedBox(height: HippoSpacing.s8),
+                    ],
                     Container(
                       padding: const EdgeInsets.symmetric(
                         horizontal: HippoSpacing.s8,
@@ -2653,6 +2731,22 @@ class _PromptTabState extends State<_PromptTab> {
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.end,
                         children: [
+                          IconButton(
+                            key: const ValueKey('composer_attach_image_button'),
+                            icon: const Icon(
+                              Icons.add_photo_alternate_outlined,
+                              size: 21,
+                            ),
+                            tooltip: _attachedImages.length >= 4
+                                ? 'Max 4 images'
+                                : 'Attach image',
+                            onPressed:
+                                selectedWs != null &&
+                                    !_pickingImage &&
+                                    _attachedImages.length < 4
+                                ? _pickImage
+                                : null,
+                          ),
                           Expanded(
                             child: TextField(
                               controller: _promptCtrl,
@@ -2669,7 +2763,7 @@ class _PromptTabState extends State<_PromptTab> {
                                 focusedBorder: InputBorder.none,
                                 filled: false,
                                 contentPadding: const EdgeInsets.symmetric(
-                                  horizontal: HippoSpacing.s16,
+                                  horizontal: HippoSpacing.s8,
                                   vertical: 10,
                                 ),
                               ),
@@ -2688,7 +2782,8 @@ class _PromptTabState extends State<_PromptTab> {
                             builder: (context, val, _) {
                               final canSend =
                                   selectedWs != null &&
-                                  val.text.trim().isNotEmpty;
+                                  (val.text.trim().isNotEmpty ||
+                                      _attachedImages.isNotEmpty);
                               return IconButton.filled(
                                 key: const ValueKey('composer_send_button'),
                                 icon: Icon(

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
@@ -340,6 +341,54 @@ Future<bool> openExternalUrl(String url) async {
     return ok ?? false;
   } catch (_) {
     return false;
+  }
+}
+
+class PromptImageAttachment {
+  final String filename;
+  final String mimeType;
+  final String dataB64;
+  final Uint8List bytes;
+
+  PromptImageAttachment({
+    required this.filename,
+    required this.mimeType,
+    required this.dataB64,
+    Uint8List? bytes,
+  }) : bytes = bytes ?? base64Decode(dataB64);
+
+  Map<String, dynamic> toJson() => {
+    'filename': filename,
+    'mime_type': mimeType,
+    'data_b64': dataB64,
+  };
+
+  factory PromptImageAttachment.fromJson(Map<String, dynamic> map) =>
+      PromptImageAttachment(
+        filename: map['filename'] as String? ?? 'image.jpg',
+        mimeType: map['mime_type'] as String? ?? 'image/jpeg',
+        dataB64: map['data_b64'] as String? ?? '',
+      );
+}
+
+class LocalMediaPicker {
+  static const MethodChannel _channel = MethodChannel(
+    'dev.hippo.hippo_app/media_picker',
+  );
+
+  static Future<PromptImageAttachment?> pickImage() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+      return null;
+    }
+    final raw = await _channel.invokeMapMethod<String, dynamic>('pickImage');
+    if (raw == null) return null;
+    final dataB64 = raw['dataB64'] as String?;
+    if (dataB64 == null || dataB64.isEmpty) return null;
+    return PromptImageAttachment(
+      filename: (raw['filename'] as String?) ?? 'image.jpg',
+      mimeType: (raw['mimeType'] as String?) ?? 'image/jpeg',
+      dataB64: dataB64,
+    );
   }
 }
 

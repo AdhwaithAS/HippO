@@ -8,6 +8,6 @@ pub use crypto::{
 pub use messages::{
     AdapterInfo, ApprovalMode, ClientMessage, ConversationSummary, ConversationTurn, ErrorCode,
     GitChangedFile, GitCommitSummary, HostMessage, IdeAiTool, IdeBridgeMessage, IdeContext,
-    JobEvent, JobEventEnvelope, JobStatus, ModelOption, QuotaConfidence, QuotaStatus,
+    JobEvent, JobEventEnvelope, JobStatus, ModelOption, PromptImage, QuotaConfidence, QuotaStatus,
     RelayEnvelope, RelayKind, TreeEntry, WorkspaceInfo,
 };

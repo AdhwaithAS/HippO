@@ -74,6 +74,7 @@ class QueuedPrompt {
   final bool includeIdeContext;
   String adapterId;
   String? model;
+  final List<PromptImageAttachment> images;
 
   QueuedPrompt({
     required this.id,
@@ -82,6 +83,7 @@ class QueuedPrompt {
     required this.includeIdeContext,
     required this.adapterId,
     this.model,
+    this.images = const [],
   });
 
   Map<String, dynamic> toJson() => {
@@ -91,6 +93,7 @@ class QueuedPrompt {
     'include_ide_context': includeIdeContext,
     'adapter_id': adapterId,
     'model': model,
+    if (images.isNotEmpty) 'images': images.map((e) => e.toJson()).toList(),
   };
 
   factory QueuedPrompt.fromJson(Map<String, dynamic> map) => QueuedPrompt(
@@ -100,6 +103,10 @@ class QueuedPrompt {
     includeIdeContext: map['include_ide_context'] as bool? ?? true,
     adapterId: map['adapter_id'] as String? ?? 'agy',
     model: map['model'] as String?,
+    images: (map['images'] as List<dynamic>? ?? const [])
+        .whereType<Map<String, dynamic>>()
+        .map(PromptImageAttachment.fromJson)
+        .toList(),
   );
 }
 
@@ -1949,6 +1956,7 @@ class HippoClient extends ChangeNotifier {
     required bool includeIdeContext,
     String? adapterId,
     String? model,
+    List<PromptImageAttachment> images = const [],
   }) {
     final item = QueuedPrompt(
       id: _uuid.v4(),
@@ -1957,6 +1965,7 @@ class HippoClient extends ChangeNotifier {
       includeIdeContext: includeIdeContext,
       adapterId: adapterId ?? selectedAdapterId,
       model: model,
+      images: List<PromptImageAttachment>.unmodifiable(images),
     );
     promptQueue.add(item);
     _saveActiveQueue();
@@ -2026,6 +2035,7 @@ class HippoClient extends ChangeNotifier {
       adapterOverride: next.adapterId,
       modelOverride: next.model,
       useModelOverride: true,
+      images: next.images,
     );
   }
 
@@ -2036,6 +2046,7 @@ class HippoClient extends ChangeNotifier {
     String? adapterOverride,
     String? modelOverride,
     bool useModelOverride = false,
+    List<PromptImageAttachment> images = const [],
   }) async {
     final wsId = selectedWorkspaceId;
     if (wsId == null) return;
@@ -2057,12 +2068,15 @@ class HippoClient extends ChangeNotifier {
         ),
       );
     }
+    final displayPrompt = prompt.trim().isEmpty && images.isNotEmpty
+        ? '[Image attachment]'
+        : prompt;
     promptHistory.add(
       PromptTurn(
         requestId: reqId,
         adapter: effectiveAdapter,
         model: effectiveModel,
-        prompt: prompt,
+        prompt: displayPrompt,
       ),
     );
     activeJobStatus = 'running';
@@ -2077,6 +2091,7 @@ class HippoClient extends ChangeNotifier {
       'prompt': prompt,
       'mode': approvalMode.wireValue,
       'include_ide_context': includeIdeContext,
+      if (images.isNotEmpty) 'images': images.map((e) => e.toJson()).toList(),
     });
   }
 
