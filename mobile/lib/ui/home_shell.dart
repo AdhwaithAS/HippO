@@ -8,6 +8,8 @@ import '../services/hippo_client.dart';
 import '../theme/hippo_theme.dart';
 import 'adapter_logo.dart';
 import 'pairing_screen.dart';
+import 'widgets/approval_overlay.dart';
+import 'widgets/browser_tab.dart';
 import 'widgets/code_viewer.dart';
 import 'widgets/hippo_shared_widgets.dart';
 import 'widgets/markdown_message_body.dart';
@@ -111,6 +113,8 @@ class HomeShell extends StatefulWidget {
 class _HomeShellState extends State<HomeShell> {
   int _tab = 0;
   bool _codeShowDiff = false;
+  final GlobalKey<ApprovalOverlayState> _approvalOverlayKey =
+      GlobalKey<ApprovalOverlayState>();
 
   Future<void> _openChatLink(String target) async {
     final c = widget.client;
@@ -183,34 +187,40 @@ class _HomeShellState extends State<HomeShell> {
             ),
           ),
           body: isConnected
-              ? Column(
+              ? Stack(
                   children: [
-                    if (c.statusMessage != null)
-                      HippoStatusBanner(
-                        message: c.statusMessage!,
-                        isError: c.statusIsError,
-                        onDismiss: c.clearStatusMessage,
-                      ),
-                    Expanded(
-                      child: IndexedStack(
-                        index: _tab,
-                        children: [
-                          _QuotaTab(client: c),
-                          _PromptTab(
-                            client: c,
-                            onOpenApprovals: () => setState(() => _tab = 3),
-                            onOpenLink: _openChatLink,
+                    Column(
+                      children: [
+                        if (c.statusMessage != null)
+                          HippoStatusBanner(
+                            message: c.statusMessage!,
+                            isError: c.statusIsError,
+                            onDismiss: c.clearStatusMessage,
                           ),
-                          CodeTabWorkspace(
-                            client: c,
-                            showDiff: _codeShowDiff,
-                            onShowDiffChanged: (v) =>
-                                setState(() => _codeShowDiff = v),
+                        Expanded(
+                          child: IndexedStack(
+                            index: _tab,
+                            children: [
+                              _QuotaTab(client: c),
+                              _PromptTab(
+                                client: c,
+                                onOpenApprovals: () =>
+                                    _approvalOverlayKey.currentState?.expand(),
+                                onOpenLink: _openChatLink,
+                              ),
+                              CodeTabWorkspace(
+                                client: c,
+                                showDiff: _codeShowDiff,
+                                onShowDiffChanged: (v) =>
+                                    setState(() => _codeShowDiff = v),
+                              ),
+                              BrowserTab(client: c),
+                            ],
                           ),
-                          _ApprovalsTab(client: c),
-                        ],
-                      ),
+                        ),
+                      ],
                     ),
+                    ApprovalOverlay(key: _approvalOverlayKey, client: c),
                   ],
                 )
               : _DisconnectedPage(client: c),
@@ -222,46 +232,26 @@ class _HomeShellState extends State<HomeShell> {
                   child: NavigationBar(
                     selectedIndex: _tab,
                     onDestinationSelected: (i) => setState(() => _tab = i),
-                    destinations: [
-                      const NavigationDestination(
+                    destinations: const [
+                      NavigationDestination(
                         icon: Icon(Icons.bolt_outlined),
                         selectedIcon: Icon(Icons.bolt),
                         label: 'Quotas',
                       ),
-                      const NavigationDestination(
+                      NavigationDestination(
                         icon: Icon(Icons.terminal_outlined),
                         selectedIcon: Icon(Icons.terminal),
                         label: 'Prompt',
                       ),
-                      const NavigationDestination(
+                      NavigationDestination(
                         icon: Icon(Icons.code_outlined),
                         selectedIcon: Icon(Icons.code),
                         label: 'Code',
                       ),
                       NavigationDestination(
-                        icon: ListenableBuilder(
-                          listenable: c.approvalsNotifier,
-                          builder: (_, _) {
-                            final cnt = c.pendingApprovals.length;
-                            return Badge(
-                              isLabelVisible: cnt > 0,
-                              label: Text('$cnt'),
-                              child: const Icon(Icons.verified_user_outlined),
-                            );
-                          },
-                        ),
-                        selectedIcon: ListenableBuilder(
-                          listenable: c.approvalsNotifier,
-                          builder: (_, _) {
-                            final cnt = c.pendingApprovals.length;
-                            return Badge(
-                              isLabelVisible: cnt > 0,
-                              label: Text('$cnt'),
-                              child: const Icon(Icons.verified_user),
-                            );
-                          },
-                        ),
-                        label: 'Approve',
+                        icon: Icon(Icons.public_outlined),
+                        selectedIcon: Icon(Icons.public),
+                        label: 'Browser',
                       ),
                     ],
                   ),
@@ -3774,108 +3764,6 @@ class _TurnTimingFooter extends StatelessWidget {
             ],
           ),
       ],
-    );
-  }
-}
-
-class _ApprovalsTab extends StatelessWidget {
-  final HippoClient client;
-  const _ApprovalsTab({required this.client});
-
-  @override
-  Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: client.approvalsNotifier,
-      builder: (context, _) {
-        final items = client.pendingApprovals;
-        if (items.isEmpty) {
-          final theme = Theme.of(context);
-          return Center(
-            child: Padding(
-              padding: HippoSpacing.p24,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    width: 56,
-                    height: 56,
-                    decoration: BoxDecoration(
-                      color: theme.colorScheme.surface,
-                      shape: BoxShape.circle,
-                      border: Border.all(color: theme.dividerColor),
-                    ),
-                    child: Icon(
-                      Icons.verified_user_outlined,
-                      size: 28,
-                      color: theme.colorScheme.onSurface.withValues(alpha: 0.6),
-                    ),
-                  ),
-                  const SizedBox(height: HippoSpacing.s16),
-                  Text(
-                    'No pending approvals.',
-                    style: theme.textTheme.titleSmall?.copyWith(
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(height: HippoSpacing.s8),
-                  Text(
-                    'Tool runs or file edits needing your approval will appear here.',
-                    textAlign: TextAlign.center,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.colorScheme.onSurface.withValues(alpha: 0.6),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          );
-        }
-        return ListView.separated(
-          padding: HippoSpacing.p16,
-          itemCount: items.length,
-          separatorBuilder: (_, _) => const SizedBox(height: HippoSpacing.s16),
-          itemBuilder: (context, i) {
-            final item = items[i];
-            return Card(
-              child: Padding(
-                padding: HippoSpacing.p16,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      item.title,
-                      style: Theme.of(context).textTheme.titleMedium,
-                    ),
-                    const SizedBox(height: HippoSpacing.s8),
-                    SelectableText(
-                      item.commandOrDiff,
-                      style: const TextStyle(
-                        fontFamily: 'monospace',
-                        fontSize: 12,
-                      ),
-                    ),
-                    const SizedBox(height: HippoSpacing.s16),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.end,
-                      children: [
-                        OutlinedButton(
-                          onPressed: () => client.decideApproval(item, false),
-                          child: const Text('Reject'),
-                        ),
-                        const SizedBox(width: HippoSpacing.s8),
-                        FilledButton(
-                          onPressed: () => client.decideApproval(item, true),
-                          child: const Text('Approve'),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            );
-          },
-        );
-      },
     );
   }
 }

@@ -402,3 +402,69 @@ class DiffFileDetail {
     required this.truncated,
   });
 }
+
+class PreviewPortInfo {
+  final int port;
+  final String? processName;
+  final String label;
+
+  const PreviewPortInfo({
+    required this.port,
+    this.processName,
+    required this.label,
+  });
+
+  factory PreviewPortInfo.fromJson(Map<String, dynamic> j) => PreviewPortInfo(
+    port: (j['port'] as num).toInt(),
+    processName: j['process_name'] as String?,
+    label: j['label'] as String? ?? 'localhost:${j['port']}',
+  );
+}
+
+class HttpHeaderEntry {
+  final String name;
+  final String value;
+
+  const HttpHeaderEntry({required this.name, required this.value});
+
+  factory HttpHeaderEntry.fromJson(Map<String, dynamic> j) => HttpHeaderEntry(
+    name: j['name'] as String? ?? '',
+    value: j['value'] as String? ?? '',
+  );
+
+  Map<String, dynamic> toJson() => {'name': name, 'value': value};
+}
+
+class ProxyHttpResponse {
+  final String requestId;
+  final int status;
+  final List<HttpHeaderEntry> headers;
+  final String bodyB64;
+  final bool truncated;
+  final String? error;
+
+  const ProxyHttpResponse({
+    required this.requestId,
+    required this.status,
+    required this.headers,
+    required this.bodyB64,
+    required this.truncated,
+    this.error,
+  });
+
+  factory ProxyHttpResponse.fromJson(Map<String, dynamic> j) =>
+      ProxyHttpResponse(
+        requestId: j['request_id'] as String? ?? '',
+        status: (j['status'] as num?)?.toInt() ?? 502,
+        headers:
+            (j['headers'] as List?)
+                ?.map(
+                  (e) => HttpHeaderEntry.fromJson(e as Map<String, dynamic>),
+                )
+                .toList() ??
+            const <HttpHeaderEntry>[],
+        bodyB64: j['body_b64'] as String? ?? '',
+        truncated: j['truncated'] as bool? ?? false,
+        error: j['error'] as String?,
+      );
+}

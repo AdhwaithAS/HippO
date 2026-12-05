@@ -1027,11 +1027,11 @@ void main() {
       );
       expect(frac.widthFactor, closeTo(0.2, 0.01));
 
-      // Approvals tab empty state shows an icon alongside text.
-      await tester.tap(find.text('Approve'));
+      // Browser tab replaces Approve tab in bottom navigation.
+      await tester.tap(find.text('Browser'));
       await tester.pump(const Duration(milliseconds: 100));
-      expect(find.text('No pending approvals.'), findsOneWidget);
-      expect(find.byIcon(Icons.verified_user_outlined), findsWidgets);
+      expect(find.text('E2EE Localhost Browser'), findsOneWidget);
+      expect(find.byIcon(Icons.public), findsWidgets);
 
       // Prompt landing: controls sit at the bottom above composer, running chat has badge.
       await tester.tap(find.text('Prompt'));

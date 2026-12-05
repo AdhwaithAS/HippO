@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:isolate';
+import 'dart:typed_data';
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -139,6 +140,7 @@ class HippoClient extends ChangeNotifier {
   final DomainNotifier chatNotifier = DomainNotifier();
   final DomainNotifier codeNotifier = DomainNotifier();
   final DomainNotifier approvalsNotifier = DomainNotifier();
+  final DomainNotifier browserNotifier = DomainNotifier();
 
   /// Stable merged listeners for widgets that need more than one domain.
   /// (Creating `Listenable.merge` inside `build` rewires listeners every frame.)
@@ -238,6 +240,12 @@ class HippoClient extends ChangeNotifier {
   final List<QueuedPrompt> promptQueue = [];
   final List<PendingApproval> pendingApprovals = [];
 
+  List<PreviewPortInfo> previewPorts = [];
+  bool previewPortsLoading = false;
+  int? selectedPreviewPort;
+  int previewReloadSeq = 0;
+  final Map<String, Completer<ProxyHttpResponse>> _pendingProxyRequests = {};
+
   @visibleForTesting
   void Function(Map<String, dynamic>)? debugOnSendRpc;
 
@@ -334,6 +342,8 @@ class HippoClient extends ChangeNotifier {
     chatNotifier.dispose();
     codeNotifier.dispose();
     approvalsNotifier.dispose();
+    browserNotifier.dispose();
+    _failPendingProxyRequests('Client disposed');
     super.dispose();
   }
 
@@ -343,12 +353,14 @@ class HippoClient extends ChangeNotifier {
     bool chat = false,
     bool code = false,
     bool approvals = false,
+    bool browser = false,
   }) {
     if (connection) connectionNotifier.emit();
     if (quota) quotaNotifier.emit();
     if (chat) chatNotifier.emit();
     if (code) codeNotifier.emit();
     if (approvals) approvalsNotifier.emit();
+    if (browser) browserNotifier.emit();
     // Deliberately no root notifyListeners(): the root notifier rebuilds every
     // listener (the whole app) on each 50 ms chat stream tick. Widgets listen to
     // the domain notifiers above instead.
@@ -636,6 +648,9 @@ class HippoClient extends ChangeNotifier {
     await _kv.delete('hippo_session_settings');
     await _kv.delete('hippo_session_queues');
     pendingApprovals.clear();
+    previewPorts = [];
+    previewPortsLoading = false;
+    _failPendingProxyRequests('Session cleared');
     _lastFiveHourSig = null;
     await _alerts.clearPersistentFiveHourQuota();
     await _alerts.clearEventNotification(_connectionBrokenNotifId);
@@ -645,6 +660,7 @@ class HippoClient extends ChangeNotifier {
       chat: true,
       code: true,
       approvals: true,
+      browser: true,
     );
   }
 
@@ -1283,6 +1299,7 @@ class HippoClient extends ChangeNotifier {
           unawaited(loadConversations());
           unawaited(requestQuotas());
         }
+        unawaited(loadPreviewPorts());
         _emitDomains(connection: true);
         break;
       case 'host_endpoints':
@@ -1595,6 +1612,23 @@ class HippoClient extends ChangeNotifier {
         }
         _emitDomains(connection: true, chat: true);
         break;
+      case 'preview_ports_list':
+        previewPortsLoading = false;
+        previewPorts = ((msg['ports'] as List?) ?? const [])
+            .map((e) => PreviewPortInfo.fromJson(e as Map<String, dynamic>))
+            .toList();
+        if (selectedPreviewPort == null && previewPorts.isNotEmpty) {
+          selectedPreviewPort = previewPorts.first.port;
+        }
+        _emitDomains(browser: true);
+        break;
+      case 'proxy_http_response':
+        final resp = ProxyHttpResponse.fromJson(msg);
+        final completer = _pendingProxyRequests.remove(resp.requestId);
+        if (completer != null && !completer.isCompleted) {
+          completer.complete(resp);
+        }
+        break;
       case 'error':
         final errCode = msg['code'] as String? ?? 'internal';
         final errMsg = msg['message'] as String? ?? 'Unknown error';
@@ -1697,8 +1731,9 @@ class HippoClient extends ChangeNotifier {
         );
         unawaited(requestQuotas());
         unawaited(loadConversations());
+        previewReloadSeq++;
         _streamNotifyTimer?.cancel();
-        _emitDomains(chat: true);
+        _emitDomains(chat: true, browser: true);
         break;
       case 'error':
         final msg = ev['message'] as String? ?? 'unknown error';
@@ -2121,6 +2156,133 @@ class HippoClient extends ChangeNotifier {
       'max_requests': maxRequests,
       'window_hours': windowHours,
     });
+  }
+
+  void _failPendingProxyRequests(String reason) {
+    if (_pendingProxyRequests.isEmpty) return;
+    final entries = _pendingProxyRequests.entries.toList();
+    _pendingProxyRequests.clear();
+    for (final entry in entries) {
+      if (!entry.value.isCompleted) {
+        entry.value.complete(
+          ProxyHttpResponse(
+            requestId: entry.key,
+            status: 502,
+            headers: const [],
+            bodyB64: '',
+            truncated: false,
+            error: reason,
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> loadPreviewPorts() async {
+    if (status != ConnectionStatus.connected && debugOnSendRpc == null) return;
+    previewPortsLoading = true;
+    _emitDomains(browser: true);
+    await sendRpc({'type': 'list_preview_ports'});
+  }
+
+  void selectPreviewPort(int port) {
+    selectedPreviewPort = port;
+    _emitDomains(browser: true);
+  }
+
+  Future<ProxyHttpResponse> sendProxyHttpRequest({
+    required int port,
+    required String method,
+    required String pathAndQuery,
+    required List<HttpHeaderEntry> headers,
+    required String bodyB64,
+  }) async {
+    if (status != ConnectionStatus.connected && debugOnSendRpc == null) {
+      return ProxyHttpResponse(
+        requestId: '',
+        status: 503,
+        headers: const [],
+        bodyB64: '',
+        truncated: false,
+        error: 'Workstation is not connected',
+      );
+    }
+    final reqId = _uuid.v4();
+    final completer = Completer<ProxyHttpResponse>();
+    _pendingProxyRequests[reqId] = completer;
+    await sendRpc({
+      'type': 'proxy_http_request',
+      'request_id': reqId,
+      'port': port,
+      'method': method,
+      'path_and_query': pathAndQuery,
+      'headers': headers.map((h) => h.toJson()).toList(),
+      'body_b64': bodyB64,
+    });
+    return completer.future.timeout(
+      const Duration(seconds: 15),
+      onTimeout: () {
+        _pendingProxyRequests.remove(reqId);
+        return ProxyHttpResponse(
+          requestId: reqId,
+          status: 504,
+          headers: const [],
+          bodyB64: '',
+          truncated: false,
+          error: 'Preview request timed out on localhost:$port',
+        );
+      },
+    );
+  }
+
+  Future<void> sendCorrectionPrompt({
+    required String prompt,
+    required String routeLabel,
+    Map<String, dynamic>? selectedElement,
+    Uint8List? screenshotPng,
+  }) async {
+    final trimmed = prompt.trim();
+    if (trimmed.isEmpty) return;
+
+    final buf = StringBuffer();
+    buf.writeln('[Browser Preview Feedback]');
+    buf.writeln('URL: $routeLabel');
+    if (selectedElement != null) {
+      final sel = selectedElement['selector'] ?? '';
+      final tag = selectedElement['tag'] ?? '';
+      final txt = (selectedElement['text'] as String? ?? '').trim();
+      final w = selectedElement['width'];
+      final h = selectedElement['height'];
+      buf.writeln('Selected Element: `$tag` selector `$sel` (${w}x$h px)');
+      if (txt.isNotEmpty) {
+        final shortTxt = txt.length > 140 ? '${txt.substring(0, 140)}...' : txt;
+        buf.writeln('Element Text: "$shortTxt"');
+      }
+    }
+    buf.writeln();
+    buf.write(trimmed);
+
+    final images = <PromptImageAttachment>[
+      if (screenshotPng != null && screenshotPng.isNotEmpty)
+        PromptImageAttachment(
+          filename: 'browser-preview.png',
+          mimeType: 'image/png',
+          dataB64: base64Encode(screenshotPng),
+          bytes: screenshotPng,
+        ),
+    ];
+
+    if (isPromptBusy || promptQueue.isNotEmpty) {
+      enqueuePrompt(
+        prompt: buf.toString(),
+        mode: selectedSafetyMode,
+        includeIdeContext: true,
+        images: images,
+      );
+      return;
+    }
+
+    await runPrompt(buf.toString(), selectedSafetyMode, true, images: images);
   }
 
   Future<void> cancelActiveJob() async {
