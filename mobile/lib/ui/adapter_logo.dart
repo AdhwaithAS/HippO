@@ -35,23 +35,17 @@ class AdapterLogo extends StatelessWidget {
         return _iconBadge(theme, Icons.terminal, size);
       }
       if (subProv == 'deepseek' || sub.contains('deepseek')) {
-        return _iconBadge(theme, Icons.psychology_outlined, size);
+        return _assetBadge(
+          theme,
+          'assets/deepseek-logo.png',
+          Icons.psychology_outlined,
+          size,
+        );
       }
       if (subProv != 'opencode' && subProv.isNotEmpty) {
         return _iconBadge(theme, Icons.hub_outlined, size);
       }
-      return Container(
-        width: size,
-        height: size,
-        decoration: BoxDecoration(
-          color: theme.colorScheme.primary.withValues(alpha: 0.12),
-          borderRadius: BorderRadius.circular(size * 0.28),
-        ),
-        child: CustomPaint(
-          size: Size.square(size),
-          painter: _OpenCodeLogoPainter(color: theme.colorScheme.primary),
-        ),
-      );
+      return _openCodeBadge(theme, size);
     }
 
     if (baseId == 'agy' ||
@@ -85,17 +79,15 @@ class AdapterLogo extends StatelessWidget {
     if (baseId == 'opencode' ||
         baseId == 'open-code' ||
         baseId == 'open_code') {
-      return Container(
-        width: size,
-        height: size,
-        decoration: BoxDecoration(
-          color: theme.colorScheme.primary.withValues(alpha: 0.12),
-          borderRadius: BorderRadius.circular(size * 0.28),
-        ),
-        child: CustomPaint(
-          size: Size.square(size),
-          painter: _OpenCodeLogoPainter(color: theme.colorScheme.primary),
-        ),
+      return _openCodeBadge(theme, size);
+    }
+
+    if (baseId == 'deepseek') {
+      return _assetBadge(
+        theme,
+        'assets/deepseek-logo.png',
+        Icons.psychology_outlined,
+        size,
       );
     }
 
@@ -106,6 +98,51 @@ class AdapterLogo extends StatelessWidget {
     };
 
     return _iconBadge(theme, iconData, size);
+  }
+
+  Widget _openCodeBadge(ThemeData theme, double size) {
+    final asset = theme.brightness == Brightness.dark
+        ? 'assets/opencode-logo-light.png'
+        : 'assets/opencode-logo-dark.png';
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(size * 0.25),
+      child: Image.asset(
+        asset,
+        width: size,
+        height: size,
+        fit: BoxFit.cover,
+        errorBuilder: (_, _, _) => Container(
+          width: size,
+          height: size,
+          decoration: BoxDecoration(
+            color: theme.colorScheme.primary.withValues(alpha: 0.12),
+            borderRadius: BorderRadius.circular(size * 0.28),
+          ),
+          child: CustomPaint(
+            size: Size.square(size),
+            painter: _OpenCodeLogoPainter(color: theme.colorScheme.primary),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _assetBadge(
+    ThemeData theme,
+    String assetPath,
+    IconData fallbackIcon,
+    double size,
+  ) {
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(size * 0.25),
+      child: Image.asset(
+        assetPath,
+        width: size,
+        height: size,
+        fit: BoxFit.contain,
+        errorBuilder: (_, _, _) => _iconBadge(theme, fallbackIcon, size),
+      ),
+    );
   }
 
   Widget _iconBadge(ThemeData theme, IconData iconData, double size) {

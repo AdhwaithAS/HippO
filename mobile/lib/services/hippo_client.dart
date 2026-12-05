@@ -155,6 +155,19 @@ class HippoClient extends ChangeNotifier {
   ConnectionMode mode = ConnectionMode.direct;
   ConnectionStatus status = ConnectionStatus.disconnected;
   String? statusMessage;
+  bool statusIsError = false;
+
+  void _setStatusMessage(String? message, {bool isError = false}) {
+    statusMessage = message;
+    statusIsError = message != null && isError;
+  }
+
+  void clearStatusMessage() {
+    if (statusMessage == null && !statusIsError) return;
+    statusMessage = null;
+    statusIsError = false;
+    _emitDomains(connection: true);
+  }
 
   List<WorkspaceInfo> workspaces = [];
   String? selectedWorkspaceId;
@@ -579,7 +592,7 @@ class HippoClient extends ChangeNotifier {
     await disconnect();
     await _kv.delete('hippo_paired_host');
     pairedHost = null;
-    statusMessage = null;
+    _setStatusMessage(null);
     workspaces = [];
     selectedWorkspaceId = null;
     quotas = [];
@@ -728,7 +741,7 @@ class HippoClient extends ChangeNotifier {
     if (epoch != _connectEpoch || _manualDisconnect) return;
 
     status = ConnectionStatus.connecting;
-    statusMessage = null;
+    _setStatusMessage(null);
     unawaited(_syncBackgroundWorker());
     _emitDomains(connection: true);
 
@@ -745,8 +758,10 @@ class HippoClient extends ChangeNotifier {
       status = ConnectionStatus.offline;
       quotas = [];
       adapters = [];
-      statusMessage =
-          'No reachable remote/LAN or relay endpoint configured. Add a LAN/Tailscale or Relay URL in Settings.';
+      _setStatusMessage(
+        'No reachable remote/LAN or relay endpoint configured. Add a LAN/Tailscale or Relay URL in Settings.',
+        isError: true,
+      );
       _emitDomains(connection: true, quota: true, chat: true);
       return;
     }
@@ -756,9 +771,11 @@ class HippoClient extends ChangeNotifier {
     Object? lastError;
 
     if (!preferRelay && nonLoopbackDirect.isNotEmpty) {
-      statusMessage = nonLoopbackDirect.length == 1
-          ? 'Connecting to ${nonLoopbackDirect.first}...'
-          : 'Connecting to workstation (${nonLoopbackDirect.length} routes)...';
+      _setStatusMessage(
+        nonLoopbackDirect.length == 1
+            ? 'Connecting to ${nonLoopbackDirect.first}...'
+            : 'Connecting to workstation (${nonLoopbackDirect.length} routes)...',
+      );
       _emitDomains(connection: true);
       final directRes = await _connectFirstDirect(nonLoopbackDirect);
       if (epoch != _connectEpoch || _manualDisconnect) {
@@ -773,7 +790,7 @@ class HippoClient extends ChangeNotifier {
 
     if (connectedWs == null && hasRelay) {
       final relayUrl = host.relayUrl!.trim();
-      statusMessage = 'Connecting via relay...';
+      _setStatusMessage('Connecting via relay...');
       _emitDomains(connection: true);
       try {
         final ws = WebSocketChannel.connect(Uri.parse(relayUrl));
@@ -905,7 +922,7 @@ class HippoClient extends ChangeNotifier {
       adapters = [];
     }
     status = offline ? ConnectionStatus.offline : ConnectionStatus.disconnected;
-    statusMessage = message;
+    _setStatusMessage(message, isError: true);
     _scheduleReconnect();
     unawaited(_worker.updateStatus(_workerStatusLabel()));
     _notifyConnectionBroken(notifReason);
@@ -1114,7 +1131,7 @@ class HippoClient extends ChangeNotifier {
       } else if (kind == 'rejected') {
         _handshakeTimer?.cancel();
         status = ConnectionStatus.disconnected;
-        statusMessage = 'Rejected: ${map['reason']}';
+        _setStatusMessage('Rejected: ${map['reason']}', isError: true);
         _notifyConnectionBroken('Connection rejected: ${map['reason']}');
         _emitDomains(connection: true);
       } else if (kind == 'frame' && _cipher != null) {
@@ -1123,7 +1140,7 @@ class HippoClient extends ChangeNotifier {
     } catch (e) {
       _handshakeTimer?.cancel();
       status = ConnectionStatus.offline;
-      statusMessage = 'Handshake/protocol error: $e';
+      _setStatusMessage('Handshake/protocol error: $e', isError: true);
       _notifyConnectionBroken('Protocol error: $e');
       _emitDomains(connection: true);
     }
@@ -1131,7 +1148,7 @@ class HippoClient extends ChangeNotifier {
 
   Future<void> _onSessionReady() async {
     status = ConnectionStatus.connected;
-    statusMessage = null;
+    _setStatusMessage(null);
     _reconnectAttempts = 0;
     _notifiedConnectionLost = false;
     _reconnectTimer?.cancel();
@@ -1351,7 +1368,7 @@ class HippoClient extends ChangeNotifier {
           );
           _pendingSavePath = null;
           _pendingSaveContent = null;
-          statusMessage = 'Saved ${openFile!.path}';
+          _setStatusMessage('Saved ${openFile!.path}');
         }
         _emitDomains(connection: true, code: true);
         break;
@@ -1554,14 +1571,14 @@ class HippoClient extends ChangeNotifier {
       case 'session_reset':
         _resetChatState();
         if (statusMessage == 'Started a new chat') {
-          statusMessage = null;
+          _setStatusMessage(null);
         }
         _emitDomains(connection: true, chat: true);
         break;
       case 'error':
         final errCode = msg['code'] as String? ?? 'internal';
         final errMsg = msg['message'] as String? ?? 'Unknown error';
-        statusMessage = '$errCode: $errMsg';
+        _setStatusMessage('$errCode: $errMsg', isError: true);
         treeLoading = false;
         fileLoading = false;
         gitHistoryLoading = false;

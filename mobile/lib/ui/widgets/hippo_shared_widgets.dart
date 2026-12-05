@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../../protocol/hippo_messages.dart';
 import '../../services/hippo_client.dart';
 import '../../theme/hippo_theme.dart';
@@ -201,4 +202,138 @@ Future<void> showModelPickerSheet({
       ),
     ),
   );
+}
+
+Future<void> showHippoErrorDialog(
+  BuildContext context, {
+  String title = 'Error details',
+  required String message,
+}) {
+  return showDialog<void>(
+    context: context,
+    builder: (ctx) {
+      final theme = Theme.of(ctx);
+      return AlertDialog(
+        title: Row(
+          children: [
+            Icon(
+              Icons.error_outline_rounded,
+              color: theme.colorScheme.error,
+              size: 22,
+            ),
+            const SizedBox(width: HippoSpacing.s8),
+            Expanded(child: Text(title)),
+          ],
+        ),
+        content: SingleChildScrollView(
+          child: SelectableText(
+            message,
+            style: theme.textTheme.bodySmall?.copyWith(
+              fontFamily: 'monospace',
+              height: 1.45,
+            ),
+          ),
+        ),
+        actions: [
+          TextButton.icon(
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: message));
+              if (!ctx.mounted) return;
+              Navigator.of(ctx).pop();
+              ScaffoldMessenger.of(
+                context,
+              ).showSnackBar(const SnackBar(content: Text('Copied error')));
+            },
+            icon: const Icon(Icons.copy_rounded, size: 16),
+            label: const Text('Copy'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Close'),
+          ),
+        ],
+      );
+    },
+  );
+}
+
+class HippoStatusBanner extends StatelessWidget {
+  final String message;
+  final bool isError;
+  final VoidCallback onDismiss;
+
+  const HippoStatusBanner({
+    super.key,
+    required this.message,
+    required this.isError,
+    required this.onDismiss,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final bgColor = isError
+        ? theme.colorScheme.error.withValues(alpha: 0.10)
+        : theme.colorScheme.surface;
+    final borderColor = isError
+        ? theme.colorScheme.error.withValues(alpha: 0.35)
+        : theme.dividerColor;
+    final fgColor = isError
+        ? theme.colorScheme.error
+        : theme.colorScheme.onSurface.withValues(alpha: 0.85);
+
+    return Material(
+      color: bgColor,
+      child: InkWell(
+        onTap: isError
+            ? () => showHippoErrorDialog(
+                context,
+                title: 'Error details',
+                message: message,
+              )
+            : null,
+        child: Container(
+          width: double.infinity,
+          padding: const EdgeInsets.fromLTRB(
+            HippoSpacing.s16,
+            HippoSpacing.s8,
+            HippoSpacing.s8,
+            HippoSpacing.s8,
+          ),
+          decoration: BoxDecoration(
+            border: Border(bottom: BorderSide(color: borderColor)),
+          ),
+          child: Row(
+            children: [
+              Icon(
+                isError
+                    ? Icons.error_outline_rounded
+                    : Icons.info_outline_rounded,
+                size: 18,
+                color: fgColor,
+              ),
+              const SizedBox(width: HippoSpacing.s8),
+              Expanded(
+                child: Text(
+                  message,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: fgColor,
+                    fontWeight: isError ? FontWeight.w500 : FontWeight.normal,
+                  ),
+                ),
+              ),
+              IconButton(
+                icon: Icon(Icons.close_rounded, size: 18, color: fgColor),
+                tooltip: 'Dismiss',
+                visualDensity: VisualDensity.compact,
+                onPressed: onDismiss,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }

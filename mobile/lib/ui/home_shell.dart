@@ -185,17 +185,10 @@ class _HomeShellState extends State<HomeShell> {
               ? Column(
                   children: [
                     if (c.statusMessage != null)
-                      Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: HippoSpacing.s16,
-                          vertical: HippoSpacing.s8,
-                        ),
-                        color: theme.colorScheme.surface,
-                        child: Text(
-                          c.statusMessage!,
-                          style: theme.textTheme.bodySmall,
-                        ),
+                      HippoStatusBanner(
+                        message: c.statusMessage!,
+                        isError: c.statusIsError,
+                        onDismiss: c.clearStatusMessage,
                       ),
                     Expanded(
                       child: IndexedStack(
@@ -387,21 +380,63 @@ class _DisconnectedPage extends StatelessWidget {
               ),
               if (detail != null && detail.trim().isNotEmpty) ...[
                 const SizedBox(height: HippoSpacing.s16),
-                Container(
-                  padding: HippoSpacing.p16,
-                  decoration: BoxDecoration(
-                    color: theme.colorScheme.surface,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: theme.dividerColor),
+                InkWell(
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: () => showHippoErrorDialog(
+                    context,
+                    title: 'Connection error',
+                    message: detail,
                   ),
-                  child: Text(
-                    detail,
-                    textAlign: TextAlign.center,
-                    maxLines: 3,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      fontFamily: 'monospace',
-                      color: theme.colorScheme.onSurface.withValues(alpha: 0.7),
+                  child: Container(
+                    padding: const EdgeInsets.fromLTRB(
+                      HippoSpacing.s16,
+                      12,
+                      HippoSpacing.s8,
+                      12,
+                    ),
+                    decoration: BoxDecoration(
+                      color: theme.colorScheme.error.withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: theme.colorScheme.error.withValues(alpha: 0.3),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.error_outline_rounded,
+                          size: 18,
+                          color: theme.colorScheme.error,
+                        ),
+                        const SizedBox(width: HippoSpacing.s8),
+                        Expanded(
+                          child: Text(
+                            detail,
+                            maxLines: 3,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              fontFamily: 'monospace',
+                              color: theme.colorScheme.onSurface.withValues(
+                                alpha: 0.85,
+                              ),
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.copy_rounded, size: 16),
+                          tooltip: 'Copy error',
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () async {
+                            await Clipboard.setData(
+                              ClipboardData(text: detail),
+                            );
+                            if (!context.mounted) return;
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(content: Text('Copied error')),
+                            );
+                          },
+                        ),
+                      ],
                     ),
                   ),
                 ),
