@@ -9,8 +9,31 @@ import '../../services/hippo_client.dart';
 import '../../services/local_preview_server.dart';
 import '../../theme/hippo_theme.dart';
 
+enum ConsoleLogLevel { log, info, warn, error }
+
+class BrowserConsoleEntry {
+  final ConsoleLogLevel level;
+  final String message;
+  final String? source;
+  final DateTime timestamp;
+
+  const BrowserConsoleEntry({
+    required this.level,
+    required this.message,
+    this.source,
+    required this.timestamp,
+  });
+
+  String get formattedSummary {
+    final lvl = level.name.toUpperCase();
+    return source != null && source!.isNotEmpty
+        ? '[$lvl] $message ($source)'
+        : '[$lvl] $message';
+  }
+}
+
 /// E2EE localhost browser preview tab with port discovery, DOM inspection,
-/// screenshot capture, and direct AI correction prompt dispatch.
+/// live console log viewer, screenshot capture, and direct AI correction handoff.
 class BrowserTab extends StatefulWidget {
   final HippoClient client;
 
@@ -22,12 +45,15 @@ class BrowserTab extends StatefulWidget {
 
 class _BrowserTabState extends State<BrowserTab> {
   static const _commonPorts = <int>[3000, 5173, 8080, 4321, 8000, 4200];
+  static const _maxConsoleEntries = 250;
 
   late final LocalPreviewServer _bridge;
   WebViewController? _webView;
   final TextEditingController _pathCtrl = TextEditingController(text: '/');
   final TextEditingController _fixCtrl = TextEditingController();
   final GlobalKey _captureKey = GlobalKey();
+  final ValueNotifier<int> _consoleRevision = ValueNotifier<int>(0);
+  final List<BrowserConsoleEntry> _consoleLogs = [];
 
   bool _bridgeReady = false;
   String? _bridgeError;
@@ -37,6 +63,7 @@ class _BrowserTabState extends State<BrowserTab> {
   bool _inspectMode = false;
   bool _desktopViewport = false;
   bool _attachScreenshot = true;
+  bool _attachConsoleErrors = true;
   bool _sendingFix = false;
   String _currentPath = '/';
   int _lastReloadSeq = 0;
@@ -77,12 +104,37 @@ class _BrowserTabState extends State<BrowserTab> {
             } catch (_) {}
           },
         )
+        ..addJavaScriptChannel(
+          'HippoConsole',
+          onMessageReceived: (msg) {
+            try {
+              final parsed = jsonDecode(msg.message) as Map<String, dynamic>;
+              final levelStr = (parsed['level'] as String? ?? 'log')
+                  .toLowerCase();
+              final level = switch (levelStr) {
+                'error' => ConsoleLogLevel.error,
+                'warn' || 'warning' => ConsoleLogLevel.warn,
+                'info' => ConsoleLogLevel.info,
+                _ => ConsoleLogLevel.log,
+              };
+              _appendConsoleLog(
+                BrowserConsoleEntry(
+                  level: level,
+                  message: parsed['message'] as String? ?? '',
+                  source: parsed['source'] as String?,
+                  timestamp: DateTime.now(),
+                ),
+              );
+            } catch (_) {}
+          },
+        )
         ..setNavigationDelegate(
           NavigationDelegate(
             onPageStarted: (url) {
               if (!mounted) return;
               _syncPathFromUrl(url);
               setState(() => _loadingPage = true);
+              unawaited(_installConsoleHook());
             },
             onPageFinished: (url) async {
               if (!mounted) return;
@@ -96,6 +148,7 @@ class _BrowserTabState extends State<BrowserTab> {
                 _canGoBack = back;
                 _canGoForward = fwd;
               });
+              unawaited(_installConsoleHook());
               if (_inspectMode) {
                 unawaited(_applyInspectorScript(true));
               }
@@ -106,7 +159,6 @@ class _BrowserTabState extends State<BrowserTab> {
             onNavigationRequest: (req) {
               final uri = Uri.tryParse(req.url);
               if (uri == null) return NavigationDecision.prevent;
-              // Strict origin isolation: allow only our local E2EE bridge origin.
               final bridgePort = _bridge.bridgePort;
               final isAllowedBridge =
                   bridgePort != null &&
@@ -145,9 +197,27 @@ class _BrowserTabState extends State<BrowserTab> {
     widget.client.browserNotifier.removeListener(_onBrowserDomainUpdate);
     _pathCtrl.dispose();
     _fixCtrl.dispose();
+    _consoleRevision.dispose();
     unawaited(_bridge.stop());
     super.dispose();
   }
+
+  void _appendConsoleLog(BrowserConsoleEntry entry) {
+    if (!mounted) return;
+    setState(() {
+      _consoleLogs.add(entry);
+      if (_consoleLogs.length > _maxConsoleEntries) {
+        _consoleLogs.removeRange(0, _consoleLogs.length - _maxConsoleEntries);
+      }
+      _consoleRevision.value++;
+    });
+  }
+
+  int get _errorCount =>
+      _consoleLogs.where((e) => e.level == ConsoleLogLevel.error).length;
+
+  int get _warnCount =>
+      _consoleLogs.where((e) => e.level == ConsoleLogLevel.warn).length;
 
   void _onBrowserDomainUpdate() {
     if (!mounted) return;
@@ -212,6 +282,91 @@ class _BrowserTabState extends State<BrowserTab> {
     if (bridgeUrl == null || wv == null) return;
     setState(() => _currentPath = norm);
     await wv.loadRequest(Uri.parse(bridgeUrl));
+  }
+
+  Future<void> _installConsoleHook() async {
+    final wv = _webView;
+    if (wv == null) return;
+    const script = r'''(function(){
+      if (window.__hippoConsoleHooked) return;
+      window.__hippoConsoleHooked = true;
+      function fmt(val) {
+        if (val instanceof Error) return val.stack || (val.name + ': ' + val.message);
+        if (typeof val === 'string') return val;
+        if (val === undefined) return 'undefined';
+        if (val === null) return 'null';
+        try { return JSON.stringify(val); } catch (_) { return String(val); }
+      }
+      function emit(level, args, source) {
+        try {
+          var msg = Array.prototype.slice.call(args).map(fmt).join(' ');
+          if (msg.length > 2000) msg = msg.slice(0, 2000) + '...';
+          HippoConsole.postMessage(JSON.stringify({
+            level: level,
+            message: msg,
+            source: source || ''
+          }));
+        } catch (_) {}
+      }
+      ['log', 'info', 'warn', 'error', 'debug'].forEach(function(lvl) {
+        var orig = console[lvl];
+        console[lvl] = function() {
+          emit(lvl === 'debug' ? 'log' : lvl, arguments, '');
+          if (orig) return orig.apply(console, arguments);
+        };
+      });
+      window.addEventListener('error', function(e) {
+        var src = e.filename ? (e.filename.replace(/^https?:\/\/[^/]+/, '') + ':' + (e.lineno || 0)) : '';
+        emit('error', [e.message || 'Uncaught script error'], src);
+      });
+      window.addEventListener('unhandledrejection', function(e) {
+        emit('error', ['Unhandled Promise rejection:', fmt(e.reason)], '');
+      });
+    })();''';
+    try {
+      await wv.runJavaScript(script);
+    } catch (_) {}
+  }
+
+  Future<void> _evalConsoleExpression(String rawCode) async {
+    final expr = rawCode.trim();
+    if (expr.isEmpty) return;
+    _appendConsoleLog(
+      BrowserConsoleEntry(
+        level: ConsoleLogLevel.info,
+        message: '> $expr',
+        timestamp: DateTime.now(),
+      ),
+    );
+    final wv = _webView;
+    if (wv == null) {
+      _appendConsoleLog(
+        BrowserConsoleEntry(
+          level: ConsoleLogLevel.warn,
+          message: 'WebView runtime unavailable in headless mode.',
+          timestamp: DateTime.now(),
+        ),
+      );
+      return;
+    }
+    try {
+      final result = await wv.runJavaScriptReturningResult(expr);
+      _appendConsoleLog(
+        BrowserConsoleEntry(
+          level: ConsoleLogLevel.log,
+          message: '< $result',
+          timestamp: DateTime.now(),
+        ),
+      );
+    } catch (e) {
+      _appendConsoleLog(
+        BrowserConsoleEntry(
+          level: ConsoleLogLevel.error,
+          message: '$e',
+          timestamp: DateTime.now(),
+        ),
+      );
+    }
   }
 
   Future<void> _applyViewportWidth(bool desktop) async {
@@ -308,6 +463,30 @@ class _BrowserTabState extends State<BrowserTab> {
     }
   }
 
+  Future<void> _showConsoleSheet() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (ctx) => _BrowserConsoleSheet(
+        logs: _consoleLogs,
+        revision: _consoleRevision,
+        onClear: () {
+          setState(() {
+            _consoleLogs.clear();
+            _consoleRevision.value++;
+          });
+        },
+        onEval: _evalConsoleExpression,
+        onFixEntry: (entry) {
+          Navigator.of(ctx).pop();
+          _fixCtrl.text = 'Fix this console error:\n${entry.formattedSummary}';
+          unawaited(_submitCorrection(explicitLogs: [entry.formattedSummary]));
+        },
+      ),
+    );
+  }
+
   Future<void> _pickPortSheet() async {
     final c = widget.client;
     unawaited(c.loadPreviewPorts());
@@ -317,6 +496,7 @@ class _BrowserTabState extends State<BrowserTab> {
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       builder: (ctx) => ListenableBuilder(
         listenable: c.browserNotifier,
         builder: (ctx, _) {
@@ -334,6 +514,19 @@ class _BrowserTabState extends State<BrowserTab> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  Center(
+                    child: Container(
+                      width: 36,
+                      height: 4,
+                      margin: const EdgeInsets.only(bottom: HippoSpacing.s16),
+                      decoration: BoxDecoration(
+                        color: theme.colorScheme.onSurface.withValues(
+                          alpha: 0.2,
+                        ),
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                  ),
                   Row(
                     children: [
                       Text(
@@ -359,7 +552,7 @@ class _BrowserTabState extends State<BrowserTab> {
                     ],
                   ),
                   Text(
-                    'Proxied end-to-end over ChaCha20-Poly1305 to 127.0.0.1 only.',
+                    'Tunneled end-to-end over ChaCha20-Poly1305 to 127.0.0.1 only.',
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: theme.colorScheme.onSurface.withValues(
                         alpha: 0.65,
@@ -369,7 +562,7 @@ class _BrowserTabState extends State<BrowserTab> {
                   const SizedBox(height: HippoSpacing.s16),
                   if (discovered.isNotEmpty) ...[
                     Text(
-                      'DETECTED PORTS',
+                      'DETECTED DEV SERVERS',
                       style: theme.textTheme.labelSmall?.copyWith(
                         letterSpacing: 0.6,
                         color: theme.colorScheme.onSurface.withValues(
@@ -377,7 +570,7 @@ class _BrowserTabState extends State<BrowserTab> {
                         ),
                       ),
                     ),
-                    const SizedBox(height: 6),
+                    const SizedBox(height: HippoSpacing.s8),
                     ConstrainedBox(
                       constraints: const BoxConstraints(maxHeight: 200),
                       child: ListView(
@@ -386,13 +579,20 @@ class _BrowserTabState extends State<BrowserTab> {
                           for (final p in discovered)
                             ListTile(
                               dense: true,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(10),
+                              ),
                               leading: const Icon(Icons.lan_outlined, size: 18),
                               title: Text(p.label),
                               trailing:
                                   (c.selectedPreviewPort ??
                                           _bridge.targetPort) ==
                                       p.port
-                                  ? const Icon(Icons.check, size: 18)
+                                  ? Icon(
+                                      Icons.check,
+                                      size: 18,
+                                      color: theme.colorScheme.primary,
+                                    )
                                   : null,
                               onTap: () {
                                 c.selectPreviewPort(p.port);
@@ -405,8 +605,8 @@ class _BrowserTabState extends State<BrowserTab> {
                     const SizedBox(height: HippoSpacing.s8),
                   ],
                   Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
+                    spacing: HippoSpacing.s8,
+                    runSpacing: HippoSpacing.s8,
                     children: [
                       for (final p in _commonPorts)
                         ChoiceChip(
@@ -462,17 +662,31 @@ class _BrowserTabState extends State<BrowserTab> {
     portCtrl.dispose();
   }
 
-  Future<void> _submitCorrection() async {
+  Future<void> _submitCorrection({List<String>? explicitLogs}) async {
     final text = _fixCtrl.text.trim();
     if (text.isEmpty || _sendingFix) return;
     setState(() => _sendingFix = true);
     try {
       final png = _attachScreenshot ? await _capturePreviewPng() : null;
       final port = widget.client.selectedPreviewPort ?? _bridge.targetPort;
+      final logs =
+          explicitLogs ??
+          (_attachConsoleErrors
+              ? _consoleLogs
+                    .where(
+                      (e) =>
+                          e.level == ConsoleLogLevel.error ||
+                          e.level == ConsoleLogLevel.warn,
+                    )
+                    .map((e) => e.formattedSummary)
+                    .toList()
+              : const <String>[]);
+
       await widget.client.sendCorrectionPrompt(
         prompt: text,
         routeLabel: 'http://localhost:$port$_currentPath',
         selectedElement: _selectedElement,
+        consoleLogs: logs,
         screenshotPng: png,
       );
       if (!mounted) return;
@@ -488,7 +702,7 @@ class _BrowserTabState extends State<BrowserTab> {
         SnackBar(
           content: Text(
             widget.client.isPromptBusy
-                ? 'Sent correction to agent — preview will auto-reload on finish.'
+                ? 'Sent correction to agent — preview auto-reloads when done.'
                 : 'Queued correction for agent.',
           ),
         ),
@@ -506,241 +720,293 @@ class _BrowserTabState extends State<BrowserTab> {
 
     return Column(
       children: [
-        _buildTopBar(theme, c, activePort),
-        if (_loadingPage)
-          const LinearProgressIndicator(minHeight: 2)
-        else
-          Divider(height: 1, color: theme.dividerColor),
+        _buildHeaderChrome(theme, activePort),
+        Divider(height: 1, color: theme.dividerColor),
         Expanded(
-          child: _bridgeError != null
-              ? Center(
-                  child: Padding(
-                    padding: HippoSpacing.p24,
-                    child: Text(
-                      'Local preview bridge failed: $_bridgeError',
-                      style: TextStyle(color: theme.colorScheme.error),
-                    ),
-                  ),
-                )
-              : (_webView == null || !_bridgeReady)
-              ? Center(
-                  child: Padding(
-                    padding: HippoSpacing.p24,
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.public_outlined,
-                          size: 36,
-                          color: theme.colorScheme.onSurface.withValues(
-                            alpha: 0.6,
+          child: Stack(
+            children: [
+              Positioned.fill(
+                child: _bridgeError != null
+                    ? Center(
+                        child: Padding(
+                          padding: HippoSpacing.p24,
+                          child: Text(
+                            'Local preview bridge failed: $_bridgeError',
+                            style: TextStyle(color: theme.colorScheme.error),
                           ),
                         ),
-                        const SizedBox(height: HippoSpacing.s16),
-                        Text(
-                          'E2EE Localhost Browser',
-                          style: theme.textTheme.titleSmall?.copyWith(
-                            fontWeight: FontWeight.w600,
-                          ),
+                      )
+                    : (_webView == null || !_bridgeReady)
+                    ? _buildEmptyOrHeadlessCanvas(theme, activePort)
+                    : RepaintBoundary(
+                        key: _captureKey,
+                        child: WebViewWidget(controller: _webView!),
+                      ),
+              ),
+              if (_inspectMode && _selectedElement == null)
+                Positioned(
+                  top: 12,
+                  left: 16,
+                  right: 16,
+                  child: Center(
+                    child: IgnorePointer(
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 8,
                         ),
-                        const SizedBox(height: HippoSpacing.s8),
-                        Text(
-                          'Proxying localhost:$activePort$_currentPath over encrypted tunnel.',
-                          textAlign: TextAlign.center,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: theme.colorScheme.onSurface.withValues(
-                              alpha: 0.65,
+                        decoration: BoxDecoration(
+                          color: theme.colorScheme.primary,
+                          borderRadius: BorderRadius.circular(999),
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.withValues(alpha: 0.16),
+                              blurRadius: 12,
+                              offset: const Offset(0, 4),
                             ),
-                          ),
+                          ],
                         ),
-                      ],
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.ads_click,
+                              size: 15,
+                              color: theme.colorScheme.onPrimary,
+                            ),
+                            const SizedBox(width: 6),
+                            Text(
+                              'Tap any element on page to inspect',
+                              style: theme.textTheme.labelMedium?.copyWith(
+                                color: theme.colorScheme.onPrimary,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
                   ),
-                )
-              : RepaintBoundary(
-                  key: _captureKey,
-                  child: WebViewWidget(controller: _webView!),
                 ),
+            ],
+          ),
         ),
-        _buildCorrectionBar(theme, c),
+        _buildCorrectionDock(theme, c),
       ],
     );
   }
 
-  Widget _buildTopBar(ThemeData theme, HippoClient c, int activePort) {
+  Widget _buildEmptyOrHeadlessCanvas(ThemeData theme, int activePort) {
+    return Center(
+      child: Padding(
+        padding: HippoSpacing.p24,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 56,
+              height: 56,
+              decoration: BoxDecoration(
+                color: theme.colorScheme.surface,
+                shape: BoxShape.circle,
+                border: Border.all(color: theme.dividerColor),
+              ),
+              child: Icon(
+                Icons.public_outlined,
+                size: 28,
+                color: theme.colorScheme.primary,
+              ),
+            ),
+            const SizedBox(height: HippoSpacing.s16),
+            Text(
+              'E2EE Localhost Browser',
+              style: theme.textTheme.titleSmall?.copyWith(
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: HippoSpacing.s8),
+            Text(
+              'Proxying localhost:$activePort$_currentPath over encrypted tunnel.',
+              textAlign: TextAlign.center,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurface.withValues(alpha: 0.65),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildHeaderChrome(ThemeData theme, int activePort) {
+    final errCount = _errorCount;
+    final warnCount = _warnCount;
     return Container(
-      padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
-      color: theme.colorScheme.surface,
+      color: theme.scaffoldBackgroundColor,
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
       child: Column(
         children: [
-          Row(
-            children: [
-              InkWell(
-                key: const ValueKey('browser_port_chip'),
-                borderRadius: BorderRadius.circular(999),
-                onTap: _pickPortSheet,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 7,
-                  ),
-                  decoration: BoxDecoration(
-                    color: theme.colorScheme.primary.withValues(alpha: 0.10),
-                    borderRadius: BorderRadius.circular(999),
-                    border: Border.all(
-                      color: theme.colorScheme.primary.withValues(alpha: 0.35),
-                    ),
-                  ),
+          // Unified Safari/Arc-style omnibar with integrated progress edge
+          Container(
+            height: 44,
+            decoration: BoxDecoration(
+              color: theme.colorScheme.surface,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: theme.dividerColor),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              children: [
+                Expanded(
                   child: Row(
-                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(
-                        Icons.lock_outline,
-                        size: 13,
-                        color: theme.colorScheme.primary,
-                      ),
-                      const SizedBox(width: 4),
-                      Text(
-                        ':$activePort',
-                        style: theme.textTheme.labelMedium?.copyWith(
-                          color: theme.colorScheme.primary,
-                          fontWeight: FontWeight.w700,
+                      InkWell(
+                        key: const ValueKey('browser_port_chip'),
+                        onTap: _pickPortSheet,
+                        child: Container(
+                          height: double.infinity,
+                          padding: const EdgeInsets.symmetric(horizontal: 11),
+                          decoration: BoxDecoration(
+                            color: theme.colorScheme.primary.withValues(
+                              alpha: 0.10,
+                            ),
+                            border: Border(
+                              right: BorderSide(color: theme.dividerColor),
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.lock_outline,
+                                size: 13,
+                                color: theme.colorScheme.primary,
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                ':$activePort',
+                                style: theme.textTheme.labelMedium?.copyWith(
+                                  color: theme.colorScheme.primary,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              Icon(
+                                Icons.expand_more,
+                                size: 15,
+                                color: theme.colorScheme.primary,
+                              ),
+                            ],
+                          ),
                         ),
                       ),
-                      Icon(
-                        Icons.expand_more,
-                        size: 15,
-                        color: theme.colorScheme.primary,
+                      Expanded(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          child: TextField(
+                            controller: _pathCtrl,
+                            style: const TextStyle(
+                              fontFamily: 'monospace',
+                              fontSize: 13,
+                            ),
+                            decoration: const InputDecoration(
+                              isDense: true,
+                              filled: false,
+                              border: InputBorder.none,
+                              enabledBorder: InputBorder.none,
+                              focusedBorder: InputBorder.none,
+                              contentPadding: EdgeInsets.zero,
+                              hintText: '/route',
+                            ),
+                            textInputAction: TextInputAction.go,
+                            onSubmitted: _loadPath,
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        key: const ValueKey('browser_reload_btn'),
+                        tooltip: 'Reload',
+                        constraints: const BoxConstraints(
+                          minWidth: 40,
+                          minHeight: 40,
+                        ),
+                        icon: _loadingPage
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : const Icon(Icons.refresh, size: 19),
+                        onPressed: () => _webView?.reload(),
                       ),
                     ],
                   ),
                 ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Container(
-                  height: 36,
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  decoration: BoxDecoration(
-                    color: theme.scaffoldBackgroundColor,
-                    borderRadius: BorderRadius.circular(18),
-                    border: Border.all(color: theme.dividerColor),
-                  ),
-                  alignment: Alignment.centerLeft,
-                  child: TextField(
-                    controller: _pathCtrl,
-                    style: const TextStyle(
-                      fontFamily: 'monospace',
-                      fontSize: 12.5,
-                    ),
-                    decoration: const InputDecoration(
-                      isDense: true,
-                      border: InputBorder.none,
-                      contentPadding: EdgeInsets.zero,
-                      hintText: '/route',
-                    ),
-                    textInputAction: TextInputAction.go,
-                    onSubmitted: _loadPath,
-                  ),
-                ),
-              ),
-              IconButton(
-                tooltip: 'Back',
-                visualDensity: VisualDensity.compact,
-                icon: const Icon(Icons.arrow_back_ios_new, size: 16),
-                onPressed: _canGoBack ? () => _webView?.goBack() : null,
-              ),
-              IconButton(
-                tooltip: 'Forward',
-                visualDensity: VisualDensity.compact,
-                icon: const Icon(Icons.arrow_forward_ios, size: 16),
-                onPressed: _canGoForward ? () => _webView?.goForward() : null,
-              ),
-              IconButton(
-                key: const ValueKey('browser_reload_btn'),
-                tooltip: 'Reload',
-                visualDensity: VisualDensity.compact,
-                icon: const Icon(Icons.refresh, size: 19),
-                onPressed: () => _webView?.reload(),
-              ),
-            ],
+                if (_loadingPage) const LinearProgressIndicator(minHeight: 2),
+              ],
+            ),
           ),
-          const SizedBox(height: 6),
-          Row(
-            children: [
-              FilterChip(
-                key: const ValueKey('browser_inspect_chip'),
-                visualDensity: VisualDensity.compact,
-                avatar: const Icon(Icons.ads_click, size: 15),
-                label: const Text('Inspect'),
-                selected: _inspectMode,
-                onSelected: (v) {
-                  setState(() => _inspectMode = v);
-                  unawaited(_applyInspectorScript(v));
-                },
-              ),
-              const SizedBox(width: 6),
-              FilterChip(
-                key: const ValueKey('browser_desktop_chip'),
-                visualDensity: VisualDensity.compact,
-                avatar: Icon(
-                  _desktopViewport ? Icons.desktop_windows : Icons.smartphone,
-                  size: 15,
+          const SizedBox(height: 8),
+          // Balanced single-row DevTools action strip
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                _NavPairButton(
+                  canGoBack: _canGoBack,
+                  canGoForward: _canGoForward,
+                  onBack: () => _webView?.goBack(),
+                  onForward: () => _webView?.goForward(),
                 ),
-                label: Text(_desktopViewport ? 'Desktop' : 'Mobile'),
-                selected: _desktopViewport,
-                onSelected: (v) {
-                  setState(() => _desktopViewport = v);
-                  unawaited(_applyViewportWidth(v));
-                },
-              ),
-              const Spacer(),
-              ListenableBuilder(
-                listenable: c.chatNotifier,
-                builder: (_, _) {
-                  if (!c.isPromptBusy) return const SizedBox.shrink();
-                  return Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 9,
-                      vertical: 4,
-                    ),
-                    decoration: BoxDecoration(
-                      color: theme.colorScheme.primary.withValues(alpha: 0.12),
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        SizedBox(
-                          width: 10,
-                          height: 10,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 1.8,
-                            color: theme.colorScheme.primary,
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        Text(
-                          'Agent editing',
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            color: theme.colorScheme.primary,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ],
-                    ),
-                  );
-                },
-              ),
-            ],
+                const SizedBox(width: 8),
+                _ToolPill(
+                  key: const ValueKey('browser_inspect_chip'),
+                  icon: Icons.ads_click,
+                  label: 'Inspect',
+                  selected: _inspectMode,
+                  onTap: () {
+                    setState(() => _inspectMode = !_inspectMode);
+                    unawaited(_applyInspectorScript(_inspectMode));
+                  },
+                ),
+                const SizedBox(width: 8),
+                _ToolPill(
+                  key: const ValueKey('browser_console_btn'),
+                  icon: Icons.terminal_rounded,
+                  label: 'Console',
+                  badgeText: errCount > 0
+                      ? '$errCount'
+                      : (warnCount > 0 ? '$warnCount' : null),
+                  badgeColor: errCount > 0
+                      ? theme.colorScheme.error
+                      : (warnCount > 0 ? const Color(0xFFD97706) : null),
+                  onTap: _showConsoleSheet,
+                ),
+                const SizedBox(width: 8),
+                _ToolPill(
+                  key: const ValueKey('browser_desktop_chip'),
+                  icon: _desktopViewport
+                      ? Icons.desktop_windows_outlined
+                      : Icons.smartphone_outlined,
+                  label: _desktopViewport ? 'Desktop' : 'Mobile',
+                  selected: _desktopViewport,
+                  onTap: () {
+                    setState(() => _desktopViewport = !_desktopViewport);
+                    unawaited(_applyViewportWidth(_desktopViewport));
+                  },
+                ),
+              ],
+            ),
           ),
         ],
       ),
     );
   }
 
-  Widget _buildCorrectionBar(ThemeData theme, HippoClient c) {
+  Widget _buildCorrectionDock(ThemeData theme, HippoClient c) {
     final sel = _selectedElement;
+    final errCount = _errorCount;
     return Container(
       decoration: BoxDecoration(
         color: theme.colorScheme.surface,
@@ -751,67 +1017,137 @@ class _BrowserTabState extends State<BrowserTab> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (sel != null)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 6),
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 5,
-                ),
-                decoration: BoxDecoration(
-                  color: theme.colorScheme.primary.withValues(alpha: 0.08),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(
-                    color: theme.colorScheme.primary.withValues(alpha: 0.25),
+          ListenableBuilder(
+            listenable: c.chatNotifier,
+            builder: (_, _) {
+              if (!c.isPromptBusy) return const SizedBox.shrink();
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
                   ),
-                ),
-                child: Row(
-                  children: [
-                    Icon(
-                      Icons.code,
-                      size: 14,
-                      color: theme.colorScheme.primary,
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        '${sel['selector']} (${sel['width']}×${sel['height']})',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontFamily: 'monospace',
-                          fontSize: 11.5,
+                  decoration: BoxDecoration(
+                    color: theme.colorScheme.primary.withValues(alpha: 0.10),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Row(
+                    children: [
+                      SizedBox(
+                        width: 12,
+                        height: 12,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 1.8,
+                          color: theme.colorScheme.primary,
                         ),
                       ),
-                    ),
-                    InkWell(
-                      onTap: () => setState(() => _selectedElement = null),
-                      child: const Icon(Icons.close, size: 16),
-                    ),
-                  ],
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Agent editing — preview auto-reloads when done',
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: theme.colorScheme.primary,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-            ),
-          Row(
-            children: [
-              IconButton(
-                tooltip: _attachScreenshot
-                    ? 'Screenshot attached (tap to disable)'
-                    : 'Attach preview screenshot',
-                visualDensity: VisualDensity.compact,
-                icon: Icon(
-                  _attachScreenshot
+              );
+            },
+          ),
+          AnimatedSize(
+            duration: const Duration(milliseconds: 180),
+            curve: Curves.easeOutCubic,
+            child: sel == null
+                ? const SizedBox.shrink()
+                : Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        color: theme.colorScheme.primary.withValues(
+                          alpha: 0.08,
+                        ),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: theme.colorScheme.primary.withValues(
+                            alpha: 0.25,
+                          ),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.ads_click,
+                            size: 14,
+                            color: theme.colorScheme.primary,
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              '${sel['selector']} (${sel['width']}×${sel['height']})',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontFamily: 'monospace',
+                                fontSize: 11.5,
+                              ),
+                            ),
+                          ),
+                          InkWell(
+                            borderRadius: BorderRadius.circular(999),
+                            onTap: () =>
+                                setState(() => _selectedElement = null),
+                            child: const Padding(
+                              padding: EdgeInsets.all(2),
+                              child: Icon(Icons.close, size: 16),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+          ),
+          // Context toggles row (screenshot + console errors when present)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                _MiniContextToggle(
+                  icon: _attachScreenshot
                       ? Icons.add_a_photo
                       : Icons.add_a_photo_outlined,
-                  size: 20,
-                  color: _attachScreenshot
-                      ? theme.colorScheme.primary
-                      : theme.colorScheme.onSurface.withValues(alpha: 0.6),
+                  label: _attachScreenshot ? 'Screenshot on' : 'No screenshot',
+                  active: _attachScreenshot,
+                  onTap: () =>
+                      setState(() => _attachScreenshot = !_attachScreenshot),
                 ),
-                onPressed: () =>
-                    setState(() => _attachScreenshot = !_attachScreenshot),
-              ),
+                if (errCount > 0)
+                  _MiniContextToggle(
+                    icon: Icons.error_outline,
+                    label: _attachConsoleErrors
+                        ? 'Attach $errCount console ${errCount == 1 ? 'error' : 'errors'}'
+                        : 'Console ignored',
+                    active: _attachConsoleErrors,
+                    activeColor: theme.colorScheme.error,
+                    onTap: () => setState(
+                      () => _attachConsoleErrors = !_attachConsoleErrors,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
               Expanded(
                 child: TextField(
                   key: const ValueKey('browser_fix_input'),
@@ -822,12 +1158,13 @@ class _BrowserTabState extends State<BrowserTab> {
                   onSubmitted: (_) => _submitCorrection(),
                   decoration: InputDecoration(
                     isDense: true,
+                    fillColor: theme.scaffoldBackgroundColor,
                     hintText: sel != null
-                        ? 'Describe fix for selected element...'
-                        : 'Tell AI what to change on this page...',
+                        ? 'Describe change for selected element...'
+                        : 'Tell AI what to adjust on this page...',
                     contentPadding: const EdgeInsets.symmetric(
                       horizontal: 14,
-                      vertical: 10,
+                      vertical: 11,
                     ),
                     border: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(22),
@@ -835,23 +1172,546 @@ class _BrowserTabState extends State<BrowserTab> {
                   ),
                 ),
               ),
-              const SizedBox(width: 6),
-              IconButton.filled(
-                key: const ValueKey('browser_fix_send'),
-                tooltip: 'Send correction to AI',
-                onPressed: _sendingFix ? null : _submitCorrection,
-                icon: _sendingFix
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.arrow_upward_rounded, size: 19),
+              const SizedBox(width: 8),
+              SizedBox(
+                width: 44,
+                height: 44,
+                child: IconButton.filled(
+                  key: const ValueKey('browser_fix_send'),
+                  tooltip: 'Send correction to AI',
+                  onPressed: _sendingFix ? null : () => _submitCorrection(),
+                  icon: _sendingFix
+                      ? SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: theme.colorScheme.onPrimary,
+                          ),
+                        )
+                      : const Icon(Icons.arrow_upward_rounded, size: 20),
+                ),
               ),
             ],
           ),
         ],
       ),
+    );
+  }
+}
+
+class _NavPairButton extends StatelessWidget {
+  final bool canGoBack;
+  final bool canGoForward;
+  final VoidCallback onBack;
+  final VoidCallback onForward;
+
+  const _NavPairButton({
+    required this.canGoBack,
+    required this.canGoForward,
+    required this.onBack,
+    required this.onForward,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Container(
+      height: 36,
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surface,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: theme.dividerColor),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          InkWell(
+            borderRadius: const BorderRadius.horizontal(
+              left: Radius.circular(9),
+            ),
+            onTap: canGoBack ? onBack : null,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              child: Icon(
+                Icons.arrow_back_ios_new,
+                size: 14,
+                color: canGoBack
+                    ? theme.colorScheme.onSurface
+                    : theme.colorScheme.onSurface.withValues(alpha: 0.28),
+              ),
+            ),
+          ),
+          VerticalDivider(width: 1, thickness: 1, color: theme.dividerColor),
+          InkWell(
+            borderRadius: const BorderRadius.horizontal(
+              right: Radius.circular(9),
+            ),
+            onTap: canGoForward ? onForward : null,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              child: Icon(
+                Icons.arrow_forward_ios,
+                size: 14,
+                color: canGoForward
+                    ? theme.colorScheme.onSurface
+                    : theme.colorScheme.onSurface.withValues(alpha: 0.28),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ToolPill extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final bool selected;
+  final String? badgeText;
+  final Color? badgeColor;
+  final VoidCallback onTap;
+
+  const _ToolPill({
+    super.key,
+    required this.icon,
+    required this.label,
+    this.selected = false,
+    this.badgeText,
+    this.badgeColor,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final fg = selected
+        ? theme.colorScheme.primary
+        : theme.colorScheme.onSurface;
+    return Material(
+      color: selected
+          ? theme.colorScheme.primary.withValues(alpha: 0.12)
+          : theme.colorScheme.surface,
+      borderRadius: BorderRadius.circular(10),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(10),
+        onTap: onTap,
+        child: Container(
+          height: 36,
+          padding: const EdgeInsets.symmetric(horizontal: 11),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: selected
+                  ? theme.colorScheme.primary.withValues(alpha: 0.45)
+                  : theme.dividerColor,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 15, color: fg),
+              const SizedBox(width: 6),
+              Text(
+                label,
+                style: theme.textTheme.labelMedium?.copyWith(
+                  color: fg,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              if (badgeText != null) ...[
+                const SizedBox(width: 6),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 1.5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: badgeColor ?? theme.colorScheme.primary,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    badgeText!,
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: Colors.white,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _MiniContextToggle extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final bool active;
+  final Color? activeColor;
+  final VoidCallback onTap;
+
+  const _MiniContextToggle({
+    required this.icon,
+    required this.label,
+    required this.active,
+    this.activeColor,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final accent = activeColor ?? theme.colorScheme.primary;
+    final fg = active
+        ? accent
+        : theme.colorScheme.onSurface.withValues(alpha: 0.6);
+    return InkWell(
+      borderRadius: BorderRadius.circular(999),
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: BoxDecoration(
+          color: active ? accent.withValues(alpha: 0.08) : Colors.transparent,
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(
+            color: active ? accent.withValues(alpha: 0.35) : theme.dividerColor,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 13, color: fg),
+            const SizedBox(width: 5),
+            Text(
+              label,
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: fg,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _BrowserConsoleSheet extends StatefulWidget {
+  final List<BrowserConsoleEntry> logs;
+  final ValueNotifier<int> revision;
+  final VoidCallback onClear;
+  final Future<void> Function(String) onEval;
+  final void Function(BrowserConsoleEntry) onFixEntry;
+
+  const _BrowserConsoleSheet({
+    required this.logs,
+    required this.revision,
+    required this.onClear,
+    required this.onEval,
+    required this.onFixEntry,
+  });
+
+  @override
+  State<_BrowserConsoleSheet> createState() => _BrowserConsoleSheetState();
+}
+
+class _BrowserConsoleSheetState extends State<_BrowserConsoleSheet> {
+  ConsoleLogLevel? _filter;
+  final TextEditingController _evalCtrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _evalCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _runEval() async {
+    final code = _evalCtrl.text.trim();
+    if (code.isEmpty) return;
+    _evalCtrl.clear();
+    await widget.onEval(code);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: widget.revision,
+      builder: (context, _) {
+        final theme = Theme.of(context);
+        final allLogs = widget.logs;
+        final errCnt = allLogs
+            .where((l) => l.level == ConsoleLogLevel.error)
+            .length;
+        final warnCnt = allLogs
+            .where((l) => l.level == ConsoleLogLevel.warn)
+            .length;
+        final filtered =
+            (_filter == null
+                    ? allLogs
+                    : allLogs.where((l) => l.level == _filter))
+                .toList()
+                .reversed
+                .toList();
+
+        return DraggableScrollableSheet(
+          expand: false,
+          initialChildSize: 0.62,
+          minChildSize: 0.35,
+          maxChildSize: 0.92,
+          builder: (ctx, scrollCtrl) => Padding(
+            padding: EdgeInsets.fromLTRB(
+              HippoSpacing.s16,
+              HippoSpacing.s8,
+              HippoSpacing.s16,
+              HippoSpacing.s16 + MediaQuery.of(ctx).viewInsets.bottom,
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Center(
+                  child: Container(
+                    width: 36,
+                    height: 4,
+                    margin: const EdgeInsets.only(bottom: 12),
+                    decoration: BoxDecoration(
+                      color: theme.colorScheme.onSurface.withValues(alpha: 0.2),
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                Row(
+                  children: [
+                    const Icon(Icons.terminal_rounded, size: 20),
+                    const SizedBox(width: 8),
+                    Text(
+                      'Browser Console',
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const Spacer(),
+                    if (allLogs.isNotEmpty)
+                      TextButton.icon(
+                        key: const ValueKey('console_copy_all_btn'),
+                        icon: const Icon(Icons.copy_all_outlined, size: 17),
+                        label: const Text('Copy'),
+                        onPressed: () {
+                          final dump = allLogs
+                              .map((e) => e.formattedSummary)
+                              .join('\n');
+                          Clipboard.setData(ClipboardData(text: dump));
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text('Copied console logs'),
+                            ),
+                          );
+                        },
+                      ),
+                    IconButton(
+                      key: const ValueKey('console_clear_btn'),
+                      tooltip: 'Clear console',
+                      icon: const Icon(Icons.delete_outline, size: 20),
+                      onPressed: allLogs.isEmpty ? null : widget.onClear,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      ChoiceChip(
+                        label: Text('All (${allLogs.length})'),
+                        selected: _filter == null,
+                        onSelected: (_) => setState(() => _filter = null),
+                      ),
+                      const SizedBox(width: 8),
+                      ChoiceChip(
+                        label: Text('Errors ($errCnt)'),
+                        selected: _filter == ConsoleLogLevel.error,
+                        onSelected: (_) =>
+                            setState(() => _filter = ConsoleLogLevel.error),
+                      ),
+                      const SizedBox(width: 8),
+                      ChoiceChip(
+                        label: Text('Warnings ($warnCnt)'),
+                        selected: _filter == ConsoleLogLevel.warn,
+                        onSelected: (_) =>
+                            setState(() => _filter = ConsoleLogLevel.warn),
+                      ),
+                      const SizedBox(width: 8),
+                      ChoiceChip(
+                        label: const Text('Logs'),
+                        selected: _filter == ConsoleLogLevel.log,
+                        onSelected: (_) =>
+                            setState(() => _filter = ConsoleLogLevel.log),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Expanded(
+                  child: filtered.isEmpty
+                      ? Center(
+                          child: Text(
+                            allLogs.isEmpty
+                                ? 'No console output yet.\nRuntime logs and JS errors appear here.'
+                                : 'No entries match this filter.',
+                            textAlign: TextAlign.center,
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: theme.colorScheme.onSurface.withValues(
+                                alpha: 0.6,
+                              ),
+                            ),
+                          ),
+                        )
+                      : ListView.separated(
+                          controller: scrollCtrl,
+                          itemCount: filtered.length,
+                          separatorBuilder: (_, _) => const SizedBox(height: 8),
+                          itemBuilder: (_, i) {
+                            final item = filtered[i];
+                            final isErr = item.level == ConsoleLogLevel.error;
+                            final isWarn = item.level == ConsoleLogLevel.warn;
+                            final accent = isErr
+                                ? theme.colorScheme.error
+                                : isWarn
+                                ? const Color(0xFFD97706)
+                                : theme.colorScheme.onSurface;
+                            return Container(
+                              padding: const EdgeInsets.all(10),
+                              decoration: BoxDecoration(
+                                color: isErr || isWarn
+                                    ? accent.withValues(alpha: 0.08)
+                                    : theme.colorScheme.surface,
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(
+                                  color: isErr || isWarn
+                                      ? accent.withValues(alpha: 0.35)
+                                      : theme.dividerColor,
+                                ),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      Text(
+                                        item.level.name.toUpperCase(),
+                                        style: theme.textTheme.labelSmall
+                                            ?.copyWith(
+                                              color: accent,
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                      ),
+                                      if (item.source != null &&
+                                          item.source!.isNotEmpty) ...[
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                          child: Text(
+                                            item.source!,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: theme.textTheme.labelSmall
+                                                ?.copyWith(
+                                                  fontFamily: 'monospace',
+                                                  color: theme
+                                                      .colorScheme
+                                                      .onSurface
+                                                      .withValues(alpha: 0.55),
+                                                ),
+                                          ),
+                                        ),
+                                      ] else
+                                        const Spacer(),
+                                      Text(
+                                        '${item.timestamp.hour.toString().padLeft(2, '0')}:${item.timestamp.minute.toString().padLeft(2, '0')}:${item.timestamp.second.toString().padLeft(2, '0')}',
+                                        style: theme.textTheme.labelSmall
+                                            ?.copyWith(
+                                              fontFamily: 'monospace',
+                                              color: theme.colorScheme.onSurface
+                                                  .withValues(alpha: 0.5),
+                                            ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 4),
+                                  SelectableText(
+                                    item.message,
+                                    style: TextStyle(
+                                      fontFamily: 'monospace',
+                                      fontSize: 12,
+                                      height: 1.4,
+                                      color: theme.colorScheme.onSurface,
+                                    ),
+                                  ),
+                                  if (isErr || isWarn) ...[
+                                    const SizedBox(height: 8),
+                                    Align(
+                                      alignment: Alignment.centerRight,
+                                      child: TextButton.icon(
+                                        style: TextButton.styleFrom(
+                                          visualDensity: VisualDensity.compact,
+                                        ),
+                                        onPressed: () =>
+                                            widget.onFixEntry(item),
+                                        icon: const Icon(
+                                          Icons.auto_fix_high,
+                                          size: 15,
+                                        ),
+                                        label: const Text('Ask AI to fix'),
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            );
+                          },
+                        ),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        key: const ValueKey('console_eval_input'),
+                        controller: _evalCtrl,
+                        style: const TextStyle(
+                          fontFamily: 'monospace',
+                          fontSize: 12.5,
+                        ),
+                        textInputAction: TextInputAction.send,
+                        onSubmitted: (_) => _runEval(),
+                        decoration: const InputDecoration(
+                          isDense: true,
+                          prefixText: '> ',
+                          hintText: 'Evaluate JS expression...',
+                          contentPadding: EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 11,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton(
+                      key: const ValueKey('console_eval_run'),
+                      onPressed: _runEval,
+                      child: const Text('Run'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 }

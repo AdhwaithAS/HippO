@@ -8,6 +8,7 @@ import 'package:hippo_app/services/device_services.dart';
 import 'package:hippo_app/services/hippo_client.dart';
 import 'package:hippo_app/services/local_preview_server.dart';
 import 'package:hippo_app/ui/widgets/approval_overlay.dart';
+import 'package:hippo_app/ui/widgets/browser_tab.dart';
 
 class _MemKv implements KeyValueStore {
   final Map<String, String> _data = {};
@@ -237,6 +238,7 @@ void main() {
             'width': 120,
             'height': 36,
           },
+          consoleLogs: const ['[ERROR] TypeError: undefined is not a function'],
           screenshotPng: Uint8List.fromList([137, 80, 78, 71]),
         );
 
@@ -244,10 +246,59 @@ void main() {
         final prompt = runMsg['prompt'] as String;
         expect(prompt, contains('http://localhost:5173/pricing'));
         expect(prompt, contains('#cta-btn'));
+        expect(prompt, contains('TypeError: undefined is not a function'));
         expect(prompt, contains('Increase button padding'));
         final images = runMsg['images'] as List;
         expect(images.length, 1);
         expect((images.first as Map)['filename'], 'browser-preview.png');
+      },
+    );
+  });
+
+  group('BrowserTab UX & Console Viewer', () {
+    testWidgets(
+      'shows omnibar, inspect hint, viewport toggle, and console sheet',
+      (tester) async {
+        final sent = <Map<String, dynamic>>[];
+        final client = _makeClient(sent);
+        addTearDown(client.dispose);
+        client.selectedPreviewPort = 5173;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(body: BrowserTab(client: client)),
+          ),
+        );
+
+        expect(find.text(':5173'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('browser_inspect_chip')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('browser_console_btn')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('browser_desktop_chip')),
+          findsOneWidget,
+        );
+
+        await tester.tap(find.byKey(const ValueKey('browser_inspect_chip')));
+        await tester.pump();
+        expect(find.text('Tap any element on page to inspect'), findsOneWidget);
+
+        await tester.tap(find.byKey(const ValueKey('browser_desktop_chip')));
+        await tester.pump();
+        expect(find.text('Desktop'), findsOneWidget);
+
+        await tester.tap(find.byKey(const ValueKey('browser_console_btn')));
+        await tester.pumpAndSettle();
+        expect(find.text('Browser Console'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('console_eval_input')),
+          findsOneWidget,
+        );
       },
     );
   });

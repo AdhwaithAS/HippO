@@ -2239,6 +2239,7 @@ class HippoClient extends ChangeNotifier {
     required String prompt,
     required String routeLabel,
     Map<String, dynamic>? selectedElement,
+    List<String> consoleLogs = const [],
     Uint8List? screenshotPng,
   }) async {
     final trimmed = prompt.trim();
@@ -2257,6 +2258,12 @@ class HippoClient extends ChangeNotifier {
       if (txt.isNotEmpty) {
         final shortTxt = txt.length > 140 ? '${txt.substring(0, 140)}...' : txt;
         buf.writeln('Element Text: "$shortTxt"');
+      }
+    }
+    if (consoleLogs.isNotEmpty) {
+      buf.writeln('Console Output:');
+      for (final line in consoleLogs.take(12)) {
+        buf.writeln('  - $line');
       }
     }
     buf.writeln();
