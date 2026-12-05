@@ -650,9 +650,10 @@ async fn probe_cloudflare_tunnel(ws_url: &str) -> bool {
 }
 
 async fn run_cloudflare_tunnel_loop(ws_port: u16, state: DaemonState) {
-    use tracing::{info, warn};
+    use tracing::{debug, info, warn};
 
     let target_url = format!("http://127.0.0.1:{ws_port}");
+    let mut restart_backoff_secs: u64 = 5;
     loop {
         let bin = resolve_cloudflared_bin();
         let child = tokio::process::Command::new(&bin)
@@ -676,8 +677,9 @@ async fn run_cloudflare_tunnel_loop(ws_port: u16, state: DaemonState) {
         let out_task = spawn_tunnel_url_watcher(child.stdout.take(), url_tx);
 
         let mut active_url: Option<String> = None;
+        let mut ever_probed_ok = false;
         let mut consecutive_failures: u8 = 0;
-        let startup_deadline = tokio::time::sleep(std::time::Duration::from_secs(45));
+        let startup_deadline = tokio::time::sleep(std::time::Duration::from_secs(60));
         tokio::pin!(startup_deadline);
         let mut health_tick = tokio::time::interval(std::time::Duration::from_secs(60));
         health_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -686,24 +688,26 @@ async fn run_cloudflare_tunnel_loop(ws_port: u16, state: DaemonState) {
         loop {
             tokio::select! {
                 _ = child.wait() => {
-                    warn!("cloudflared exited; restarting in 5s");
+                    warn!("cloudflared exited; restarting in {restart_backoff_secs}s");
                     break;
                 }
                 Some(ws_url) = url_rx.recv() => {
                     info!("Cloudflare tunnel active: {ws_url}");
                     update_lockfile_public_ws_url(&state.paths, Some(ws_url.clone()));
                     active_url = Some(ws_url);
+                    ever_probed_ok = false;
                     consecutive_failures = 0;
+                    restart_backoff_secs = 5;
                     let direct_urls = collect_direct_urls(&state.paths, &state.config);
                     let _ = state.desktop_tx.send(hippo_proto::HostMessage::HostEndpoints {
                         direct_urls,
                         relay_url: state.config.relay_url.clone(),
                     });
-                    // Wait 20s before first probe to let Cloudflare DNS propagate.
-                    health_tick.reset_after(std::time::Duration::from_secs(20));
+                    // Wait 30s before first probe to let Cloudflare DNS propagate.
+                    health_tick.reset_after(std::time::Duration::from_secs(30));
                 }
                 _ = &mut startup_deadline, if active_url.is_none() => {
-                    warn!("cloudflared did not publish a tunnel URL within 45s; restarting");
+                    warn!("cloudflared did not publish a tunnel URL within 60s; restarting");
                     let _ = child.kill().await;
                     let _ = child.wait().await;
                     break;
@@ -711,19 +715,26 @@ async fn run_cloudflare_tunnel_loop(ws_port: u16, state: DaemonState) {
                 _ = health_tick.tick(), if active_url.is_some() => {
                     if let Some(ref url) = active_url {
                         if probe_cloudflare_tunnel(url).await {
+                            ever_probed_ok = true;
                             consecutive_failures = 0;
-                        } else {
+                            restart_backoff_secs = 5;
+                        } else if ever_probed_ok {
                             consecutive_failures = consecutive_failures.saturating_add(1);
                             warn!(
-                                "Cloudflare tunnel health check failed ({}/2) for {}",
+                                "Cloudflare tunnel health check failed ({}/5) for {}",
                                 consecutive_failures, url
                             );
-                            if consecutive_failures >= 2 {
+                            if consecutive_failures >= 5 {
                                 warn!("Cloudflare tunnel {} unreachable; restarting cloudflared", url);
                                 let _ = child.kill().await;
                                 let _ = child.wait().await;
                                 break;
                             }
+                        } else {
+                            debug!(
+                                "Skipping restart on unverified tunnel self-probe failure for {} (DNS/hairpin may be unavailable on this network)",
+                                url
+                            );
                         }
                     }
                 }
@@ -733,7 +744,8 @@ async fn run_cloudflare_tunnel_loop(ws_port: u16, state: DaemonState) {
         let _ = err_task.await;
         let _ = out_task.await;
         update_lockfile_public_ws_url(&state.paths, None);
-        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        tokio::time::sleep(std::time::Duration::from_secs(restart_backoff_secs)).await;
+        restart_backoff_secs = (restart_backoff_secs * 2).min(60);
     }
 }
 
