@@ -11,6 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/adhwaithAS/hippo/releases/latest"><strong>Download</strong></a> ·
+  <a href="docs/assets/hippo-v1.1-launch.webm">Product Video</a> ·
   <a href="#install">Install</a> ·
   <a href="#pair-your-phone">Pair your phone</a> ·
   <a href="docs/DESIGN.md">Architecture</a> ·
@@ -29,6 +30,14 @@ Rust daemon and Flutter mobile app. Prompt **Antigravity (`agy`)**, **Claude
 Code (`claude`)**, **OpenAI Codex (`codex`)**, and **OpenCode (`opencode`)**
 from anywhere — while your code stays strictly on your own machine behind a
 workspace jail.
+
+<p align="center">
+  <a href="docs/assets/hippo-v1.1-launch.webm">
+    <img src="docs/assets/hippo-v1.1-preview.webp" alt="HippO v1.1.0 product walkthrough video" width="760" />
+  </a>
+  <br />
+  <sub>Click to open the full 1080p product walkthrough with audio (<a href="docs/assets/hippo-v1.1-launch.webm"><code>hippo-v1.1-launch.webm</code></a>).</sub>
+</p>
 
 <table>
   <thead>
