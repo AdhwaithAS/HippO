@@ -24,3 +24,6 @@ mobile/flutter_*.png
 *.db-shm
 .env
 .DS_Store
+
+# Master un-compressed videos
+videos/
