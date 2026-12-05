@@ -6,6 +6,7 @@ import '../../services/hippo_client.dart';
 import '../../theme/hippo_theme.dart';
 import 'diff_viewer.dart';
 import 'hippo_shared_widgets.dart';
+import 'markdown_message_body.dart';
 import 'syntax_highlighter.dart';
 
 String formatByteSize(int bytes) {
@@ -698,6 +699,7 @@ class _CodeFileViewerState extends State<_CodeFileViewer> {
   String? _loadedKey;
   bool _isEditing = false;
   bool _isDirty = false;
+  bool _markdownPreview = false;
   bool _suppressEditChange = false;
   bool _wrapLines = false;
   double _fontSize = 12.5;
@@ -758,6 +760,11 @@ class _CodeFileViewerState extends State<_CodeFileViewer> {
     }
   }
 
+  bool _isMarkdownFile(String path) {
+    final lower = path.trim().toLowerCase();
+    return lower.endsWith('.md') || lower.endsWith('.markdown');
+  }
+
   double get _rowHeight => (_fontSize * 1.52).ceilToDouble();
 
   void _syncLoadedFile(FileSnapshot file) {
@@ -769,6 +776,9 @@ class _CodeFileViewerState extends State<_CodeFileViewer> {
       _lines = _splitLines(file.content);
       _highlighter = CodeDocumentHighlighter.forLines(file.path, _lines);
       if (!_isDirty || !sameFileSaved) {
+        if (!sameFileSaved) {
+          _markdownPreview = false;
+        }
         _suppressEditChange = true;
         _editCtrl.text = file.content;
         _suppressEditChange = false;
@@ -1190,6 +1200,28 @@ class _CodeFileViewerState extends State<_CodeFileViewer> {
                   label: const Text('Save'),
                 ),
               ] else ...[
+                if (_isMarkdownFile(file.path))
+                  IconButton(
+                    key: const ValueKey('code_viewer_markdown_toggle'),
+                    icon: Icon(
+                      _markdownPreview
+                          ? Icons.code_rounded
+                          : Icons.visibility_outlined,
+                      size: 20,
+                    ),
+                    visualDensity: VisualDensity.compact,
+                    tooltip: _markdownPreview
+                        ? 'View raw Markdown'
+                        : 'Preview Markdown',
+                    onPressed: () {
+                      setState(() {
+                        _markdownPreview = !_markdownPreview;
+                        if (_markdownPreview) {
+                          _showFindBar = false;
+                        }
+                      });
+                    },
+                  ),
                 IconButton(
                   icon: Icon(
                     _showFindBar ? Icons.search_off : Icons.search,
@@ -1200,7 +1232,9 @@ class _CodeFileViewerState extends State<_CodeFileViewer> {
                   onPressed: () {
                     setState(() {
                       _showFindBar = !_showFindBar;
-                      if (!_showFindBar) {
+                      if (_showFindBar) {
+                        _markdownPreview = false;
+                      } else {
                         _findCtrl.clear();
                         _findQuery = '';
                         _findMatches = const [];
@@ -1369,6 +1403,31 @@ class _CodeFileViewerState extends State<_CodeFileViewer> {
                       fillColor: theme.colorScheme.surface,
                       contentPadding: const EdgeInsets.all(12),
                     ),
+                  ),
+                )
+              : (_markdownPreview && _isMarkdownFile(file.path))
+              ? SingleChildScrollView(
+                  padding: const EdgeInsets.all(16),
+                  child: MarkdownMessageBody(
+                    text: file.content,
+                    onLinkTap: (target) {
+                      final trimmed = target.trim();
+                      if (trimmed.startsWith('http://') ||
+                          trimmed.startsWith('https://')) {
+                        Clipboard.setData(ClipboardData(text: trimmed));
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(content: Text('Copied link: $trimmed')),
+                        );
+                        return;
+                      }
+                      final cleaned = trimmed
+                          .replaceFirst(RegExp(r'^file://'), '')
+                          .split('#')
+                          .first;
+                      if (cleaned.isNotEmpty) {
+                        c.readFile(cleaned);
+                      }
+                    },
                   ),
                 )
               : _ReadOnlyCodeSurface(
