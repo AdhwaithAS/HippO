@@ -872,30 +872,6 @@ pre code {
   gap: var(--s-24);
 }
 
-.hero-kicker {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--s-8);
-  width: fit-content;
-  max-inline-size: 100%;
-  padding: var(--s-8) var(--s-16);
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  font-size: var(--text-xs);
-  font-weight: 500;
-  color: var(--muted);
-}
-
-.status-dot {
-  width: var(--s-8);
-  height: var(--s-8);
-  border-radius: 50%;
-  background: var(--accent);
-  box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 20%, transparent);
-  flex-shrink: 0;
-}
-
 .hero-title {
   font-size: var(--text-hero);
   line-height: 1.05;
