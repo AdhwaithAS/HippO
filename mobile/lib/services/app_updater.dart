@@ -185,24 +185,24 @@ class AppUpdater {
 
   Future<AppVersionInfo> getInstalledVersion() async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
-      return const AppVersionInfo(versionName: '1.1.0', buildNumber: 2);
+      return const AppVersionInfo(versionName: '2.0.0', buildNumber: 3);
     }
     try {
       final raw = await _channel.invokeMapMethod<String, dynamic>('getAppInfo');
       if (raw == null) {
-        return const AppVersionInfo(versionName: '1.1.0', buildNumber: 2);
+        return const AppVersionInfo(versionName: '2.0.0', buildNumber: 3);
       }
       final rawAbis = (raw['abis'] as List<dynamic>? ?? const [])
           .whereType<String>()
           .toList();
       return AppVersionInfo(
-        versionName: (raw['versionName'] as String?) ?? '1.1.0',
-        buildNumber: (raw['buildNumber'] as int?) ?? 2,
+        versionName: (raw['versionName'] as String?) ?? '2.0.0',
+        buildNumber: (raw['buildNumber'] as int?) ?? 3,
         abis: rawAbis,
         updateCacheDir: raw['cacheDir'] as String?,
       );
     } catch (_) {
-      return const AppVersionInfo(versionName: '1.1.0', buildNumber: 2);
+      return const AppVersionInfo(versionName: '2.0.0', buildNumber: 3);
     }
   }
 

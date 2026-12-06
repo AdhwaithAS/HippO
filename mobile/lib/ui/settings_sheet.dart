@@ -483,8 +483,8 @@ class _AboutSettingsCardState extends State<_AboutSettingsCard> {
   AppUpdater get _updater => widget.updater ?? AppUpdater.instance;
 
   AppVersionInfo _installed = const AppVersionInfo(
-    versionName: '1.1.0',
-    buildNumber: 2,
+    versionName: '2.0.0',
+    buildNumber: 3,
   );
   _UpdatePhase _phase = _UpdatePhase.idle;
   AppUpdateInfo? _availableUpdate;
