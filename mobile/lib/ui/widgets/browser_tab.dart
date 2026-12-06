@@ -622,6 +622,7 @@ class _BrowserTabState extends State<BrowserTab> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    _bridge.isDarkTheme = theme.brightness == Brightness.dark;
     final c = widget.client;
     final activePort = c.selectedPreviewPort ?? _bridge.targetPort;
 

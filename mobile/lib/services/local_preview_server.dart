@@ -24,6 +24,7 @@ class LocalPreviewServer {
   final ProxyForwarder forwarder;
   HttpServer? _server;
   int targetPort = 3000;
+  bool isDarkTheme = false;
 
   LocalPreviewServer({required this.forwarder});
 
@@ -131,7 +132,9 @@ class LocalPreviewServer {
       if (proxyResp.error != null && proxyResp.bodyB64.isEmpty) {
         req.response.statusCode = proxyResp.status;
         req.response.headers.contentType = ContentType.html;
-        req.response.write(_renderErrorHtml(proxyResp.error!, targetPort));
+        req.response.write(
+          _renderErrorHtml(proxyResp.error!, targetPort, isDark: isDarkTheme),
+        );
         await req.response.close();
         return;
       }
@@ -156,19 +159,26 @@ class LocalPreviewServer {
       try {
         req.response.statusCode = HttpStatus.badGateway;
         req.response.headers.contentType = ContentType.html;
-        req.response.write(_renderErrorHtml(e.toString(), targetPort));
+        req.response.write(
+          _renderErrorHtml(e.toString(), targetPort, isDark: isDarkTheme),
+        );
         await req.response.close();
       } catch (_) {}
     }
   }
 
-  static String _renderErrorHtml(String message, int port) {
+  static String _renderErrorHtml(
+    String message,
+    int port, {
+    bool isDark = false,
+  }) {
     final esc = const HtmlEscape().convert(message);
+    final themeAttr = isDark ? 'dark' : 'light';
     return '''<!doctype html>
-<html>
+<html data-theme="$themeAttr">
 <head>
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="color-scheme" content="light dark">
+<meta name="color-scheme" content="$themeAttr">
 <style>
   :root {
     --bg: #f8fafc;
@@ -180,17 +190,15 @@ class LocalPreviewServer {
     --accent: #0f766e;
     --accent-soft: rgba(15, 118, 110, 0.10);
   }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --bg: #0f1115;
-      --card: #181a20;
-      --border: #272a34;
-      --text: #f1f5f9;
-      --muted: #94a3b8;
-      --detail-bg: #111318;
-      --accent: #2dd4bf;
-      --accent-soft: rgba(45, 212, 191, 0.12);
-    }
+  :root[data-theme="dark"] {
+    --bg: #0f1115;
+    --card: #181a20;
+    --border: #272a34;
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --detail-bg: #111318;
+    --accent: #2dd4bf;
+    --accent-soft: rgba(45, 212, 191, 0.12);
   }
   * { box-sizing: border-box; }
   body {
