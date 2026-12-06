@@ -36,8 +36,6 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         super.cleanUpFlutterEngine(flutterEngine)
-        if (!HippoKeepAliveService.isRunning) {
-            HippoEngineHost.releaseEngine(flutterEngine)
-        }
+        HippoEngineHost.releaseEngine(flutterEngine)
     }
 }

@@ -180,9 +180,12 @@ object HippoEngineHost {
     @Synchronized
     fun getOrCreateEngine(context: Context): FlutterEngine {
         val cached = FlutterEngineCache.getInstance().get(ENGINE_ID)
-        if (cached != null) {
+        if (cached != null && cached.dartExecutor.isExecutingDart) {
             ensureChannels(context.applicationContext, cached)
             return cached
+        }
+        if (cached != null) {
+            releaseEngine(cached)
         }
 
         val appCtx = context.applicationContext
@@ -193,6 +196,13 @@ object HippoEngineHost {
         }
 
         val engine = FlutterEngine(appCtx)
+        engine.addEngineLifecycleListener(object : FlutterEngine.EngineLifecycleListener {
+            override fun onPreEngineRestart() {}
+
+            override fun onEngineWillDestroy() {
+                releaseEngine(engine)
+            }
+        })
         ensureChannels(appCtx, engine)
         if (!engine.dartExecutor.isExecutingDart) {
             engine.dartExecutor.executeDartEntrypoint(
