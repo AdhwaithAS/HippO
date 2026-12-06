@@ -8,6 +8,7 @@ import 'package:webview_flutter/webview_flutter.dart';
 import '../../services/hippo_client.dart';
 import '../../services/local_preview_server.dart';
 import '../../theme/hippo_theme.dart';
+import '../adapter_logo.dart';
 
 enum ConsoleLogLevel { log, info, warn, error }
 
@@ -46,6 +47,9 @@ class BrowserTab extends StatefulWidget {
 class _BrowserTabState extends State<BrowserTab> {
   static const _commonPorts = <int>[3000, 5173, 8080, 4321, 8000, 4200];
   static const _maxConsoleEntries = 250;
+  static const _desktopUserAgent =
+      'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 '
+      '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
   late final LocalPreviewServer _bridge;
   WebViewController? _webView;
@@ -62,7 +66,8 @@ class _BrowserTabState extends State<BrowserTab> {
   bool _canGoForward = false;
   bool _inspectMode = false;
   bool _desktopViewport = false;
-  bool _attachScreenshot = true;
+  Uint8List? _capturedScreenshot;
+  bool _capturingScreenshot = false;
   bool _attachConsoleErrors = true;
   bool _sendingFix = false;
   String _currentPath = '/';
@@ -93,6 +98,7 @@ class _BrowserTabState extends State<BrowserTab> {
     try {
       _webView = WebViewController()
         ..setJavaScriptMode(JavaScriptMode.unrestricted)
+        ..enableZoom(true)
         ..addJavaScriptChannel(
           'HippoInspector',
           onMessageReceived: (msg) {
@@ -369,6 +375,17 @@ class _BrowserTabState extends State<BrowserTab> {
     }
   }
 
+  Future<void> _toggleDesktopMode(bool desktop) async {
+    final wv = _webView;
+    if (wv == null) return;
+    try {
+      await wv.setUserAgent(desktop ? _desktopUserAgent : null);
+      await wv.enableZoom(true);
+      await _applyViewportWidth(desktop);
+      await wv.reload();
+    } catch (_) {}
+  }
+
   Future<void> _applyViewportWidth(bool desktop) async {
     final wv = _webView;
     if (wv == null) return;
@@ -376,15 +393,23 @@ class _BrowserTabState extends State<BrowserTab> {
         ? '''(function(){
           var m = document.querySelector('meta[name="viewport"]');
           if(!m){m=document.createElement('meta');m.name='viewport';document.head.appendChild(m);}
-          m.setAttribute('data-hippo-orig', m.content || '');
-          m.content = 'width=1280, initial-scale=0.35';
+          if(!m.hasAttribute('data-hippo-orig')){m.setAttribute('data-hippo-orig', m.content || '');}
+          var vw = Math.min(window.innerWidth || 390, screen.width || 390);
+          if(vw <= 0) vw = 390;
+          var scale = Math.max(0.25, Math.min(1, vw / 1280));
+          m.content = 'width=1280, initial-scale=' + scale.toFixed(3) + ', user-scalable=yes';
+          if(window.innerWidth < 1024){
+            document.documentElement.style.minWidth = '1280px';
+          }
         })();'''
         : '''(function(){
           var m = document.querySelector('meta[name="viewport"]');
           if(m){
             var orig = m.getAttribute('data-hippo-orig');
+            m.removeAttribute('data-hippo-orig');
             m.content = orig || 'width=device-width, initial-scale=1.0';
           }
+          document.documentElement.style.minWidth = '';
         })();''';
     try {
       await wv.runJavaScript(script);
@@ -463,6 +488,26 @@ class _BrowserTabState extends State<BrowserTab> {
     }
   }
 
+  Future<void> _captureAndAttachScreenshot() async {
+    if (_capturingScreenshot) return;
+    setState(() => _capturingScreenshot = true);
+    try {
+      final png = await _capturePreviewPng();
+      if (!mounted) return;
+      if (png == null || png.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Load a page first to capture a screenshot.'),
+          ),
+        );
+        return;
+      }
+      setState(() => _capturedScreenshot = png);
+    } finally {
+      if (mounted) setState(() => _capturingScreenshot = false);
+    }
+  }
+
   Future<void> _showConsoleSheet() async {
     await showModalBottomSheet<void>(
       context: context,
@@ -490,184 +535,39 @@ class _BrowserTabState extends State<BrowserTab> {
   Future<void> _pickPortSheet() async {
     final c = widget.client;
     unawaited(c.loadPreviewPorts());
-    final portCtrl = TextEditingController(
-      text: '${c.selectedPreviewPort ?? _bridge.targetPort}',
-    );
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
-      builder: (ctx) => ListenableBuilder(
-        listenable: c.browserNotifier,
-        builder: (ctx, _) {
-          final theme = Theme.of(ctx);
-          final discovered = c.previewPorts;
-          return SafeArea(
-            child: Padding(
-              padding: EdgeInsets.fromLTRB(
-                HippoSpacing.s16,
-                HippoSpacing.s16,
-                HippoSpacing.s16,
-                HippoSpacing.s16 + MediaQuery.of(ctx).viewInsets.bottom,
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Center(
-                    child: Container(
-                      width: 36,
-                      height: 4,
-                      margin: const EdgeInsets.only(bottom: HippoSpacing.s16),
-                      decoration: BoxDecoration(
-                        color: theme.colorScheme.onSurface.withValues(
-                          alpha: 0.2,
-                        ),
-                        borderRadius: BorderRadius.circular(2),
-                      ),
-                    ),
-                  ),
-                  Row(
-                    children: [
-                      Text(
-                        'Workstation Preview Port',
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      const Spacer(),
-                      IconButton(
-                        tooltip: 'Refresh active ports',
-                        icon: c.previewPortsLoading
-                            ? const SizedBox(
-                                width: 18,
-                                height: 18,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ),
-                              )
-                            : const Icon(Icons.refresh),
-                        onPressed: () => c.loadPreviewPorts(),
-                      ),
-                    ],
-                  ),
-                  Text(
-                    'Tunneled end-to-end over ChaCha20-Poly1305 to 127.0.0.1 only.',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.colorScheme.onSurface.withValues(
-                        alpha: 0.65,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: HippoSpacing.s16),
-                  if (discovered.isNotEmpty) ...[
-                    Text(
-                      'DETECTED DEV SERVERS',
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        letterSpacing: 0.6,
-                        color: theme.colorScheme.onSurface.withValues(
-                          alpha: 0.55,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: HippoSpacing.s8),
-                    ConstrainedBox(
-                      constraints: const BoxConstraints(maxHeight: 200),
-                      child: ListView(
-                        shrinkWrap: true,
-                        children: [
-                          for (final p in discovered)
-                            ListTile(
-                              dense: true,
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(10),
-                              ),
-                              leading: const Icon(Icons.lan_outlined, size: 18),
-                              title: Text(p.label),
-                              trailing:
-                                  (c.selectedPreviewPort ??
-                                          _bridge.targetPort) ==
-                                      p.port
-                                  ? Icon(
-                                      Icons.check,
-                                      size: 18,
-                                      color: theme.colorScheme.primary,
-                                    )
-                                  : null,
-                              onTap: () {
-                                c.selectPreviewPort(p.port);
-                                Navigator.of(ctx).pop();
-                              },
-                            ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: HippoSpacing.s8),
-                  ],
-                  Wrap(
-                    spacing: HippoSpacing.s8,
-                    runSpacing: HippoSpacing.s8,
-                    children: [
-                      for (final p in _commonPorts)
-                        ChoiceChip(
-                          label: Text(':$p'),
-                          selected:
-                              (c.selectedPreviewPort ?? _bridge.targetPort) ==
-                              p,
-                          onSelected: (_) {
-                            c.selectPreviewPort(p);
-                            Navigator.of(ctx).pop();
-                          },
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: HippoSpacing.s16),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: portCtrl,
-                          keyboardType: TextInputType.number,
-                          inputFormatters: [
-                            FilteringTextInputFormatter.digitsOnly,
-                          ],
-                          decoration: const InputDecoration(
-                            labelText: 'Custom localhost port',
-                            hintText: '5173',
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: HippoSpacing.s8),
-                      FilledButton(
-                        onPressed: () {
-                          final parsed = int.tryParse(portCtrl.text.trim());
-                          if (parsed != null &&
-                              parsed >= 1 &&
-                              parsed <= 65535) {
-                            c.selectPreviewPort(parsed);
-                            Navigator.of(ctx).pop();
-                          }
-                        },
-                        child: const Text('Connect'),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          );
-        },
+      builder: (_) => _PortPickerSheet(
+        client: c,
+        fallbackPort: _bridge.targetPort,
+        commonPorts: _commonPorts,
       ),
     );
-    portCtrl.dispose();
+  }
+
+  Future<({bool isNew, String? conversationId})?> _pickSendTargetSheet() async {
+    final c = widget.client;
+    unawaited(c.loadConversations());
+    return showModalBottomSheet<({bool isNew, String? conversationId})>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => _SendTargetSheet(client: c),
+    );
   }
 
   Future<void> _submitCorrection({List<String>? explicitLogs}) async {
     final text = _fixCtrl.text.trim();
-    if (text.isEmpty || _sendingFix) return;
+    final png = _capturedScreenshot;
+    if ((text.isEmpty && png == null) || _sendingFix) return;
+
+    final target = await _pickSendTargetSheet();
+    if (target == null || !mounted) return;
+
     setState(() => _sendingFix = true);
     try {
-      final png = _attachScreenshot ? await _capturePreviewPng() : null;
       final port = widget.client.selectedPreviewPort ?? _bridge.targetPort;
       final logs =
           explicitLogs ??
@@ -688,10 +588,13 @@ class _BrowserTabState extends State<BrowserTab> {
         selectedElement: _selectedElement,
         consoleLogs: logs,
         screenshotPng: png,
+        newChat: target.isNew,
+        targetConversationId: target.conversationId,
       );
       if (!mounted) return;
       _fixCtrl.clear();
       setState(() {
+        _capturedScreenshot = null;
         _selectedElement = null;
         if (_inspectMode) {
           _inspectMode = false;
@@ -701,7 +604,9 @@ class _BrowserTabState extends State<BrowserTab> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            widget.client.isPromptBusy
+            target.isNew
+                ? 'Sent to a new chat — preview auto-reloads when done.'
+                : widget.client.isPromptBusy
                 ? 'Sent correction to agent — preview auto-reloads when done.'
                 : 'Queued correction for agent.',
           ),
@@ -992,8 +897,9 @@ class _BrowserTabState extends State<BrowserTab> {
                   label: _desktopViewport ? 'Desktop' : 'Mobile',
                   selected: _desktopViewport,
                   onTap: () {
-                    setState(() => _desktopViewport = !_desktopViewport);
-                    unawaited(_applyViewportWidth(_desktopViewport));
+                    final next = !_desktopViewport;
+                    setState(() => _desktopViewport = next);
+                    unawaited(_toggleDesktopMode(next));
                   },
                 ),
               ],
@@ -1114,23 +1020,52 @@ class _BrowserTabState extends State<BrowserTab> {
                     ),
                   ),
           ),
-          // Context toggles row (screenshot + console errors when present)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              children: [
-                _MiniContextToggle(
-                  icon: _attachScreenshot
-                      ? Icons.add_a_photo
-                      : Icons.add_a_photo_outlined,
-                  label: _attachScreenshot ? 'Screenshot on' : 'No screenshot',
-                  active: _attachScreenshot,
-                  onTap: () =>
-                      setState(() => _attachScreenshot = !_attachScreenshot),
+          if (_capturedScreenshot != null) ...[
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(10),
+                      child: Image.memory(
+                        _capturedScreenshot!,
+                        width: 60,
+                        height: 60,
+                        fit: BoxFit.cover,
+                      ),
+                    ),
+                    Positioned(
+                      top: -4,
+                      right: -4,
+                      child: InkWell(
+                        key: const ValueKey('browser_screenshot_remove'),
+                        onTap: () => setState(() => _capturedScreenshot = null),
+                        child: Container(
+                          padding: const EdgeInsets.all(2),
+                          decoration: BoxDecoration(
+                            color: theme.colorScheme.surface,
+                            shape: BoxShape.circle,
+                            border: Border.all(color: theme.dividerColor),
+                          ),
+                          child: const Icon(Icons.close_rounded, size: 14),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-                if (errCount > 0)
+              ),
+            ),
+          ],
+          if (errCount > 0)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
                   _MiniContextToggle(
                     icon: Icons.error_outline,
                     label: _attachConsoleErrors
@@ -1142,57 +1077,93 @@ class _BrowserTabState extends State<BrowserTab> {
                       () => _attachConsoleErrors = !_attachConsoleErrors,
                     ),
                   ),
-              ],
+                ],
+              ),
             ),
-          ),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Expanded(
-                child: TextField(
-                  key: const ValueKey('browser_fix_input'),
-                  controller: _fixCtrl,
-                  minLines: 1,
-                  maxLines: 3,
-                  textInputAction: TextInputAction.send,
-                  onSubmitted: (_) => _submitCorrection(),
-                  decoration: InputDecoration(
-                    isDense: true,
-                    fillColor: theme.scaffoldBackgroundColor,
-                    hintText: sel != null
-                        ? 'Describe change for selected element...'
-                        : 'Tell AI what to adjust on this page...',
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 11,
-                    ),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(22),
+          Container(
+            padding: const EdgeInsets.symmetric(
+              horizontal: HippoSpacing.s8,
+              vertical: 6,
+            ),
+            decoration: BoxDecoration(
+              color: theme.scaffoldBackgroundColor,
+              borderRadius: BorderRadius.circular(26),
+              border: Border.all(color: theme.dividerColor),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                IconButton(
+                  key: const ValueKey('browser_screenshot_btn'),
+                  tooltip: 'Capture screenshot',
+                  onPressed: _capturingScreenshot
+                      ? null
+                      : _captureAndAttachScreenshot,
+                  icon: _capturingScreenshot
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : Icon(
+                          _capturedScreenshot != null
+                              ? Icons.add_a_photo
+                              : Icons.add_a_photo_outlined,
+                          size: 20,
+                          color: _capturedScreenshot != null
+                              ? theme.colorScheme.primary
+                              : null,
+                        ),
+                ),
+                Expanded(
+                  child: TextField(
+                    key: const ValueKey('browser_fix_input'),
+                    controller: _fixCtrl,
+                    minLines: 1,
+                    maxLines: 5,
+                    textInputAction: TextInputAction.send,
+                    onSubmitted: (_) => _submitCorrection(),
+                    decoration: InputDecoration(
+                      hintText: sel != null
+                          ? 'Describe change for selected element...'
+                          : 'Tell AI what to adjust on this page...',
+                      border: InputBorder.none,
+                      enabledBorder: InputBorder.none,
+                      focusedBorder: InputBorder.none,
+                      filled: false,
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: HippoSpacing.s8,
+                        vertical: 10,
+                      ),
                     ),
                   ),
                 ),
-              ),
-              const SizedBox(width: 8),
-              SizedBox(
-                width: 44,
-                height: 44,
-                child: IconButton.filled(
-                  key: const ValueKey('browser_fix_send'),
-                  tooltip: 'Send correction to AI',
-                  onPressed: _sendingFix ? null : () => _submitCorrection(),
-                  icon: _sendingFix
-                      ? SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: theme.colorScheme.onPrimary,
-                          ),
-                        )
-                      : const Icon(Icons.arrow_upward_rounded, size: 20),
+                ValueListenableBuilder<TextEditingValue>(
+                  valueListenable: _fixCtrl,
+                  builder: (_, val, _) {
+                    final canSend =
+                        !_sendingFix &&
+                        (val.text.trim().isNotEmpty ||
+                            _capturedScreenshot != null);
+                    return IconButton.filled(
+                      key: const ValueKey('browser_fix_send'),
+                      tooltip: 'Send correction to AI',
+                      onPressed: canSend ? () => _submitCorrection() : null,
+                      icon: _sendingFix
+                          ? SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: theme.colorScheme.onPrimary,
+                              ),
+                            )
+                          : const Icon(Icons.arrow_upward_rounded, size: 20),
+                    );
+                  },
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ],
       ),
@@ -1707,6 +1678,341 @@ class _BrowserConsoleSheetState extends State<_BrowserConsoleSheet> {
                     ),
                   ],
                 ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// Modal bottom sheet for selecting or entering a workstation preview port.
+class _PortPickerSheet extends StatefulWidget {
+  final HippoClient client;
+  final int fallbackPort;
+  final List<int> commonPorts;
+
+  const _PortPickerSheet({
+    required this.client,
+    required this.fallbackPort,
+    required this.commonPorts,
+  });
+
+  @override
+  State<_PortPickerSheet> createState() => _PortPickerSheetState();
+}
+
+class _PortPickerSheetState extends State<_PortPickerSheet> {
+  late final TextEditingController _portCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _portCtrl = TextEditingController(
+      text: '${widget.client.selectedPreviewPort ?? widget.fallbackPort}',
+    );
+  }
+
+  @override
+  void dispose() {
+    _portCtrl.dispose();
+    super.dispose();
+  }
+
+  void _selectAndClose(int port) {
+    widget.client.selectPreviewPort(port);
+    Navigator.of(context).pop();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = widget.client;
+    return ListenableBuilder(
+      listenable: c.browserNotifier,
+      builder: (ctx, _) {
+        final theme = Theme.of(ctx);
+        final discovered = c.previewPorts;
+        final activePort = c.selectedPreviewPort ?? widget.fallbackPort;
+        return SafeArea(
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(
+              HippoSpacing.s16,
+              HippoSpacing.s16,
+              HippoSpacing.s16,
+              HippoSpacing.s16 + MediaQuery.of(ctx).viewInsets.bottom,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Center(
+                  child: Container(
+                    width: 36,
+                    height: 4,
+                    margin: const EdgeInsets.only(bottom: HippoSpacing.s16),
+                    decoration: BoxDecoration(
+                      color: theme.colorScheme.onSurface.withValues(alpha: 0.2),
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                Row(
+                  children: [
+                    Text(
+                      'Workstation Preview Port',
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const Spacer(),
+                    IconButton(
+                      tooltip: 'Refresh active ports',
+                      icon: c.previewPortsLoading
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.refresh),
+                      onPressed: () => c.loadPreviewPorts(),
+                    ),
+                  ],
+                ),
+                Text(
+                  'Tunneled end-to-end over ChaCha20-Poly1305 to 127.0.0.1 only.',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurface.withValues(alpha: 0.65),
+                  ),
+                ),
+                const SizedBox(height: HippoSpacing.s16),
+                if (discovered.isNotEmpty) ...[
+                  Text(
+                    'DETECTED DEV SERVERS',
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      letterSpacing: 0.6,
+                      color: theme.colorScheme.onSurface.withValues(
+                        alpha: 0.55,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: HippoSpacing.s8),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 200),
+                    child: ListView(
+                      shrinkWrap: true,
+                      children: [
+                        for (final p in discovered)
+                          ListTile(
+                            dense: true,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            leading: const Icon(Icons.lan_outlined, size: 18),
+                            title: Text(p.label),
+                            trailing: activePort == p.port
+                                ? Icon(
+                                    Icons.check,
+                                    size: 18,
+                                    color: theme.colorScheme.primary,
+                                  )
+                                : null,
+                            onTap: () => _selectAndClose(p.port),
+                          ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: HippoSpacing.s8),
+                ],
+                Wrap(
+                  spacing: HippoSpacing.s8,
+                  runSpacing: HippoSpacing.s8,
+                  children: [
+                    for (final p in widget.commonPorts)
+                      ChoiceChip(
+                        label: Text(':$p'),
+                        selected: activePort == p,
+                        onSelected: (_) => _selectAndClose(p),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: HippoSpacing.s16),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _portCtrl,
+                        keyboardType: TextInputType.number,
+                        inputFormatters: [
+                          FilteringTextInputFormatter.digitsOnly,
+                        ],
+                        decoration: const InputDecoration(
+                          labelText: 'Custom localhost port',
+                          hintText: '5173',
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: HippoSpacing.s8),
+                    FilledButton(
+                      onPressed: () {
+                        final parsed = int.tryParse(_portCtrl.text.trim());
+                        if (parsed != null && parsed >= 1 && parsed <= 65535) {
+                          _selectAndClose(parsed);
+                        }
+                      },
+                      child: const Text('Connect'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// Modal bottom sheet allowing the user to send browser feedback to a new chat
+/// or an existing chat session.
+class _SendTargetSheet extends StatelessWidget {
+  final HippoClient client;
+
+  const _SendTargetSheet({required this.client});
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: client.chatPickerNotifier,
+      builder: (ctx, _) {
+        final theme = Theme.of(ctx);
+        final convs = client.orderedConversations;
+        return SafeArea(
+          child: Padding(
+            padding: HippoSpacing.p16,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Center(
+                  child: Container(
+                    width: 36,
+                    height: 4,
+                    margin: const EdgeInsets.only(bottom: HippoSpacing.s16),
+                    decoration: BoxDecoration(
+                      color: theme.colorScheme.onSurface.withValues(alpha: 0.2),
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                Text(
+                  'Send to Chat',
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Choose a previous session or start a fresh chat.',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurface.withValues(alpha: 0.65),
+                  ),
+                ),
+                const SizedBox(height: HippoSpacing.s16),
+                ListTile(
+                  key: const ValueKey('browser_send_new_chat'),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    side: BorderSide(
+                      color: theme.colorScheme.primary.withValues(alpha: 0.35),
+                    ),
+                  ),
+                  tileColor: theme.colorScheme.primary.withValues(alpha: 0.08),
+                  leading: Icon(
+                    Icons.add_comment_outlined,
+                    color: theme.colorScheme.primary,
+                  ),
+                  title: Text(
+                    'Create New Chat',
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      color: theme.colorScheme.primary,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  subtitle: const Text(
+                    'Start a new session with this feedback',
+                  ),
+                  onTap: () => Navigator.of(
+                    ctx,
+                  ).pop((isNew: true, conversationId: null)),
+                ),
+                if (convs.isNotEmpty) ...[
+                  const SizedBox(height: HippoSpacing.s16),
+                  Text(
+                    'PREVIOUS SESSIONS',
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      letterSpacing: 0.6,
+                      color: theme.colorScheme.onSurface.withValues(
+                        alpha: 0.55,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: HippoSpacing.s8),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 280),
+                    child: ListView.separated(
+                      shrinkWrap: true,
+                      itemCount: convs.length,
+                      separatorBuilder: (_, _) =>
+                          Divider(height: 1, color: theme.dividerColor),
+                      itemBuilder: (_, idx) {
+                        final conv = convs[idx];
+                        final isCurrent =
+                            client.activeConversationId == conv.id;
+                        return ListTile(
+                          key: ValueKey('browser_send_session_${conv.id}'),
+                          dense: true,
+                          leading: AdapterLogo(
+                            adapterId: conv.adapter,
+                            size: 24,
+                          ),
+                          title: Text(
+                            conv.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          subtitle: Text(
+                            '${conv.adapter} • ${conv.messageCount} ${conv.messageCount == 1 ? 'turn' : 'turns'}',
+                          ),
+                          trailing: isCurrent
+                              ? Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 3,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: theme.colorScheme.primary.withValues(
+                                      alpha: 0.12,
+                                    ),
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                  child: Text(
+                                    'Current',
+                                    style: theme.textTheme.labelSmall?.copyWith(
+                                      color: theme.colorScheme.primary,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                )
+                              : null,
+                          onTap: () => Navigator.of(
+                            ctx,
+                          ).pop((isNew: false, conversationId: conv.id)),
+                        );
+                      },
+                    ),
+                  ),
+                ],
               ],
             ),
           ),

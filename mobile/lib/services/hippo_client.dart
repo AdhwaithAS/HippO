@@ -2091,6 +2091,7 @@ class HippoClient extends ChangeNotifier {
     String? adapterOverride,
     String? modelOverride,
     bool useModelOverride = false,
+    String? conversationIdOverride,
     List<PromptImageAttachment> images = const [],
     List<PromptFileAttachment> files = const [],
   }) async {
@@ -2098,16 +2099,17 @@ class HippoClient extends ChangeNotifier {
     if (wsId == null) return;
     final effectiveAdapter = adapterOverride ?? selectedAdapterId;
     final effectiveModel = useModelOverride ? modelOverride : selectedModel;
+    final effectiveConvId = conversationIdOverride ?? activeConversationId;
     final reqId = _uuid.v4();
     _pendingRequestSettings[reqId] = (
       adapter: effectiveAdapter,
       model: effectiveModel,
       mode: approvalMode,
     );
-    if (activeConversationId != null) {
+    if (effectiveConvId != null) {
       unawaited(
         _saveSessionSettings(
-          activeConversationId!,
+          effectiveConvId,
           adapter: effectiveAdapter,
           model: effectiveModel,
           mode: approvalMode,
@@ -2136,7 +2138,7 @@ class HippoClient extends ChangeNotifier {
       'workspace_id': wsId,
       'adapter': effectiveAdapter,
       'model': effectiveModel,
-      'conversation_id': activeConversationId,
+      'conversation_id': effectiveConvId,
       'prompt': prompt,
       'mode': approvalMode.wireValue,
       'include_ide_context': includeIdeContext,
@@ -2241,9 +2243,19 @@ class HippoClient extends ChangeNotifier {
     Map<String, dynamic>? selectedElement,
     List<String> consoleLogs = const [],
     Uint8List? screenshotPng,
+    bool newChat = false,
+    String? targetConversationId,
   }) async {
     final trimmed = prompt.trim();
-    if (trimmed.isEmpty) return;
+    final hasScreenshot = screenshotPng != null && screenshotPng.isNotEmpty;
+    if (trimmed.isEmpty && !hasScreenshot) return;
+
+    if (newChat) {
+      await startNewChat();
+    } else if (targetConversationId != null &&
+        targetConversationId != activeConversationId) {
+      await loadConversation(targetConversationId);
+    }
 
     final buf = StringBuffer();
     buf.writeln('[Browser Preview Feedback]');
@@ -2266,11 +2278,13 @@ class HippoClient extends ChangeNotifier {
         buf.writeln('  - $line');
       }
     }
-    buf.writeln();
-    buf.write(trimmed);
+    if (trimmed.isNotEmpty) {
+      buf.writeln();
+      buf.write(trimmed);
+    }
 
     final images = <PromptImageAttachment>[
-      if (screenshotPng != null && screenshotPng.isNotEmpty)
+      if (hasScreenshot)
         PromptImageAttachment(
           filename: 'browser-preview.png',
           mimeType: 'image/png',
@@ -2289,7 +2303,13 @@ class HippoClient extends ChangeNotifier {
       return;
     }
 
-    await runPrompt(buf.toString(), selectedSafetyMode, true, images: images);
+    await runPrompt(
+      buf.toString(),
+      selectedSafetyMode,
+      true,
+      conversationIdOverride: newChat ? null : targetConversationId,
+      images: images,
+    );
   }
 
   Future<void> cancelActiveJob() async {

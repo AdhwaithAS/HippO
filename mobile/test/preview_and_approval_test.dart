@@ -301,5 +301,127 @@ void main() {
         );
       },
     );
+
+    testWidgets('port picker sheet selects port and closes cleanly', (
+      tester,
+    ) async {
+      final sent = <Map<String, dynamic>>[];
+      final client = _makeClient(sent);
+      addTearDown(client.dispose);
+      client.selectedPreviewPort = 5173;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: BrowserTab(client: client)),
+        ),
+      );
+
+      await tester.tap(find.byKey(const ValueKey('browser_port_chip')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('Workstation Preview Port'), findsOneWidget);
+
+      await tester.tap(find.text(':3000'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(client.selectedPreviewPort, 3000);
+      expect(find.text(':3000'), findsOneWidget);
+    });
+
+    testWidgets('send prompts user to choose new chat or previous session', (
+      tester,
+    ) async {
+      final sent = <Map<String, dynamic>>[];
+      final client = _makeClient(sent);
+      addTearDown(client.dispose);
+      client.selectedWorkspaceId = 'ws-1';
+      client.selectedAdapterId = 'agy';
+      client.selectedPreviewPort = 5173;
+      client.conversations = [
+        ConversationSummary(
+          id: 'conv-1',
+          workspaceId: 'ws-1',
+          adapter: 'claude',
+          title: 'Landing page tweaks',
+          updatedAt: 1700000000,
+          messageCount: 4,
+        ),
+      ];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: BrowserTab(client: client)),
+        ),
+      );
+
+      expect(
+        find.byKey(const ValueKey('browser_screenshot_btn')),
+        findsOneWidget,
+      );
+
+      await tester.enterText(
+        find.byKey(const ValueKey('browser_fix_input')),
+        'Fix header spacing',
+      );
+      await tester.pump();
+
+      await tester.tap(find.byKey(const ValueKey('browser_fix_send')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Send to Chat'), findsOneWidget);
+      expect(find.text('Create New Chat'), findsOneWidget);
+      expect(find.text('Landing page tweaks'), findsOneWidget);
+
+      await tester.tap(
+        find.byKey(const ValueKey('browser_send_session_conv-1')),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      final loadMsg = sent.lastWhere((m) => m['type'] == 'load_conversation');
+      expect(loadMsg['conversation_id'], 'conv-1');
+
+      final runMsg = sent.lastWhere((m) => m['type'] == 'run_prompt');
+      expect(runMsg['conversation_id'], 'conv-1');
+      expect(runMsg['prompt'], contains('Fix header spacing'));
+    });
+
+    testWidgets(
+      'send to new chat resets session before dispatching correction',
+      (tester) async {
+        final sent = <Map<String, dynamic>>[];
+        final client = _makeClient(sent);
+        addTearDown(client.dispose);
+        client.selectedWorkspaceId = 'ws-1';
+        client.selectedAdapterId = 'agy';
+        client.selectedPreviewPort = 5173;
+        client.activeConversationId = 'conv-1';
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(body: BrowserTab(client: client)),
+          ),
+        );
+
+        await tester.enterText(
+          find.byKey(const ValueKey('browser_fix_input')),
+          'Start fresh here',
+        );
+        await tester.pump();
+
+        await tester.tap(find.byKey(const ValueKey('browser_fix_send')));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const ValueKey('browser_send_new_chat')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(sent.any((m) => m['type'] == 'reset_session'), isTrue);
+        final runMsg = sent.lastWhere((m) => m['type'] == 'run_prompt');
+        expect(runMsg['conversation_id'], isNull);
+        expect(runMsg['prompt'], contains('Start fresh here'));
+      },
+    );
   });
 }
