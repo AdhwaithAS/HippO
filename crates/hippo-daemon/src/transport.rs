@@ -10,7 +10,7 @@ use crate::{
     store::Store,
     workspace::{
         git_commit_file_diff, git_diff, git_history, git_working_file_diff, list_tree,
-        read_file_checked, write_file_optimistic,
+        read_file_bytes_checked, read_file_checked, write_file_optimistic,
     },
 };
 use axum::{
@@ -940,6 +940,34 @@ async fn handle_rpc(state: &DaemonState, msg: ClientMessage) -> Vec<HostMessage>
                     sha256,
                     dirty_in_ide: dirty,
                     truncated,
+                }],
+                Err(e) => vec![*e],
+            }
+        }
+        ClientMessage::ReadFileBytes {
+            workspace_id,
+            path,
+            offset,
+            limit,
+        } => {
+            let Some(ws) = state.find_workspace(&workspace_id).await else {
+                return vec![err_msg(None, ErrorCode::NotFound, "unknown workspace")];
+            };
+            let p_clone = path.clone();
+            match run_blocking_ws(move || {
+                read_file_bytes_checked(&ws.root_path, &p_clone, offset, limit)
+            })
+            .await
+            {
+                Ok(chunk) => vec![HostMessage::FileBytes {
+                    workspace_id,
+                    path,
+                    offset: chunk.offset,
+                    total_bytes: chunk.total_bytes,
+                    data_b64: chunk.data_b64,
+                    mime_type: chunk.mime_type,
+                    sha256: chunk.sha256,
+                    eof: chunk.eof,
                 }],
                 Err(e) => vec![*e],
             }

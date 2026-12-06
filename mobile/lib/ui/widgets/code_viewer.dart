@@ -7,6 +7,7 @@ import '../../theme/hippo_theme.dart';
 import 'diff_viewer.dart';
 import 'hippo_shared_widgets.dart';
 import 'markdown_message_body.dart';
+import 'media_viewer.dart';
 import 'syntax_highlighter.dart';
 
 String formatByteSize(int bytes) {
@@ -222,15 +223,27 @@ class _FilesAndCodeAreaState extends State<_FilesAndCodeArea> {
   Widget build(BuildContext context) {
     final c = widget.client;
     if (c.openFile != null || c.fileLoading) {
+      void goBackToTree() {
+        final currentPath = c.openFile?.path;
+        c.closeOpenFile();
+        if (currentPath != null) {
+          c.loadTree(parentDirPath(currentPath));
+        }
+      }
+
+      if (!c.fileLoading && c.openFile != null) {
+        final open = c.openFile!;
+        if (open.viewKind == FileViewKind.image) {
+          return ImageFileViewer(client: c, file: open, onBack: goBackToTree);
+        }
+        if (open.viewKind == FileViewKind.video) {
+          return VideoFileViewer(client: c, file: open, onBack: goBackToTree);
+        }
+      }
+
       return _CodeFileViewer(
         client: c,
-        onBackToTree: () {
-          final currentPath = c.openFile?.path;
-          c.closeOpenFile();
-          if (currentPath != null) {
-            c.loadTree(parentDirPath(currentPath));
-          }
-        },
+        onBackToTree: goBackToTree,
         onOpenDiff: widget.onOpenDiffForFile,
       );
     }
@@ -468,6 +481,46 @@ class _FileTreeBrowser extends StatelessWidget {
                                 client.readFile(entry.path);
                               }
                             },
+                            onMenuAction: entry.isDir
+                                ? null
+                                : (action) {
+                                    switch (action) {
+                                      case 'view_image':
+                                        client.readFile(
+                                          entry.path,
+                                          viewKind: FileViewKind.image,
+                                        );
+                                      case 'view_video':
+                                        client.readFile(
+                                          entry.path,
+                                          viewKind: FileViewKind.video,
+                                        );
+                                      case 'view_code':
+                                        client.readFile(
+                                          entry.path,
+                                          viewKind: FileViewKind.code,
+                                        );
+                                      case 'download':
+                                        triggerFileDownload(
+                                          context,
+                                          client,
+                                          entry.path,
+                                        );
+                                      case 'copy_path':
+                                        Clipboard.setData(
+                                          ClipboardData(text: entry.path),
+                                        );
+                                        ScaffoldMessenger.of(
+                                          context,
+                                        ).showSnackBar(
+                                          SnackBar(
+                                            content: Text(
+                                              'Copied ${entry.path}',
+                                            ),
+                                          ),
+                                        );
+                                    }
+                                  },
                           );
                         },
                       ),
@@ -589,22 +642,31 @@ class _TreeEntryTile extends StatelessWidget {
   final TreeEntry entry;
   final String? gitStatus;
   final VoidCallback onTap;
+  final ValueChanged<String>? onMenuAction;
 
   const _TreeEntryTile({
     required this.entry,
     required this.gitStatus,
     required this.onTap,
+    this.onMenuAction,
   });
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final mediaKind = entry.isDir
+        ? FileViewKind.code
+        : detectFileViewKind(entry.name);
     final meta = entry.isDir ? null : languageMetaForPath(entry.name);
-    final badgeColor = meta?.accentFor(theme.brightness);
+    final badgeColor = switch (mediaKind) {
+      FileViewKind.image => theme.colorScheme.tertiary,
+      FileViewKind.video => theme.colorScheme.secondary,
+      FileViewKind.code => meta?.accentFor(theme.brightness),
+    };
 
     return ListTile(
       dense: true,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+      contentPadding: EdgeInsets.fromLTRB(14, 2, entry.isDir ? 14 : 4, 2),
       leading: entry.isDir
           ? Container(
               width: 30,
@@ -628,15 +690,19 @@ class _TreeEntryTile extends StatelessWidget {
                 borderRadius: BorderRadius.circular(8),
                 border: Border.all(color: badgeColor.withValues(alpha: 0.28)),
               ),
-              child: Text(
-                meta!.badge,
-                style: TextStyle(
-                  fontFamily: 'monospace',
-                  fontSize: 10,
-                  fontWeight: FontWeight.w700,
-                  color: badgeColor,
-                ),
-              ),
+              child: mediaKind == FileViewKind.image
+                  ? Icon(Icons.image_outlined, size: 16, color: badgeColor)
+                  : mediaKind == FileViewKind.video
+                  ? Icon(Icons.videocam_outlined, size: 16, color: badgeColor)
+                  : Text(
+                      meta!.badge,
+                      style: TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        color: badgeColor,
+                      ),
+                    ),
             ),
       title: Text(
         entry.name,
@@ -660,6 +726,58 @@ class _TreeEntryTile extends StatelessWidget {
                 fontFamily: 'monospace',
                 color: theme.colorScheme.onSurface.withValues(alpha: 0.55),
               ),
+            ),
+          if (!entry.isDir && onMenuAction != null)
+            PopupMenuButton<String>(
+              icon: Icon(
+                Icons.more_vert,
+                size: 18,
+                color: theme.colorScheme.onSurface.withValues(alpha: 0.65),
+              ),
+              tooltip: 'File actions',
+              onSelected: onMenuAction,
+              itemBuilder: (_) => const [
+                PopupMenuItem(
+                  value: 'view_image',
+                  child: ListTile(
+                    dense: true,
+                    leading: Icon(Icons.image_outlined, size: 18),
+                    title: Text('View as image'),
+                  ),
+                ),
+                PopupMenuItem(
+                  value: 'view_video',
+                  child: ListTile(
+                    dense: true,
+                    leading: Icon(Icons.videocam_outlined, size: 18),
+                    title: Text('View as video'),
+                  ),
+                ),
+                PopupMenuItem(
+                  value: 'view_code',
+                  child: ListTile(
+                    dense: true,
+                    leading: Icon(Icons.code, size: 18),
+                    title: Text('View as code'),
+                  ),
+                ),
+                PopupMenuItem(
+                  value: 'download',
+                  child: ListTile(
+                    dense: true,
+                    leading: Icon(Icons.download_outlined, size: 18),
+                    title: Text('Download file'),
+                  ),
+                ),
+                PopupMenuItem(
+                  value: 'copy_path',
+                  child: ListTile(
+                    dense: true,
+                    leading: Icon(Icons.link, size: 18),
+                    title: Text('Copy relative path'),
+                  ),
+                ),
+              ],
             ),
           if (entry.isDir)
             Icon(
@@ -1276,11 +1394,41 @@ class _CodeFileViewerState extends State<_CodeFileViewer> {
                         _openGoToLineDialog();
                       case 'diff':
                         widget.onOpenDiff();
+                      case 'view_image':
+                        c.readFile(file.path, viewKind: FileViewKind.image);
+                      case 'view_video':
+                        c.readFile(file.path, viewKind: FileViewKind.video);
+                      case 'download':
+                        triggerFileDownload(context, c, file.path);
                       case 'refresh':
                         c.readFile(file.path);
                     }
                   },
                   itemBuilder: (_) => const [
+                    PopupMenuItem(
+                      value: 'download',
+                      child: ListTile(
+                        dense: true,
+                        leading: Icon(Icons.download_outlined, size: 18),
+                        title: Text('Download file'),
+                      ),
+                    ),
+                    PopupMenuItem(
+                      value: 'view_image',
+                      child: ListTile(
+                        dense: true,
+                        leading: Icon(Icons.image_outlined, size: 18),
+                        title: Text('View as image'),
+                      ),
+                    ),
+                    PopupMenuItem(
+                      value: 'view_video',
+                      child: ListTile(
+                        dense: true,
+                        leading: Icon(Icons.videocam_outlined, size: 18),
+                        title: Text('View as video'),
+                      ),
+                    ),
                     PopupMenuItem(
                       value: 'copy_all',
                       child: ListTile(

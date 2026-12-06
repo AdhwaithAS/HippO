@@ -274,6 +274,14 @@ pub enum ClientMessage {
         workspace_id: String,
         path: String,
     },
+    ReadFileBytes {
+        workspace_id: String,
+        path: String,
+        #[serde(default)]
+        offset: u64,
+        #[serde(default)]
+        limit: Option<u32>,
+    },
     WriteFile {
         workspace_id: String,
         path: String,
@@ -396,6 +404,16 @@ pub enum HostMessage {
         sha256: String,
         dirty_in_ide: bool,
         truncated: bool,
+    },
+    FileBytes {
+        workspace_id: String,
+        path: String,
+        offset: u64,
+        total_bytes: u64,
+        data_b64: String,
+        mime_type: String,
+        sha256: String,
+        eof: bool,
     },
     FileWriteResult {
         workspace_id: String,

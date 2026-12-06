@@ -1,16 +1,19 @@
 use anyhow::{anyhow, Result};
+use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use hippo_proto::{ErrorCode, GitChangedFile, GitCommitSummary, TreeEntry};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     fs,
-    io::{Read, Write},
+    io::{Read, Seek, SeekFrom, Write},
     path::{Component, Path, PathBuf},
 };
 use uuid::Uuid;
 
 const MAX_READ_BYTES: usize = 512 * 1024;
 const MAX_HASH_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_BINARY_FILE_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_BINARY_CHUNK_BYTES: usize = 1_500_000;
 const MAX_WRITE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_DIFF_BYTES: usize = 1024 * 1024;
 const MAX_UNTRACKED_DIFF_FILES: usize = 100;
@@ -276,6 +279,122 @@ pub fn read_file_checked(
         WorkspaceError::new(ErrorCode::InvalidRequest, "file is not valid UTF-8 text")
     })?;
     Ok((content, sha, truncated))
+}
+
+pub struct FileBytesChunk {
+    pub offset: u64,
+    pub total_bytes: u64,
+    pub data_b64: String,
+    pub mime_type: String,
+    pub sha256: String,
+    pub eof: bool,
+}
+
+pub fn guess_mime_type(rel_path: &str) -> &'static str {
+    let ext = Path::new(rel_path)
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("png") => "image/png",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("bmp") => "image/bmp",
+        Some("ico") => "image/x-icon",
+        Some("svg") => "image/svg+xml",
+        Some("mp4") | Some("m4v") => "video/mp4",
+        Some("webm") => "video/webm",
+        Some("mov") => "video/quicktime",
+        Some("mkv") => "video/x-matroska",
+        Some("avi") => "video/x-msvideo",
+        Some("3gp") => "video/3gpp",
+        Some("ogv") => "video/ogg",
+        Some("mp3") => "audio/mpeg",
+        Some("wav") => "audio/wav",
+        Some("ogg") => "audio/ogg",
+        Some("pdf") => "application/pdf",
+        Some("zip") => "application/zip",
+        Some("json") => "application/json",
+        Some("html") | Some("htm") => "text/html",
+        Some("css") => "text/css",
+        Some("js") | Some("mjs") => "application/javascript",
+        Some("txt") | Some("md") | Some("rs") | Some("dart") | Some("ts") | Some("tsx")
+        | Some("py") | Some("yaml") | Some("yml") | Some("toml") | Some("xml") | Some("csv") => {
+            "text/plain"
+        }
+        _ => "application/octet-stream",
+    }
+}
+
+pub fn read_file_bytes_checked(
+    workspace_root: &Path,
+    rel_path: &str,
+    offset: u64,
+    limit: Option<u32>,
+) -> std::result::Result<FileBytesChunk, WorkspaceError> {
+    let target = resolve_jailed_path(workspace_root, rel_path, true)?;
+    let meta = fs::symlink_metadata(&target)
+        .map_err(|e| WorkspaceError::new(ErrorCode::NotFound, e.to_string()))?;
+    if !meta.is_file() {
+        return Err(WorkspaceError::new(
+            ErrorCode::InvalidRequest,
+            "target is not a regular file",
+        ));
+    }
+    let total_bytes = meta.len();
+    if total_bytes > MAX_BINARY_FILE_BYTES {
+        return Err(WorkspaceError::new(
+            ErrorCode::InvalidRequest,
+            format!(
+                "file exceeds {} MB mobile binary read limit",
+                MAX_BINARY_FILE_BYTES / (1024 * 1024)
+            ),
+        ));
+    }
+
+    let chunk_limit = limit
+        .map(|v| v as usize)
+        .unwrap_or(MAX_BINARY_CHUNK_BYTES)
+        .clamp(1, MAX_BINARY_CHUNK_BYTES);
+
+    let mut file = open_regular_readonly(&target)
+        .map_err(|e| WorkspaceError::new(ErrorCode::NotFound, e.to_string()))?;
+
+    if offset >= total_bytes {
+        return Ok(FileBytesChunk {
+            offset,
+            total_bytes,
+            data_b64: String::new(),
+            mime_type: guess_mime_type(rel_path).to_string(),
+            sha256: String::new(),
+            eof: true,
+        });
+    }
+
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|e| WorkspaceError::new(ErrorCode::Internal, e.to_string()))?;
+
+    let mut chunk =
+        Vec::with_capacity((total_bytes.saturating_sub(offset) as usize).min(chunk_limit));
+    let mut limited = file.take(chunk_limit as u64);
+    limited
+        .read_to_end(&mut chunk)
+        .map_err(|e| WorkspaceError::new(ErrorCode::Internal, e.to_string()))?;
+
+    let mut hasher = Sha256::new();
+    hasher.update(&chunk);
+    let sha256 = format!("{:x}", hasher.finalize());
+    let eof = offset.saturating_add(chunk.len() as u64) >= total_bytes;
+
+    Ok(FileBytesChunk {
+        offset,
+        total_bytes,
+        data_b64: BASE64_STANDARD.encode(&chunk),
+        mime_type: guess_mime_type(rel_path).to_string(),
+        sha256,
+        eof,
+    })
 }
 
 pub fn write_file_optimistic(
@@ -1109,6 +1228,31 @@ mod tests {
         let new_sha =
             write_file_optimistic(dir.path(), "hello.txt", "v2", &sha, false, false).unwrap();
         assert_ne!(new_sha, sha);
+    }
+
+    #[test]
+    fn reads_binary_file_chunks_and_mime_types() {
+        let dir = tempfile::tempdir().unwrap();
+        let bytes: Vec<u8> = (0..5000u32).map(|i| (i % 251) as u8).collect();
+        fs::write(dir.path().join("clip.mp4"), &bytes).unwrap();
+
+        let first = read_file_bytes_checked(dir.path(), "clip.mp4", 0, Some(2048)).unwrap();
+        assert_eq!(first.total_bytes, 5000);
+        assert_eq!(first.offset, 0);
+        assert_eq!(first.mime_type, "video/mp4");
+        assert!(!first.eof);
+
+        let second = read_file_bytes_checked(dir.path(), "clip.mp4", 2048, Some(2048)).unwrap();
+        assert!(!second.eof);
+
+        let third = read_file_bytes_checked(dir.path(), "clip.mp4", 4096, Some(2048)).unwrap();
+        assert!(third.eof);
+
+        let mut reassembled = Vec::new();
+        for chunk in [&first, &second, &third] {
+            reassembled.extend_from_slice(&BASE64_STANDARD.decode(&chunk.data_b64).unwrap());
+        }
+        assert_eq!(reassembled, bytes);
     }
 
     #[cfg(unix)]

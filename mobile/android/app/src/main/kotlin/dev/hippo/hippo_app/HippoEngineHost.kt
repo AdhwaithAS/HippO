@@ -1,14 +1,17 @@
 package dev.hippo.hippo_app
 
 import android.app.Activity
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.Base64
@@ -29,6 +32,7 @@ object HippoEngineHost {
     private const val WORKER_CHANNEL = "dev.hippo.hippo_app/background_worker"
     private const val UPDATER_CHANNEL = "dev.hippo.hippo_app/app_updater"
     private const val MEDIA_CHANNEL = "dev.hippo.hippo_app/media_picker"
+    private const val FILE_SAVER_CHANNEL = "dev.hippo.hippo_app/file_saver"
     private const val PICK_IMAGE_REQ = 9001
     private const val PICK_FILE_REQ = 9002
     private const val MAX_FILE_BYTES = 2 * 1024 * 1024
@@ -388,6 +392,93 @@ object HippoEngineHost {
                     else -> result.notImplemented()
                 }
             }
+
+        MethodChannel(engine.dartExecutor.binaryMessenger, FILE_SAVER_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "saveFileFromPath" -> {
+                        val sourcePath = call.argument<String>("sourcePath")
+                        val rawName = call.argument<String>("filename")
+                        val mimeType = call.argument<String>("mimeType") ?: "application/octet-stream"
+                        if (sourcePath.isNullOrBlank() || rawName.isNullOrBlank()) {
+                            result.error("INVALID_ARG", "Missing sourcePath or filename", null)
+                            return@setMethodCallHandler
+                        }
+                        val safeName = File(rawName).name.ifBlank { "download.bin" }
+                        val sourceFile = File(sourcePath)
+                        if (!sourceFile.isFile) {
+                            result.error("NOT_FOUND", "Source file does not exist", null)
+                            return@setMethodCallHandler
+                        }
+                        val mainHandler = Handler(Looper.getMainLooper())
+                        Thread {
+                            try {
+                                val savedLabel = saveToDownloads(appCtx, sourceFile, safeName, mimeType)
+                                mainHandler.post { result.success(savedLabel) }
+                            } catch (t: Throwable) {
+                                mainHandler.post {
+                                    result.error("SAVE_ERROR", t.message ?: "Failed to save file", null)
+                                }
+                            }
+                        }.start()
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    private fun saveToDownloads(
+        context: Context,
+        sourceFile: File,
+        filename: String,
+        mimeType: String,
+    ): String {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val resolver = context.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, filename)
+                put(MediaStore.Downloads.MIME_TYPE, mimeType)
+                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/HippO")
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("Could not create download entry")
+            try {
+                resolver.openOutputStream(uri)?.use { out ->
+                    sourceFile.inputStream().use { input ->
+                        input.copyTo(out)
+                    }
+                } ?: throw IllegalStateException("Could not open download output stream")
+                val doneValues = ContentValues().apply {
+                    put(MediaStore.Downloads.IS_PENDING, 0)
+                }
+                resolver.update(uri, doneValues, null, null)
+                return "Downloads/HippO/$filename"
+            } catch (t: Throwable) {
+                resolver.delete(uri, null, null)
+                throw t
+            }
+        }
+
+        val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
+        if (!dir.exists()) dir.mkdirs()
+        var target = File(dir, filename)
+        if (target.exists()) {
+            val dot = filename.lastIndexOf('.')
+            val stem = if (dot > 0) filename.substring(0, dot) else filename
+            val ext = if (dot > 0) filename.substring(dot) else ""
+            var i = 1
+            while (target.exists()) {
+                target = File(dir, "$stem ($i)$ext")
+                i++
+            }
+        }
+        sourceFile.inputStream().use { input ->
+            target.outputStream().use { out ->
+                input.copyTo(out)
+            }
+        }
+        return target.absolutePath
     }
 
     @Synchronized

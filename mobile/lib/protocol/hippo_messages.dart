@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 enum ApprovalMode { readOnly, askBeforeWrite, autoSafe }
 
 extension ApprovalModeWire on ApprovalMode {
@@ -152,6 +154,72 @@ class PendingApproval {
   });
 }
 
+enum FileViewKind { code, image, video }
+
+const Set<String> _imageExtensions = {
+  'png',
+  'jpg',
+  'jpeg',
+  'gif',
+  'webp',
+  'bmp',
+  'ico',
+  'wbmp',
+};
+
+const Set<String> _videoExtensions = {
+  'mp4',
+  'm4v',
+  'mov',
+  'webm',
+  'mkv',
+  'avi',
+  '3gp',
+  'ts',
+  'flv',
+  'ogv',
+};
+
+String _lowerFileExtension(String path) {
+  final norm = path.replaceAll('\\', '/');
+  final name = norm.split('/').last.toLowerCase();
+  final dot = name.lastIndexOf('.');
+  return dot != -1 ? name.substring(dot + 1) : '';
+}
+
+FileViewKind detectFileViewKind(String path) {
+  final ext = _lowerFileExtension(path);
+  if (_imageExtensions.contains(ext)) return FileViewKind.image;
+  if (_videoExtensions.contains(ext)) return FileViewKind.video;
+  return FileViewKind.code;
+}
+
+String guessMimeTypeForPath(String path) {
+  return switch (_lowerFileExtension(path)) {
+    'png' => 'image/png',
+    'jpg' || 'jpeg' => 'image/jpeg',
+    'gif' => 'image/gif',
+    'webp' => 'image/webp',
+    'bmp' => 'image/bmp',
+    'ico' => 'image/x-icon',
+    'svg' => 'image/svg+xml',
+    'mp4' || 'm4v' => 'video/mp4',
+    'webm' => 'video/webm',
+    'mov' => 'video/quicktime',
+    'mkv' => 'video/x-matroska',
+    'avi' => 'video/x-msvideo',
+    '3gp' => 'video/3gpp',
+    'ogv' => 'video/ogg',
+    'pdf' => 'application/pdf',
+    'zip' => 'application/zip',
+    'json' => 'application/json',
+    'html' || 'htm' => 'text/html',
+    'css' => 'text/css',
+    'js' || 'mjs' => 'application/javascript',
+    _ => 'application/octet-stream',
+  };
+}
+
 class FileSnapshot {
   final String workspaceId;
   final String path;
@@ -159,6 +227,10 @@ class FileSnapshot {
   final String sha256;
   final bool dirtyInIde;
   final bool truncated;
+  final FileViewKind viewKind;
+  final Uint8List? binaryBytes;
+  final String? mimeType;
+  final int? totalBytes;
 
   FileSnapshot({
     required this.workspaceId,
@@ -167,7 +239,44 @@ class FileSnapshot {
     required this.sha256,
     required this.dirtyInIde,
     required this.truncated,
+    this.viewKind = FileViewKind.code,
+    this.binaryBytes,
+    this.mimeType,
+    this.totalBytes,
   });
+}
+
+class FileBytesChunk {
+  final String workspaceId;
+  final String path;
+  final int offset;
+  final int totalBytes;
+  final String dataB64;
+  final String mimeType;
+  final String sha256;
+  final bool eof;
+
+  FileBytesChunk({
+    required this.workspaceId,
+    required this.path,
+    required this.offset,
+    required this.totalBytes,
+    required this.dataB64,
+    required this.mimeType,
+    required this.sha256,
+    required this.eof,
+  });
+
+  factory FileBytesChunk.fromJson(Map<String, dynamic> j) => FileBytesChunk(
+    workspaceId: j['workspace_id'] as String,
+    path: j['path'] as String,
+    offset: (j['offset'] as num?)?.toInt() ?? 0,
+    totalBytes: (j['total_bytes'] as num?)?.toInt() ?? 0,
+    dataB64: (j['data_b64'] as String?) ?? '',
+    mimeType: (j['mime_type'] as String?) ?? 'application/octet-stream',
+    sha256: (j['sha256'] as String?) ?? '',
+    eof: j['eof'] as bool? ?? true,
+  );
 }
 
 class ConversationSummary {

@@ -130,6 +130,7 @@ class HippoClient extends ChangeNotifier {
   final ResetAlertScheduler _alerts;
   final BiometricGuard _biometrics;
   final BackgroundWorkerController _worker;
+  final FileSaver _fileSaver;
   final bool _allowLoopback;
   final _uuid = const Uuid();
   bool _manualDisconnect = false;
@@ -249,6 +250,9 @@ class HippoClient extends ChangeNotifier {
   int? selectedPreviewPort;
   int previewReloadSeq = 0;
   final Map<String, Completer<ProxyHttpResponse>> _pendingProxyRequests = {};
+  final Map<String, Completer<FileBytesChunk>> _pendingFileBytesRequests = {};
+  String? downloadingFilePath;
+  double? fileDownloadProgress;
 
   @visibleForTesting
   void Function(Map<String, dynamic>)? debugOnSendRpc;
@@ -328,11 +332,13 @@ class HippoClient extends ChangeNotifier {
     ResetAlertScheduler? alerts,
     BiometricGuard? biometrics,
     BackgroundWorkerController? worker,
+    FileSaver? fileSaver,
     bool allowLoopback = false,
   }) : _kv = store ?? SecureKeyValueStore(),
        _alerts = alerts ?? LocalResetAlertScheduler(),
        _biometrics = biometrics ?? LocalBiometricGuard(),
        _worker = worker ?? LocalBackgroundWorkerController(),
+       _fileSaver = fileSaver ?? LocalFileSaver(),
        _allowLoopback = allowLoopback;
 
   @override
@@ -1407,8 +1413,17 @@ class HippoClient extends ChangeNotifier {
           sha256: msg['sha256'] as String,
           dirtyInIde: msg['dirty_in_ide'] as bool? ?? false,
           truncated: msg['truncated'] as bool? ?? false,
+          viewKind: FileViewKind.code,
         );
         _emitDomains(code: true);
+        break;
+      case 'file_bytes':
+        final chunk = FileBytesChunk.fromJson(msg);
+        final key = '${chunk.workspaceId}\x00${chunk.path}\x00${chunk.offset}';
+        final completer = _pendingFileBytesRequests.remove(key);
+        if (completer != null && !completer.isCompleted) {
+          completer.complete(chunk);
+        }
         break;
       case 'file_write_result':
         lastCodeError = null;
@@ -1660,6 +1675,7 @@ class HippoClient extends ChangeNotifier {
         fileLoading = false;
         gitHistoryLoading = false;
         loadingDiffFileKey = null;
+        _failPendingFileBytesRequests('$errCode: $errMsg');
         if (errCode == 'dirty_buffer_conflict' ||
             errCode == 'hash_mismatch' ||
             errCode == 'path_forbidden') {
@@ -2183,7 +2199,19 @@ class HippoClient extends ChangeNotifier {
     });
   }
 
+  void _failPendingFileBytesRequests(String reason) {
+    if (_pendingFileBytesRequests.isEmpty) return;
+    final entries = _pendingFileBytesRequests.entries.toList();
+    _pendingFileBytesRequests.clear();
+    for (final entry in entries) {
+      if (!entry.value.isCompleted) {
+        entry.value.completeError(StateError(reason));
+      }
+    }
+  }
+
   void _failPendingProxyRequests(String reason) {
+    _failPendingFileBytesRequests(reason);
     if (_pendingProxyRequests.isEmpty) return;
     final entries = _pendingProxyRequests.entries.toList();
     _pendingProxyRequests.clear();
@@ -2400,9 +2428,15 @@ class HippoClient extends ChangeNotifier {
     String path, {
     int? targetLine,
     int? targetEndLine,
+    FileViewKind? viewKind,
   }) async {
     final wsId = selectedWorkspaceId;
     if (wsId == null) return;
+    final resolvedKind = viewKind ?? detectFileViewKind(path);
+    if (resolvedKind != FileViewKind.code) {
+      await readMediaFile(path, viewKind: resolvedKind);
+      return;
+    }
     openFileTargetLine = targetLine;
     openFileTargetEndLine = targetEndLine;
     lastCodeError = null;
@@ -2411,6 +2445,170 @@ class HippoClient extends ChangeNotifier {
       _emitDomains(code: true);
     }
     await sendRpc({'type': 'read_file', 'workspace_id': wsId, 'path': path});
+  }
+
+  Future<void> readMediaFile(
+    String path, {
+    required FileViewKind viewKind,
+  }) async {
+    final wsId = selectedWorkspaceId;
+    if (wsId == null) return;
+    openFileTargetLine = null;
+    openFileTargetEndLine = null;
+    lastCodeError = null;
+    fileLoading = true;
+    _emitDomains(code: true);
+    try {
+      final res = await fetchFileBytes(path, workspaceId: wsId);
+      openFile = FileSnapshot(
+        workspaceId: wsId,
+        path: path,
+        content: '',
+        sha256: res.sha256,
+        dirtyInIde: false,
+        truncated: false,
+        viewKind: viewKind,
+        binaryBytes: res.bytes,
+        mimeType: res.mimeType,
+        totalBytes: res.totalBytes,
+      );
+      fileLoading = false;
+      _emitDomains(code: true);
+    } catch (e) {
+      fileLoading = false;
+      lastCodeError = (code: 'media_read_failed', message: e.toString());
+      _setStatusMessage('Failed to load file: $e', isError: true);
+      _emitDomains(code: true, connection: true);
+    }
+  }
+
+  Future<({Uint8List bytes, String mimeType, String sha256, int totalBytes})>
+  fetchFileBytes(
+    String path, {
+    String? workspaceId,
+    void Function(int received, int total)? onProgress,
+  }) async {
+    final wsId = workspaceId ?? selectedWorkspaceId;
+    if (wsId == null) {
+      throw StateError('No workspace selected');
+    }
+    if (status != ConnectionStatus.connected && debugOnSendRpc == null) {
+      throw StateError('Workstation is not connected');
+    }
+
+    const chunkLimit = 1500000;
+    final buffer = BytesBuilder(copy: false);
+    var offset = 0;
+    var totalBytes = 0;
+    var mimeType = guessMimeTypeForPath(path);
+    var lastSha = '';
+
+    while (true) {
+      final key = '$wsId\x00$path\x00$offset';
+      final completer = Completer<FileBytesChunk>();
+      _pendingFileBytesRequests[key] = completer;
+
+      await sendRpc({
+        'type': 'read_file_bytes',
+        'workspace_id': wsId,
+        'path': path,
+        'offset': offset,
+        'limit': chunkLimit,
+      });
+
+      final chunk = await completer.future.timeout(
+        const Duration(seconds: 20),
+        onTimeout: () {
+          _pendingFileBytesRequests.remove(key);
+          throw TimeoutException('Timed out reading $path');
+        },
+      );
+
+      totalBytes = chunk.totalBytes;
+      if (chunk.mimeType.isNotEmpty) {
+        mimeType = chunk.mimeType;
+      }
+      if (chunk.sha256.isNotEmpty) {
+        lastSha = chunk.sha256;
+      }
+
+      final decoded = chunk.dataB64.isEmpty
+          ? Uint8List(0)
+          : base64Decode(chunk.dataB64);
+      if (decoded.isNotEmpty) {
+        buffer.add(decoded);
+        offset += decoded.length;
+      }
+      onProgress?.call(offset, totalBytes);
+
+      if (chunk.eof || decoded.isEmpty || offset >= totalBytes) {
+        break;
+      }
+    }
+
+    return (
+      bytes: buffer.takeBytes(),
+      mimeType: mimeType,
+      sha256: lastSha,
+      totalBytes: totalBytes,
+    );
+  }
+
+  Future<String> downloadFile(String path) async {
+    final wsId = selectedWorkspaceId;
+    if (wsId == null) {
+      throw StateError('No workspace selected');
+    }
+    downloadingFilePath = path;
+    fileDownloadProgress = 0;
+    _emitDomains(code: true);
+
+    try {
+      Uint8List bytes;
+      String mimeType = guessMimeTypeForPath(path);
+
+      final current = openFile;
+      if (current != null &&
+          current.workspaceId == wsId &&
+          current.path == path &&
+          current.binaryBytes != null) {
+        bytes = current.binaryBytes!;
+        mimeType = current.mimeType ?? mimeType;
+        fileDownloadProgress = 1;
+      } else if (current != null &&
+          current.workspaceId == wsId &&
+          current.path == path &&
+          current.viewKind == FileViewKind.code &&
+          !current.truncated) {
+        bytes = Uint8List.fromList(utf8.encode(current.content));
+        fileDownloadProgress = 1;
+      } else {
+        final fetched = await fetchFileBytes(
+          path,
+          workspaceId: wsId,
+          onProgress: (received, total) {
+            fileDownloadProgress = total > 0 ? received / total : null;
+            _emitDomains(code: true);
+          },
+        );
+        bytes = fetched.bytes;
+        mimeType = fetched.mimeType;
+      }
+
+      final filename = path.replaceAll('\\', '/').split('/').last;
+      final savedLocation = await _fileSaver.saveToDownloads(
+        filename: filename,
+        mimeType: mimeType,
+        bytes: bytes,
+      );
+      _setStatusMessage('Downloaded $filename to $savedLocation');
+      _emitDomains(code: true, connection: true);
+      return savedLocation;
+    } finally {
+      downloadingFilePath = null;
+      fileDownloadProgress = null;
+      _emitDomains(code: true);
+    }
   }
 
   static final _lineAnchorRe = RegExp(r'^L(\d+)(?:-L?(\d+))?$');

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
@@ -452,5 +453,71 @@ class LocalBiometricGuard implements BiometricGuard {
       debugPrint('LocalBiometricGuard.confirmApproval failed: $e');
       return false;
     }
+  }
+}
+
+abstract class FileSaver {
+  Future<String> saveToDownloads({
+    required String filename,
+    required String mimeType,
+    required Uint8List bytes,
+  });
+}
+
+class LocalFileSaver implements FileSaver {
+  static const MethodChannel _channel = MethodChannel(
+    'dev.hippo.hippo_app/file_saver',
+  );
+
+  @override
+  Future<String> saveToDownloads({
+    required String filename,
+    required String mimeType,
+    required Uint8List bytes,
+  }) async {
+    final safeName = filename.replaceAll('\\', '/').split('/').last.trim();
+    final effectiveName = safeName.isEmpty ? 'download.bin' : safeName;
+
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      final tempDir = Directory.systemTemp;
+      final tempFile = File(
+        '${tempDir.path}/hippo_dl_${DateTime.now().microsecondsSinceEpoch}_$effectiveName',
+      );
+      await tempFile.writeAsBytes(bytes, flush: true);
+      try {
+        final saved = await _channel.invokeMethod<String>('saveFileFromPath', {
+          'sourcePath': tempFile.path,
+          'filename': effectiveName,
+          'mimeType': mimeType,
+        });
+        return saved ?? 'Downloads/HippO/$effectiveName';
+      } finally {
+        if (await tempFile.exists()) {
+          await tempFile.delete();
+        }
+      }
+    }
+
+    final home =
+        Platform.environment['HOME'] ?? Platform.environment['USERPROFILE'];
+    final targetDir = home != null && home.isNotEmpty
+        ? Directory('$home/Downloads')
+        : Directory.systemTemp;
+    if (!await targetDir.exists()) {
+      await targetDir.create(recursive: true);
+    }
+    var outFile = File('${targetDir.path}/$effectiveName');
+    if (await outFile.exists()) {
+      final dot = effectiveName.lastIndexOf('.');
+      final stem = dot > 0 ? effectiveName.substring(0, dot) : effectiveName;
+      final ext = dot > 0 ? effectiveName.substring(dot) : '';
+      var i = 1;
+      while (await outFile.exists()) {
+        outFile = File('${targetDir.path}/$stem ($i)$ext');
+        i++;
+      }
+    }
+    await outFile.writeAsBytes(bytes, flush: true);
+    return outFile.path;
   }
 }
