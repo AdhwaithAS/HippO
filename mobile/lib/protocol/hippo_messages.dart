@@ -10,7 +10,7 @@ extension ApprovalModeWire on ApprovalMode {
   String get label => switch (this) {
     ApprovalMode.readOnly => 'Read-Only',
     ApprovalMode.askBeforeWrite => 'Ask Before Write',
-    ApprovalMode.autoSafe => 'Auto-Safe',
+    ApprovalMode.autoSafe => 'YOLO',
   };
 
   static ApprovalMode fromWire(String? raw) => switch (raw) {
