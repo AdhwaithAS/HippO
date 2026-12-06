@@ -67,7 +67,9 @@ class _WorkspaceChip extends StatelessWidget {
         .firstOrNull;
     final label =
         selected?.name ??
-        (client.workspaces.isEmpty ? 'No workspace' : 'Select workspace');
+        (client.workspaces.isEmpty
+            ? (client.workspacesLoading ? 'Loading...' : 'No workspace')
+            : 'Select workspace');
 
     return InkWell(
       borderRadius: BorderRadius.circular(20),
@@ -1315,6 +1317,32 @@ class _QuotaTabState extends State<_QuotaTab> {
                     ),
                   ),
                 )
+              else if (quotas.isEmpty && c.quotasLoading)
+                Card(
+                  child: Padding(
+                    padding: HippoSpacing.p24,
+                    child: Row(
+                      children: [
+                        const SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(strokeWidth: 2.2),
+                        ),
+                        const SizedBox(width: HippoSpacing.s16),
+                        Expanded(
+                          child: Text(
+                            'Loading active tools & quotas...',
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: theme.colorScheme.onSurface.withValues(
+                                alpha: 0.75,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
               else if (quotas.isEmpty)
                 Card(
                   child: Padding(
@@ -2198,7 +2226,33 @@ class _PromptTabState extends State<_PromptTab> {
             ],
           ),
           const SizedBox(height: HippoSpacing.s8),
-          if (recent.isEmpty)
+          if (recent.isEmpty &&
+              c.conversationsLoading &&
+              c.status == ConnectionStatus.connected)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: HippoSpacing.s8),
+              child: Row(
+                children: [
+                  const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                  const SizedBox(width: HippoSpacing.s8),
+                  Expanded(
+                    child: Text(
+                      'Loading previous chats...',
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: theme.colorScheme.onSurface.withValues(
+                          alpha: 0.65,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            )
+          else if (recent.isEmpty)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: HippoSpacing.s8),
               child: Row(

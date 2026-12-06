@@ -213,6 +213,9 @@ class HippoClient extends ChangeNotifier {
       modelLabelFor(selectedAdapterId, selectedModel);
 
   List<QuotaStatus> quotas = [];
+  bool quotasLoading = false;
+  bool workspacesLoading = false;
+  bool conversationsLoading = false;
   List<TreeEntry> currentEntries = [];
   String currentTreePath = '';
   bool treeLoading = false;
@@ -622,6 +625,9 @@ class HippoClient extends ChangeNotifier {
     workspaces = [];
     selectedWorkspaceId = null;
     quotas = [];
+    quotasLoading = false;
+    workspacesLoading = false;
+    conversationsLoading = false;
     currentEntries = [];
     currentTreePath = '';
     treeLoading = false;
@@ -949,6 +955,7 @@ class HippoClient extends ChangeNotifier {
     _cancelBackgroundTimers();
     if (clearCachedData) {
       quotas = [];
+      quotasLoading = false;
       adapters = [];
     }
     status = offline ? ConnectionStatus.offline : ConnectionStatus.disconnected;
@@ -1059,6 +1066,9 @@ class HippoClient extends ChangeNotifier {
     _sendChain = Future<void>.value();
     if (!preserveData) {
       quotas = [];
+      quotasLoading = false;
+      workspacesLoading = false;
+      conversationsLoading = false;
       adapters = [];
     }
     status = ConnectionStatus.disconnected;
@@ -1183,6 +1193,9 @@ class HippoClient extends ChangeNotifier {
 
   Future<void> _onSessionReady() async {
     status = ConnectionStatus.connected;
+    quotasLoading = quotas.isEmpty;
+    workspacesLoading = workspaces.isEmpty;
+    conversationsLoading = conversations.isEmpty;
     _setStatusMessage(null);
     _reconnectAttempts = 0;
     _notifiedConnectionLost = false;
@@ -1290,6 +1303,7 @@ class HippoClient extends ChangeNotifier {
         }
         break;
       case 'workspaces_list':
+        workspacesLoading = false;
         workspaces = (msg['workspaces'] as List)
             .map((e) => WorkspaceInfo.fromJson(e as Map<String, dynamic>))
             .toList();
@@ -1348,6 +1362,7 @@ class HippoClient extends ChangeNotifier {
         _emitDomains(chat: true);
         break;
       case 'quotas_snapshot':
+        quotasLoading = false;
         quotas = (msg['quotas'] as List)
             .map((e) => QuotaStatus.fromJson(e as Map<String, dynamic>))
             .toList();
@@ -1517,6 +1532,7 @@ class HippoClient extends ChangeNotifier {
         break;
       case 'conversations_list':
         if (msg['workspace_id'] == selectedWorkspaceId) {
+          conversationsLoading = false;
           conversations = (msg['conversations'] as List)
               .map(
                 (e) => ConversationSummary.fromJson(e as Map<String, dynamic>),

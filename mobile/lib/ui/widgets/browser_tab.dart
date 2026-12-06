@@ -697,38 +697,56 @@ class _BrowserTabState extends State<BrowserTab> {
                   ),
                 ),
               Positioned(
-                right: 14,
-                bottom: 14,
-                child: Row(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: Column(
                   mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
-                    if (_dockCollapsed) ...[
-                      _FloatingPreviewAction(
-                        key: const ValueKey('browser_dock_open_btn'),
-                        icon: Icons.auto_awesome_outlined,
-                        label: 'Ask AI',
-                        selected: false,
-                        onTap: () => setState(() => _dockCollapsed = false),
+                    Padding(
+                      padding: EdgeInsets.fromLTRB(
+                        14,
+                        0,
+                        14,
+                        _dockCollapsed ? 14 : 6,
                       ),
-                      const SizedBox(width: 8),
-                    ],
-                    _FloatingPreviewAction(
-                      key: const ValueKey('browser_inspect_chip'),
-                      icon: _inspectMode ? Icons.draw : Icons.draw_outlined,
-                      label: 'Inspect',
-                      selected: _inspectMode,
-                      onTap: () {
-                        setState(() => _inspectMode = !_inspectMode);
-                        unawaited(_applyInspectorScript(_inspectMode));
-                      },
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (_dockCollapsed) ...[
+                            _FloatingPreviewAction(
+                              key: const ValueKey('browser_dock_open_btn'),
+                              icon: Icons.auto_awesome_outlined,
+                              label: 'Ask AI',
+                              selected: false,
+                              onTap: () =>
+                                  setState(() => _dockCollapsed = false),
+                            ),
+                            const SizedBox(width: 8),
+                          ],
+                          _FloatingPreviewAction(
+                            key: const ValueKey('browser_inspect_chip'),
+                            icon: _inspectMode
+                                ? Icons.draw
+                                : Icons.draw_outlined,
+                            label: 'Inspect',
+                            selected: _inspectMode,
+                            onTap: () {
+                              setState(() => _inspectMode = !_inspectMode);
+                              unawaited(_applyInspectorScript(_inspectMode));
+                            },
+                          ),
+                        ],
+                      ),
                     ),
+                    if (!_dockCollapsed) _buildCorrectionDock(theme, c),
                   ],
                 ),
               ),
             ],
           ),
         ),
-        if (!_dockCollapsed) _buildCorrectionDock(theme, c),
       ],
     );
   }
@@ -972,11 +990,8 @@ class _BrowserTabState extends State<BrowserTab> {
     final sel = _selectedElement;
     final errCount = _errorCount;
     return Container(
-      decoration: BoxDecoration(
-        color: theme.colorScheme.surface,
-        border: Border(top: BorderSide(color: theme.dividerColor)),
-      ),
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+      color: Colors.transparent,
+      padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1144,7 +1159,7 @@ class _BrowserTabState extends State<BrowserTab> {
               vertical: 6,
             ),
             decoration: BoxDecoration(
-              color: theme.scaffoldBackgroundColor,
+              color: theme.colorScheme.surface,
               borderRadius: BorderRadius.circular(26),
               border: Border.all(color: theme.dividerColor),
             ),
