@@ -781,13 +781,18 @@ async fn merge_ide_conversations(
     let ws_id = workspace_id.to_string();
     let root = ws.root_path.clone();
     let root_oc = ws.root_path.clone();
+    let root_claude = ws.root_path.clone();
     let known_oc = known_external_ids.clone();
-    let (ide_items, oc_items) = tokio::join!(
+    let known_claude = known_external_ids.clone();
+    let (ide_items, oc_items, claude_items) = tokio::join!(
         tokio::task::spawn_blocking(move || {
             crate::agy_history::list_workspace_ide_conversations(&root, &known_external_ids)
         }),
         tokio::task::spawn_blocking(move || {
             crate::opencode_history::list_workspace_opencode_sessions(&root_oc, &known_oc)
+        }),
+        tokio::task::spawn_blocking(move || {
+            crate::claude_history::list_workspace_claude_sessions(&root_claude, &known_claude)
         })
     );
 
@@ -815,6 +820,21 @@ async fn merge_ide_conversations(
             ),
             workspace_id: ws_id.clone(),
             adapter: "opencode".to_string(),
+            title: item.title,
+            updated_at: item.updated_at,
+            message_count: item.message_count,
+            active_status: None,
+        });
+    }
+    for item in claude_items.unwrap_or_default() {
+        list.push(hippo_proto::ConversationSummary {
+            id: format!(
+                "{}{}",
+                crate::claude_history::CLAUDE_SYS_CONV_PREFIX,
+                item.session_id
+            ),
+            workspace_id: ws_id.clone(),
+            adapter: "claude".to_string(),
             title: item.title,
             updated_at: item.updated_at,
             message_count: item.message_count,
@@ -1229,6 +1249,71 @@ async fn handle_rpc(state: &DaemonState, msg: ClientMessage) -> Vec<HostMessage>
                         conversation_id,
                         workspace_id,
                         adapter: "opencode".to_string(),
+                        turns,
+                    }],
+                    None => vec![err_msg(None, ErrorCode::NotFound, "unknown conversation")],
+                };
+            }
+
+            if let Some(claude_id) =
+                conversation_id.strip_prefix(crate::claude_history::CLAUDE_SYS_CONV_PREFIX)
+            {
+                let claude_id = claude_id.to_string();
+                let store = state.store.clone();
+                let cid = conversation_id.clone();
+                let stored = run_blocking_store(move || store.load_conversation(&cid)).await;
+                if let Ok(Some((workspace_id, adapter, mobile_turns))) = stored {
+                    let Some(ws) = state.find_workspace(&workspace_id).await else {
+                        return vec![err_msg(
+                            None,
+                            ErrorCode::PathForbidden,
+                            "workspace not registered",
+                        )];
+                    };
+                    let root = ws.root_path.clone();
+                    let sys_turns = tokio::task::spawn_blocking(move || {
+                        crate::claude_history::load_claude_session_turns(&root, &claude_id)
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                    let known_prompts: std::collections::HashSet<&str> =
+                        mobile_turns.iter().map(|t| t.prompt.trim()).collect();
+                    let mut turns: Vec<hippo_proto::ConversationTurn> = sys_turns
+                        .into_iter()
+                        .filter(|t| !known_prompts.contains(t.prompt.trim()))
+                        .collect();
+                    turns.extend(mobile_turns);
+                    return vec![HostMessage::ConversationLoaded {
+                        conversation_id,
+                        workspace_id,
+                        adapter,
+                        turns,
+                    }];
+                }
+
+                let workspaces = state.get_workspaces().await.workspaces;
+                let found = tokio::task::spawn_blocking(move || {
+                    for w in workspaces {
+                        if let Some(turns) = crate::claude_history::load_claude_session_turns(
+                            &w.root_path,
+                            &claude_id,
+                        ) {
+                            return Some((w.id, turns));
+                        }
+                    }
+                    None
+                })
+                .await
+                .ok()
+                .flatten();
+
+                return match found {
+                    Some((workspace_id, turns)) => vec![HostMessage::ConversationLoaded {
+                        conversation_id,
+                        workspace_id,
+                        adapter: "claude".to_string(),
                         turns,
                     }],
                     None => vec![err_msg(None, ErrorCode::NotFound, "unknown conversation")],

@@ -619,6 +619,28 @@ impl JobRunner {
                             oc_id,
                         )?;
                     }
+                } else if let Some(claude_id) =
+                    cid.strip_prefix(crate::claude_history::CLAUDE_SYS_CONV_PREFIX)
+                {
+                    if self.store.get_conversation_meta(cid)?.is_none() {
+                        if adapter != "claude" {
+                            bail!(
+                                "Claude Code sessions can only be resumed with the Claude adapter"
+                            );
+                        }
+                        let summary = crate::claude_history::find_workspace_claude_session(
+                            &workspace_root,
+                            claude_id,
+                        )
+                        .ok_or_else(|| anyhow::anyhow!("unknown conversation '{cid}'"))?;
+                        self.store.import_external_conversation(
+                            cid,
+                            &workspace_id,
+                            "claude",
+                            &summary.title,
+                            claude_id,
+                        )?;
+                    }
                 }
                 let meta = self
                     .store
