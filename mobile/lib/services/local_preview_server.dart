@@ -168,21 +168,110 @@ class LocalPreviewServer {
 <html>
 <head>
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="light dark">
 <style>
-  body { font-family: -apple-system, system-ui, sans-serif; background: #fff; color: #09090b; padding: 28px 20px; margin: 0; }
-  .card { border: 1px solid #e2e8f0; border-radius: 16px; padding: 20px; background: #f8fafc; }
-  .tag { display: inline-block; font-size: 12px; font-weight: 600; color: #0f766e; background: #ccfbf1; padding: 4px 10px; border-radius: 999px; margin-bottom: 12px; }
-  h2 { font-size: 18px; margin: 0 0 8px 0; }
-  p { font-size: 14px; color: #475569; line-height: 1.5; margin: 0 0 12px 0; }
-  code { font-family: monospace; font-size: 12px; background: #e2e8f0; padding: 2px 6px; border-radius: 6px; word-break: break-word; }
+  :root {
+    --bg: #f8fafc;
+    --card: #ffffff;
+    --border: #e2e8f0;
+    --text: #0f172a;
+    --muted: #64748b;
+    --detail-bg: #f1f5f9;
+    --accent: #0f766e;
+    --accent-soft: rgba(15, 118, 110, 0.10);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f1115;
+      --card: #181a20;
+      --border: #272a34;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --detail-bg: #111318;
+      --accent: #2dd4bf;
+      --accent-soft: rgba(45, 212, 191, 0.12);
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    margin: 0;
+    padding: 24px 18px;
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .card {
+    width: 100%;
+    max-width: 380px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    padding: 24px 20px;
+    text-align: center;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.06);
+  }
+  .icon-wrap {
+    width: 52px;
+    height: 52px;
+    margin: 0 auto 14px auto;
+    border-radius: 50%;
+    background: var(--accent-soft);
+    color: var(--accent);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  h2 {
+    font-size: 17px;
+    font-weight: 700;
+    margin: 0 0 8px 0;
+    letter-spacing: -0.01em;
+  }
+  .hint {
+    font-size: 13.5px;
+    color: var(--muted);
+    line-height: 1.5;
+    margin: 0 0 16px 0;
+  }
+  .detail {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11.5px;
+    color: var(--muted);
+    background: var(--detail-bg);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 12px;
+    word-break: break-word;
+    text-align: left;
+  }
+  code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12.5px;
+    color: var(--text);
+    background: var(--detail-bg);
+    padding: 2px 6px;
+    border-radius: 6px;
+  }
 </style>
 </head>
 <body>
   <div class="card">
-    <div class="tag">HippO E2EE Preview</div>
+    <div class="icon-wrap" aria-hidden="true">
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="2" y="3" width="20" height="14" rx="2"/>
+        <path d="M8 21h8"/>
+        <path d="M12 17v4"/>
+        <path d="m9.5 8.5 5 5"/>
+        <path d="m14.5 8.5-5 5"/>
+      </svg>
+    </div>
     <h2>Could not reach localhost:$port</h2>
-    <p>$esc</p>
-    <p>Start a dev server on your workstation (e.g. <code>npm run dev</code> on port <code>$port</code>) or pick an active port above.</p>
+    <p class="hint">Start a dev server on port <code>$port</code> on your workstation, or pick an active port from the bar above.</p>
+    <div class="detail">$esc</div>
   </div>
 </body>
 </html>''';
