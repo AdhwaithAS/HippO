@@ -451,6 +451,7 @@ async fn main() -> Result<()> {
             let (cfg, _) = load_or_init_host_config(&paths)?;
             let store = Store::open(&paths.db_file())?;
             let quota = QuotaManager::new(store.clone());
+            quota.ensure_claude_statusline_hook();
             quota.trigger_agy_refresh_if_stale(cfg.clone());
             let runner = JobRunner::new(store.clone(), quota.clone(), &cfg);
 

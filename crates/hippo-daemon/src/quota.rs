@@ -60,6 +60,14 @@ struct LocalProviderStats {
     source_note: Option<String>,
 }
 
+struct ClaudeRateWindow {
+    id: &'static str,
+    display_name: &'static str,
+    remaining_percent: f32,
+    reset_at: Option<DateTime<Utc>>,
+    window_hours: i64,
+}
+
 #[derive(Debug, Clone)]
 struct ClaudeEntry {
     ts: DateTime<Utc>,
@@ -248,6 +256,17 @@ impl QuotaManager {
         self.quota_tx.subscribe()
     }
 
+    /// Auto-configures Claude Code's official `statusLine` hook in `~/.claude/settings.json`
+    /// if `~/.claude` exists and no custom `statusLine` is already configured.
+    pub fn ensure_claude_statusline_hook(&self) {
+        let Some(home) = self.home_dir() else {
+            return;
+        };
+        if let Err(e) = install_claude_statusline_hook(&home) {
+            tracing::debug!("skipped Claude statusLine hook auto-setup: {e}");
+        }
+    }
+
     /// Kicks off an async `agy -p "/usage" --output-format json` fetch if the cached data
     /// is missing or older than ~5 minutes, broadcasting an updated `QuotasSnapshot` when ready.
     pub fn trigger_agy_refresh_if_stale(&self, cfg: HostConfig) {
@@ -361,6 +380,8 @@ impl QuotaManager {
             (cache.buckets.clone(), cache.refreshing)
         };
         let has_live_agy = !agy_buckets.is_empty();
+        let claude_windows = read_claude_statusline_cache(home.as_deref(), now);
+        let has_live_claude = !claude_windows.is_empty();
         let mut obs_guard = self.observed.lock().unwrap_or_else(|e| e.into_inner());
         let mut out = Vec::new();
         let mut emitted_keys: HashSet<String> = HashSet::new();
@@ -428,6 +449,32 @@ impl QuotaManager {
             }
         }
 
+        if has_live_claude {
+            for win in &claude_windows {
+                let since = now - Duration::hours(win.window_hours);
+                let (hippo_reqs, hippo_tokens) = self
+                    .store
+                    .window_usage_since("claude", since)
+                    .unwrap_or((0, 0));
+                let local = home
+                    .as_deref()
+                    .map(|h| self.read_claude_sessions(h, since))
+                    .unwrap_or_default();
+                let key = format!("claude:{}", win.id);
+                emitted_keys.insert(key.clone());
+                out.push(QuotaStatus {
+                    provider: key,
+                    display_name: win.display_name.into(),
+                    remaining_percent: Some(win.remaining_percent),
+                    used_requests_window: local.requests_in_window.max(hippo_reqs),
+                    estimated_tokens_window: local.tokens_in_window.max(hippo_tokens),
+                    reset_at: win.reset_at,
+                    confidence: QuotaConfidence::Exact,
+                    source_note: "Live via Claude Code statusLine".into(),
+                });
+            }
+        }
+
         for meta in PROVIDERS {
             let budget: Option<&QuotaBudgetConfig> = cfg.quota_budgets.get(meta.id);
             let window_hours = budget
@@ -461,8 +508,13 @@ impl QuotaManager {
             let total_reqs = local.requests_in_window.max(hippo_reqs);
             let total_tokens = local.tokens_in_window.max(hippo_tokens);
 
-            if meta.id == "agy" && has_live_agy && active_obs.is_none() && budget.is_none() {
-                // Live per-group 5h/weekly Antigravity cards are already emitted above.
+            if (meta.id == "agy" && has_live_agy && active_obs.is_none() && budget.is_none())
+                || (meta.id == "claude"
+                    && has_live_claude
+                    && active_obs.is_none()
+                    && budget.is_none())
+            {
+                // Live per-window cards are already emitted above.
             } else if let Some(obs) = active_obs {
                 emitted_keys.insert(meta.id.into());
                 out.push(QuotaStatus {
@@ -1274,6 +1326,188 @@ pub fn parse_agy_usage_json(raw: &str) -> Option<Vec<AgyUsageBucket>> {
     }
 }
 
+fn install_claude_statusline_hook(home: &Path) -> Result<(), String> {
+    let claude_dir = home.join(".claude");
+    if !claude_dir.is_dir() {
+        return Ok(());
+    }
+
+    let cache_dir = home.join(".cache").join("hippo");
+    fs::create_dir_all(&cache_dir).map_err(|e| format!("create cache dir: {e}"))?;
+
+    #[cfg(windows)]
+    let (script_path, command_str) = {
+        let p = cache_dir.join("claude-statusline.ps1");
+        let ps = "$dir = Join-Path $env:USERPROFILE '.cache\\hippo'\n\
+                  New-Item -ItemType Directory -Force -Path $dir | Out-Null\n\
+                  $tmp = Join-Path $dir \"claude_rate_limits.json.tmp.$PID\"\n\
+                  [Console]::In.ReadToEnd() | Set-Content -Path $tmp -Encoding UTF8\n\
+                  Move-Item -Force $tmp (Join-Path $dir 'claude_rate_limits.json')\n";
+        fs::write(&p, ps).map_err(|e| format!("write hook script: {e}"))?;
+        let cmd = format!(
+            "powershell -NoProfile -ExecutionPolicy Bypass -File \"{}\"",
+            p.display()
+        );
+        (p, cmd)
+    };
+
+    #[cfg(not(windows))]
+    let (_script_path, command_str) = {
+        let p = cache_dir.join("claude-statusline.sh");
+        let sh = "#!/usr/bin/env sh\n\
+                  set -eu\n\
+                  CACHE_DIR=\"${XDG_CACHE_HOME:-$HOME/.cache}/hippo\"\n\
+                  mkdir -p \"$CACHE_DIR\"\n\
+                  TMP_FILE=\"$CACHE_DIR/claude_rate_limits.json.tmp.$$\"\n\
+                  cat > \"$TMP_FILE\"\n\
+                  mv -f \"$TMP_FILE\" \"$CACHE_DIR/claude_rate_limits.json\"\n";
+        fs::write(&p, sh).map_err(|e| format!("write hook script: {e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&p, fs::Permissions::from_mode(0o755));
+        }
+        let cmd = p.to_string_lossy().into_owned();
+        (p, cmd)
+    };
+
+    let settings_path = claude_dir.join("settings.json");
+    let mut root = if settings_path.exists() {
+        let raw =
+            fs::read_to_string(&settings_path).map_err(|e| format!("read settings.json: {e}"))?;
+        serde_json::from_str::<serde_json::Value>(&raw)
+            .map_err(|e| format!("parse settings.json: {e}"))?
+    } else {
+        serde_json::json!({})
+    };
+
+    let Some(obj) = root.as_object_mut() else {
+        return Err("settings.json root is not an object".into());
+    };
+
+    if let Some(existing) = obj.get("statusLine") {
+        let existing_cmd = existing
+            .get("command")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if existing_cmd == command_str {
+            return Ok(());
+        }
+        // Respect any user-configured statusLine hook.
+        return Ok(());
+    }
+
+    obj.insert(
+        "statusLine".to_string(),
+        serde_json::json!({
+            "type": "command",
+            "command": command_str,
+        }),
+    );
+
+    let formatted =
+        serde_json::to_string_pretty(&root).map_err(|e| format!("serialize settings.json: {e}"))?;
+    let tmp_settings = claude_dir.join("settings.json.tmp");
+    fs::write(&tmp_settings, format!("{formatted}\n"))
+        .map_err(|e| format!("write settings.json.tmp: {e}"))?;
+    fs::rename(&tmp_settings, &settings_path).map_err(|e| format!("rename settings.json: {e}"))?;
+    Ok(())
+}
+
+fn read_claude_statusline_cache(home: Option<&Path>, now: DateTime<Utc>) -> Vec<ClaudeRateWindow> {
+    let mut candidates = Vec::new();
+    if let Some(h) = home {
+        candidates.push(
+            h.join(".cache")
+                .join("hippo")
+                .join("claude_rate_limits.json"),
+        );
+    }
+    if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()) {
+        let p = PathBuf::from(xdg)
+            .join("hippo")
+            .join("claude_rate_limits.json");
+        if !candidates.contains(&p) {
+            candidates.push(p);
+        }
+    }
+
+    for path in candidates {
+        let Ok(raw) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let modified = fs::metadata(&path)
+            .and_then(|m| m.modified())
+            .ok()
+            .map(DateTime::<Utc>::from);
+        let parsed = parse_claude_statusline_json(&raw, modified, now);
+        if !parsed.is_empty() {
+            return parsed;
+        }
+    }
+    Vec::new()
+}
+
+fn parse_claude_statusline_json(
+    raw: &str,
+    file_modified: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> Vec<ClaudeRateWindow> {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return Vec::new();
+    };
+    let limits = val.get("rate_limits").unwrap_or(&val);
+    let specs = [
+        ("five_hour", "5h", "Claude Code • 5h Limit", 5i64),
+        ("seven_day", "weekly", "Claude Code • Weekly Limit", 24 * 7),
+    ];
+
+    let mut out = Vec::new();
+    for (field, id, display_name, window_hours) in specs {
+        let Some(obj) = limits.get(field).and_then(|v| v.as_object()) else {
+            continue;
+        };
+        let Some(used_pct) = obj.get("used_percentage").and_then(|v| v.as_f64()) else {
+            continue;
+        };
+        let reset_at = obj.get("resets_at").and_then(parse_flexible_timestamp);
+        if let Some(r) = reset_at {
+            if r <= now {
+                continue;
+            }
+        } else if let Some(mod_dt) = file_modified {
+            if now.signed_duration_since(mod_dt) > Duration::hours(window_hours) {
+                continue;
+            }
+        }
+
+        out.push(ClaudeRateWindow {
+            id,
+            display_name,
+            remaining_percent: ((100.0 - used_pct) as f32).clamp(0.0, 100.0),
+            reset_at,
+            window_hours,
+        });
+    }
+    out
+}
+
+fn parse_flexible_timestamp(v: &serde_json::Value) -> Option<DateTime<Utc>> {
+    if let Some(s) = v.as_str() {
+        return DateTime::parse_from_rfc3339(s)
+            .ok()
+            .map(|dt| dt.with_timezone(&Utc));
+    }
+    let num = v
+        .as_i64()
+        .or_else(|| v.as_f64().map(|f| f.round() as i64))?;
+    if num > 1_000_000_000_000 {
+        DateTime::from_timestamp_millis(num)
+    } else {
+        DateTime::from_timestamp(num, 0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1449,5 +1683,86 @@ mod tests {
         assert_eq!(oc_proj.used_requests_window, 2);
         assert_eq!(oc_proj.estimated_tokens_window, 5000);
         assert!(oc_proj.source_note.contains("Project (proj-a)"));
+    }
+
+    #[test]
+    fn reads_claude_statusline_rate_limits_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = HippoPaths::resolve(Some(dir.path().join("state"))).unwrap();
+        let (cfg, _) = load_or_init_host_config(&paths).unwrap();
+        let store = Store::open(&paths.db_file()).unwrap();
+        let home = dir.path().join("home");
+        let cache_dir = home.join(".cache").join("hippo");
+        fs::create_dir_all(&cache_dir).unwrap();
+
+        let future_5h = (Utc::now() + Duration::hours(3)).timestamp();
+        let future_7d = (Utc::now() + Duration::days(5)).to_rfc3339();
+        let payload = serde_json::json!({
+            "rate_limits": {
+                "five_hour": {
+                    "used_percentage": 25.0,
+                    "resets_at": future_5h
+                },
+                "seven_day": {
+                    "used_percentage": 12.5,
+                    "resets_at": future_7d
+                }
+            }
+        });
+        fs::write(
+            cache_dir.join("claude_rate_limits.json"),
+            serde_json::to_string(&payload).unwrap(),
+        )
+        .unwrap();
+
+        let mgr = QuotaManager::with_home(store, home);
+        let snap = mgr.snapshot(&cfg);
+
+        let c5h = snap.iter().find(|q| q.provider == "claude:5h").unwrap();
+        assert_eq!(c5h.display_name, "Claude Code • 5h Limit");
+        assert_eq!(c5h.remaining_percent, Some(75.0));
+        assert_eq!(c5h.confidence, QuotaConfidence::Exact);
+        assert!(c5h.reset_at.is_some());
+
+        let c7d = snap.iter().find(|q| q.provider == "claude:weekly").unwrap();
+        assert_eq!(c7d.display_name, "Claude Code • Weekly Limit");
+        assert_eq!(c7d.remaining_percent, Some(87.5));
+        assert_eq!(c7d.confidence, QuotaConfidence::Exact);
+        assert!(c7d.reset_at.is_some());
+
+        // Single fallback card should not be duplicated when live windows exist.
+        assert!(!snap.iter().any(|q| q.provider == "claude"));
+    }
+
+    #[test]
+    fn auto_configures_claude_statusline_without_overwriting_custom() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = HippoPaths::resolve(Some(dir.path().join("state"))).unwrap();
+        let store = Store::open(&paths.db_file()).unwrap();
+        let home = dir.path().join("home");
+        let claude_dir = home.join(".claude");
+        fs::create_dir_all(&claude_dir).unwrap();
+
+        let mgr = QuotaManager::with_home(store.clone(), home.clone());
+        mgr.ensure_claude_statusline_hook();
+
+        let settings_raw = fs::read_to_string(claude_dir.join("settings.json")).unwrap();
+        let settings: serde_json::Value = serde_json::from_str(&settings_raw).unwrap();
+        let cmd = settings["statusLine"]["command"].as_str().unwrap();
+        assert!(cmd.contains("claude-statusline"));
+
+        // Custom user statusLine must not be overwritten.
+        fs::write(
+            claude_dir.join("settings.json"),
+            r#"{"statusLine":{"type":"command","command":"~/my-custom-statusline.sh"}}"#,
+        )
+        .unwrap();
+        mgr.ensure_claude_statusline_hook();
+        let after_raw = fs::read_to_string(claude_dir.join("settings.json")).unwrap();
+        let after: serde_json::Value = serde_json::from_str(&after_raw).unwrap();
+        assert_eq!(
+            after["statusLine"]["command"].as_str().unwrap(),
+            "~/my-custom-statusline.sh"
+        );
     }
 }
