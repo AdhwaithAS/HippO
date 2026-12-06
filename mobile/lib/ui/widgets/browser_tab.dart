@@ -908,44 +908,57 @@ class _BrowserTabState extends State<BrowserTab> {
           if (!_toolbarCollapsed) ...[
             const SizedBox(height: 8),
             // Balanced single-row DevTools action strip
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
-                  _NavPairButton(
-                    canGoBack: _canGoBack,
-                    canGoForward: _canGoForward,
-                    onBack: () => _webView?.goBack(),
-                    onForward: () => _webView?.goForward(),
+            LayoutBuilder(
+              builder: (context, constraints) => SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(minWidth: constraints.maxWidth),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      _NavPairButton(
+                        canGoBack: _canGoBack,
+                        canGoForward: _canGoForward,
+                        onBack: () => _webView?.goBack(),
+                        onForward: () => _webView?.goForward(),
+                      ),
+                      const SizedBox(width: 8),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          _ToolPill(
+                            key: const ValueKey('browser_console_btn'),
+                            icon: Icons.terminal_rounded,
+                            label: 'Console',
+                            badgeText: errCount > 0
+                                ? '$errCount'
+                                : (warnCount > 0 ? '$warnCount' : null),
+                            badgeColor: errCount > 0
+                                ? theme.colorScheme.error
+                                : (warnCount > 0
+                                      ? const Color(0xFFD97706)
+                                      : null),
+                            onTap: _showConsoleSheet,
+                          ),
+                          const SizedBox(width: 8),
+                          _ToolPill(
+                            key: const ValueKey('browser_desktop_chip'),
+                            icon: _desktopViewport
+                                ? Icons.desktop_windows_outlined
+                                : Icons.smartphone_outlined,
+                            label: _desktopViewport ? 'Desktop' : 'Mobile',
+                            selected: _desktopViewport,
+                            onTap: () {
+                              final next = !_desktopViewport;
+                              setState(() => _desktopViewport = next);
+                              unawaited(_toggleDesktopMode(next));
+                            },
+                          ),
+                        ],
+                      ),
+                    ],
                   ),
-                  const SizedBox(width: 8),
-                  _ToolPill(
-                    key: const ValueKey('browser_console_btn'),
-                    icon: Icons.terminal_rounded,
-                    label: 'Console',
-                    badgeText: errCount > 0
-                        ? '$errCount'
-                        : (warnCount > 0 ? '$warnCount' : null),
-                    badgeColor: errCount > 0
-                        ? theme.colorScheme.error
-                        : (warnCount > 0 ? const Color(0xFFD97706) : null),
-                    onTap: _showConsoleSheet,
-                  ),
-                  const SizedBox(width: 8),
-                  _ToolPill(
-                    key: const ValueKey('browser_desktop_chip'),
-                    icon: _desktopViewport
-                        ? Icons.desktop_windows_outlined
-                        : Icons.smartphone_outlined,
-                    label: _desktopViewport ? 'Desktop' : 'Mobile',
-                    selected: _desktopViewport,
-                    onTap: () {
-                      final next = !_desktopViewport;
-                      setState(() => _desktopViewport = next);
-                      unawaited(_toggleDesktopMode(next));
-                    },
-                  ),
-                ],
+                ),
               ),
             ),
           ],

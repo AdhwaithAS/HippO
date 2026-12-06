@@ -231,7 +231,11 @@ class _HomeShellState extends State<HomeShell> {
                   ),
                   child: NavigationBar(
                     selectedIndex: _tab,
-                    onDestinationSelected: (i) => setState(() => _tab = i),
+                    onDestinationSelected: (i) {
+                      if (i == _tab) return;
+                      HapticFeedback.selectionClick();
+                      setState(() => _tab = i);
+                    },
                     destinations: const [
                       NavigationDestination(
                         icon: Icon(Icons.bolt_outlined),
