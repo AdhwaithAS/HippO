@@ -29,10 +29,20 @@ class AdapterLogo extends StatelessWidget {
         );
       }
       if (subProv == 'anthropic' || sub.contains('claude')) {
-        return _iconBadge(theme, Icons.auto_awesome, size);
+        return _assetBadge(
+          theme,
+          'assets/claude-logo.png',
+          Icons.auto_awesome,
+          size,
+        );
       }
       if (subProv == 'openai' || sub.contains('gpt') || sub.contains('codex')) {
-        return _iconBadge(theme, Icons.terminal, size);
+        return _assetBadge(
+          theme,
+          'assets/codex-logo.png',
+          Icons.terminal,
+          size,
+        );
       }
       if (subProv == 'deepseek' || sub.contains('deepseek')) {
         return _assetBadge(
@@ -91,13 +101,20 @@ class AdapterLogo extends StatelessWidget {
       );
     }
 
-    final IconData iconData = switch (baseId) {
-      'claude' => Icons.auto_awesome,
-      'codex' => Icons.terminal,
-      _ => Icons.smart_toy_outlined,
-    };
+    if (baseId == 'claude') {
+      return _assetBadge(
+        theme,
+        'assets/claude-logo.png',
+        Icons.auto_awesome,
+        size,
+      );
+    }
 
-    return _iconBadge(theme, iconData, size);
+    if (baseId == 'codex') {
+      return _assetBadge(theme, 'assets/codex-logo.png', Icons.terminal, size);
+    }
+
+    return _iconBadge(theme, Icons.smart_toy_outlined, size);
   }
 
   Widget _openCodeBadge(ThemeData theme, double size) {

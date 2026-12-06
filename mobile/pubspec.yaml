@@ -73,6 +73,8 @@ flutter:
     - assets/opencode-logo-light.png
     - assets/opencode-logo-dark.png
     - assets/deepseek-logo.png
+    - assets/claude-logo.png
+    - assets/codex-logo.png
 
   # To add assets to your application, add an assets section, like this:
   # assets:
