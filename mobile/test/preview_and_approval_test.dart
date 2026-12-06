@@ -423,5 +423,56 @@ void main() {
         expect(runMsg['prompt'], contains('Start fresh here'));
       },
     );
+
+    testWidgets('correction dock can be collapsed and reopened', (
+      tester,
+    ) async {
+      final sent = <Map<String, dynamic>>[];
+      final client = _makeClient(sent);
+      addTearDown(client.dispose);
+      client.selectedPreviewPort = 5173;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: BrowserTab(client: client)),
+        ),
+      );
+
+      expect(find.byKey(const ValueKey('browser_fix_input')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('browser_dock_close_btn')),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byKey(const ValueKey('browser_dock_close_btn')));
+      await tester.pump();
+
+      expect(find.byKey(const ValueKey('browser_fix_input')), findsNothing);
+      expect(
+        find.byKey(const ValueKey('browser_dock_open_btn')),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byKey(const ValueKey('browser_dock_open_btn')));
+      await tester.pump();
+
+      expect(find.byKey(const ValueKey('browser_fix_input')), findsOneWidget);
+
+      expect(find.byKey(const ValueKey('browser_console_btn')), findsOneWidget);
+      await tester.tap(
+        find.byKey(const ValueKey('browser_toolbar_toggle_btn')),
+      );
+      await tester.pump();
+
+      expect(find.byKey(const ValueKey('browser_console_btn')), findsNothing);
+      expect(find.byKey(const ValueKey('browser_desktop_chip')), findsNothing);
+
+      await tester.tap(
+        find.byKey(const ValueKey('browser_toolbar_toggle_btn')),
+      );
+      await tester.pump();
+
+      expect(find.byKey(const ValueKey('browser_console_btn')), findsOneWidget);
+    });
   });
 }

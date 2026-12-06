@@ -66,6 +66,8 @@ class _BrowserTabState extends State<BrowserTab> {
   bool _canGoForward = false;
   bool _inspectMode = false;
   bool _desktopViewport = false;
+  bool _toolbarCollapsed = false;
+  bool _dockCollapsed = false;
   Uint8List? _capturedScreenshot;
   bool _capturingScreenshot = false;
   bool _attachConsoleErrors = true;
@@ -693,10 +695,39 @@ class _BrowserTabState extends State<BrowserTab> {
                     ),
                   ),
                 ),
+              Positioned(
+                right: 14,
+                bottom: 14,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (_dockCollapsed) ...[
+                      _FloatingPreviewAction(
+                        key: const ValueKey('browser_dock_open_btn'),
+                        icon: Icons.auto_awesome_outlined,
+                        label: 'Ask AI',
+                        selected: false,
+                        onTap: () => setState(() => _dockCollapsed = false),
+                      ),
+                      const SizedBox(width: 8),
+                    ],
+                    _FloatingPreviewAction(
+                      key: const ValueKey('browser_inspect_chip'),
+                      icon: _inspectMode ? Icons.draw : Icons.draw_outlined,
+                      label: 'Inspect',
+                      selected: _inspectMode,
+                      onTap: () {
+                        setState(() => _inspectMode = !_inspectMode);
+                        unawaited(_applyInspectorScript(_inspectMode));
+                      },
+                    ),
+                  ],
+                ),
+              ),
             ],
           ),
         ),
-        _buildCorrectionDock(theme, c),
+        if (!_dockCollapsed) _buildCorrectionDock(theme, c),
       ],
     );
   }
@@ -750,6 +781,7 @@ class _BrowserTabState extends State<BrowserTab> {
       color: theme.scaffoldBackgroundColor,
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           // Unified Safari/Arc-style omnibar with integrated progress edge
           Container(
@@ -830,8 +862,9 @@ class _BrowserTabState extends State<BrowserTab> {
                       IconButton(
                         key: const ValueKey('browser_reload_btn'),
                         tooltip: 'Reload',
+                        padding: EdgeInsets.zero,
                         constraints: const BoxConstraints(
-                          minWidth: 40,
+                          minWidth: 38,
                           minHeight: 40,
                         ),
                         icon: _loadingPage
@@ -845,6 +878,26 @@ class _BrowserTabState extends State<BrowserTab> {
                             : const Icon(Icons.refresh, size: 19),
                         onPressed: () => _webView?.reload(),
                       ),
+                      IconButton(
+                        key: const ValueKey('browser_toolbar_toggle_btn'),
+                        tooltip: _toolbarCollapsed
+                            ? 'Show toolbar'
+                            : 'Hide toolbar',
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(
+                          minWidth: 38,
+                          minHeight: 40,
+                        ),
+                        icon: Icon(
+                          _toolbarCollapsed
+                              ? Icons.keyboard_arrow_down_rounded
+                              : Icons.keyboard_arrow_up_rounded,
+                          size: 20,
+                        ),
+                        onPressed: () => setState(
+                          () => _toolbarCollapsed = !_toolbarCollapsed,
+                        ),
+                      ),
                     ],
                   ),
                 ),
@@ -852,59 +905,50 @@ class _BrowserTabState extends State<BrowserTab> {
               ],
             ),
           ),
-          const SizedBox(height: 8),
-          // Balanced single-row DevTools action strip
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: [
-                _NavPairButton(
-                  canGoBack: _canGoBack,
-                  canGoForward: _canGoForward,
-                  onBack: () => _webView?.goBack(),
-                  onForward: () => _webView?.goForward(),
-                ),
-                const SizedBox(width: 8),
-                _ToolPill(
-                  key: const ValueKey('browser_inspect_chip'),
-                  icon: Icons.ads_click,
-                  label: 'Inspect',
-                  selected: _inspectMode,
-                  onTap: () {
-                    setState(() => _inspectMode = !_inspectMode);
-                    unawaited(_applyInspectorScript(_inspectMode));
-                  },
-                ),
-                const SizedBox(width: 8),
-                _ToolPill(
-                  key: const ValueKey('browser_console_btn'),
-                  icon: Icons.terminal_rounded,
-                  label: 'Console',
-                  badgeText: errCount > 0
-                      ? '$errCount'
-                      : (warnCount > 0 ? '$warnCount' : null),
-                  badgeColor: errCount > 0
-                      ? theme.colorScheme.error
-                      : (warnCount > 0 ? const Color(0xFFD97706) : null),
-                  onTap: _showConsoleSheet,
-                ),
-                const SizedBox(width: 8),
-                _ToolPill(
-                  key: const ValueKey('browser_desktop_chip'),
-                  icon: _desktopViewport
-                      ? Icons.desktop_windows_outlined
-                      : Icons.smartphone_outlined,
-                  label: _desktopViewport ? 'Desktop' : 'Mobile',
-                  selected: _desktopViewport,
-                  onTap: () {
-                    final next = !_desktopViewport;
-                    setState(() => _desktopViewport = next);
-                    unawaited(_toggleDesktopMode(next));
-                  },
-                ),
-              ],
+          if (!_toolbarCollapsed) ...[
+            const SizedBox(height: 8),
+            // Balanced single-row DevTools action strip
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  _NavPairButton(
+                    canGoBack: _canGoBack,
+                    canGoForward: _canGoForward,
+                    onBack: () => _webView?.goBack(),
+                    onForward: () => _webView?.goForward(),
+                  ),
+                  const SizedBox(width: 8),
+                  _ToolPill(
+                    key: const ValueKey('browser_console_btn'),
+                    icon: Icons.terminal_rounded,
+                    label: 'Console',
+                    badgeText: errCount > 0
+                        ? '$errCount'
+                        : (warnCount > 0 ? '$warnCount' : null),
+                    badgeColor: errCount > 0
+                        ? theme.colorScheme.error
+                        : (warnCount > 0 ? const Color(0xFFD97706) : null),
+                    onTap: _showConsoleSheet,
+                  ),
+                  const SizedBox(width: 8),
+                  _ToolPill(
+                    key: const ValueKey('browser_desktop_chip'),
+                    icon: _desktopViewport
+                        ? Icons.desktop_windows_outlined
+                        : Icons.smartphone_outlined,
+                    label: _desktopViewport ? 'Desktop' : 'Mobile',
+                    selected: _desktopViewport,
+                    onTap: () {
+                      final next = !_desktopViewport;
+                      setState(() => _desktopViewport = next);
+                      unawaited(_toggleDesktopMode(next));
+                    },
+                  ),
+                ],
+              ),
             ),
-          ),
+          ],
         ],
       ),
     );
@@ -1091,11 +1135,16 @@ class _BrowserTabState extends State<BrowserTab> {
               border: Border.all(color: theme.dividerColor),
             ),
             child: Row(
-              crossAxisAlignment: CrossAxisAlignment.end,
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: [
                 IconButton(
                   key: const ValueKey('browser_screenshot_btn'),
                   tooltip: 'Capture screenshot',
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(
+                    minWidth: 40,
+                    minHeight: 40,
+                  ),
                   onPressed: _capturingScreenshot
                       ? null
                       : _captureAndAttachScreenshot,
@@ -1125,8 +1174,9 @@ class _BrowserTabState extends State<BrowserTab> {
                     onSubmitted: (_) => _submitCorrection(),
                     decoration: InputDecoration(
                       hintText: sel != null
-                          ? 'Describe change for selected element...'
-                          : 'Tell AI what to adjust on this page...',
+                          ? 'Describe element change...'
+                          : 'Tell AI what to change...',
+                      hintMaxLines: 1,
                       border: InputBorder.none,
                       enabledBorder: InputBorder.none,
                       focusedBorder: InputBorder.none,
@@ -1161,6 +1211,17 @@ class _BrowserTabState extends State<BrowserTab> {
                           : const Icon(Icons.arrow_upward_rounded, size: 20),
                     );
                   },
+                ),
+                IconButton(
+                  key: const ValueKey('browser_dock_close_btn'),
+                  tooltip: 'Hide AI drawer',
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(
+                    minWidth: 36,
+                    minHeight: 40,
+                  ),
+                  onPressed: () => setState(() => _dockCollapsed = true),
+                  icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 22),
                 ),
               ],
             ),
@@ -1231,6 +1292,64 @@ class _NavPairButton extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _FloatingPreviewAction extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _FloatingPreviewAction({
+    super.key,
+    required this.icon,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final bg = selected ? theme.colorScheme.primary : theme.colorScheme.surface;
+    final fg = selected
+        ? theme.colorScheme.onPrimary
+        : theme.colorScheme.onSurface;
+    return Material(
+      elevation: 4,
+      shadowColor: Colors.black.withValues(alpha: 0.25),
+      color: bg,
+      borderRadius: BorderRadius.circular(999),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(999),
+        onTap: onTap,
+        child: Container(
+          height: 40,
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(
+              color: selected ? theme.colorScheme.primary : theme.dividerColor,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 17, color: fg),
+              const SizedBox(width: 6),
+              Text(
+                label,
+                style: theme.textTheme.labelMedium?.copyWith(
+                  color: fg,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
