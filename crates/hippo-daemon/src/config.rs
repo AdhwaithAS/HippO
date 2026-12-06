@@ -214,16 +214,19 @@ pub fn resolve_agy_bin(configured: Option<&str>) -> String {
 }
 
 pub fn resolve_opencode_bin(configured: Option<&str>) -> String {
-    resolve_local_cli_bin(
+    let local = resolve_local_cli_bin(
         configured,
         &[
             &[".opencode", "bin", "opencode"],
             #[cfg(windows)]
             &[".opencode", "bin", "opencode.exe"],
+            #[cfg(windows)]
+            &[".opencode", "bin", "opencode.cmd"],
             &[".local", "bin", "opencode"],
         ],
         "opencode",
-    )
+    );
+    resolve_cli_with_where(local, "opencode")
 }
 
 fn resolve_cli_with_where(resolved: String, fallback_name: &str) -> String {
@@ -232,25 +235,34 @@ fn resolve_cli_with_where(resolved: String, fallback_name: &str) -> String {
     }
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         if let Ok(out) = std::process::Command::new("where")
             .arg(fallback_name)
+            .creation_flags(CREATE_NO_WINDOW)
             .output()
         {
             if out.status.success() {
-                for line in String::from_utf8_lossy(&out.stdout).lines() {
-                    let trimmed = line.trim();
-                    if !trimmed.is_empty() {
-                        // Prefer .exe over .cmd/.bat if both exist, otherwise take first match.
-                        if trimmed.to_ascii_lowercase().ends_with(".exe") {
-                            return trimmed.to_string();
-                        }
-                    }
+                let lines: Vec<String> = String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .map(|l| l.trim().to_string())
+                    .filter(|l| !l.is_empty())
+                    .collect();
+                // Prefer .exe, then .cmd/.bat, over extensionless POSIX shims from npm.
+                if let Some(exe) = lines
+                    .iter()
+                    .find(|l| l.to_ascii_lowercase().ends_with(".exe"))
+                {
+                    return exe.clone();
                 }
-                if let Some(first) = String::from_utf8_lossy(&out.stdout).lines().next() {
-                    let trimmed = first.trim();
-                    if !trimmed.is_empty() {
-                        return trimmed.to_string();
-                    }
+                if let Some(cmd) = lines.iter().find(|l| {
+                    let low = l.to_ascii_lowercase();
+                    low.ends_with(".cmd") || low.ends_with(".bat")
+                }) {
+                    return cmd.clone();
+                }
+                if let Some(first) = lines.first() {
+                    return first.clone();
                 }
             }
         }
@@ -269,6 +281,26 @@ fn resolve_cli_with_where(resolved: String, fallback_name: &str) -> String {
                 .join(format!("{fallback_name}.exe"));
             if local_exe.is_file() {
                 return local_exe.to_string_lossy().into_owned();
+            }
+        }
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            for rel in [
+                PathBuf::from(&profile)
+                    .join(".bun")
+                    .join("bin")
+                    .join(format!("{fallback_name}.exe")),
+                PathBuf::from(&profile)
+                    .join("scoop")
+                    .join("shims")
+                    .join(format!("{fallback_name}.exe")),
+                PathBuf::from(&profile)
+                    .join("scoop")
+                    .join("shims")
+                    .join(format!("{fallback_name}.cmd")),
+            ] {
+                if rel.is_file() {
+                    return rel.to_string_lossy().into_owned();
+                }
             }
         }
     }

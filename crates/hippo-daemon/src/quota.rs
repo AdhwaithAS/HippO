@@ -1336,12 +1336,14 @@ fn install_claude_statusline_hook(home: &Path) -> Result<(), String> {
     fs::create_dir_all(&cache_dir).map_err(|e| format!("create cache dir: {e}"))?;
 
     #[cfg(windows)]
-    let (script_path, command_str) = {
+    let (_script_path, command_str) = {
         let p = cache_dir.join("claude-statusline.ps1");
         let ps = "$dir = Join-Path $env:USERPROFILE '.cache\\hippo'\n\
                   New-Item -ItemType Directory -Force -Path $dir | Out-Null\n\
                   $tmp = Join-Path $dir \"claude_rate_limits.json.tmp.$PID\"\n\
-                  [Console]::In.ReadToEnd() | Set-Content -Path $tmp -Encoding UTF8\n\
+                  $raw = [Console]::In.ReadToEnd()\n\
+                  $utf8 = New-Object System.Text.UTF8Encoding $false\n\
+                  [System.IO.File]::WriteAllText($tmp, $raw, $utf8)\n\
                   Move-Item -Force $tmp (Join-Path $dir 'claude_rate_limits.json')\n";
         fs::write(&p, ps).map_err(|e| format!("write hook script: {e}"))?;
         let cmd = format!(
@@ -1453,7 +1455,8 @@ fn parse_claude_statusline_json(
     file_modified: Option<DateTime<Utc>>,
     now: DateTime<Utc>,
 ) -> Vec<ClaudeRateWindow> {
-    let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) else {
+    let clean = raw.trim_start_matches('\u{FEFF}');
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(clean) else {
         return Vec::new();
     };
     let limits = val.get("rate_limits").unwrap_or(&val);

@@ -69,9 +69,14 @@ pub fn render_service_definition(os: TargetOs, exe_path: &str, state_dir: &str) 
             let exe_ps = escape_powershell_single(&exe_clean);
             let state_ps = escape_powershell_double_inside_single(&state_clean);
             format!(
-                "$Action = New-ScheduledTaskAction -Execute '\"{exe_ps}\"' -Argument '--state-dir \"{state_ps}\" daemon run'\n\
+                "$VbsPath = Join-Path $PSScriptRoot 'run-hippo-hidden.vbs'\n\
+                 $CmdLine = '\"{{0}}\" --state-dir \"{{1}}\" daemon run' -f '{exe_ps}', '{state_ps}'\n\
+                 $VbsBody = 'CreateObject(\"WScript.Shell\").Run \"' + $CmdLine.Replace('\"', '\"\"') + '\", 0, False'\n\
+                 [System.IO.File]::WriteAllText($VbsPath, $VbsBody)\n\
+                 $Action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument ('//B //Nologo \"{{0}}\"' -f $VbsPath)\n\
                  $Trigger = New-ScheduledTaskTrigger -AtLogOn\n\
-                 Register-ScheduledTask -TaskName 'HippoDaemon' -Action $Action -Trigger $Trigger -Force\n\
+                 $Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Days 0) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)\n\
+                 Register-ScheduledTask -TaskName 'HippoDaemon' -Action $Action -Trigger $Trigger -Settings $Settings -Force\n\
                  Start-ScheduledTask -TaskName 'HippoDaemon'\n"
             )
         }
