@@ -378,6 +378,8 @@ pub enum HostMessage {
     },
     WorkspacesList {
         workspaces: Vec<WorkspaceInfo>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        daemon_version: Option<String>,
     },
     AdaptersList {
         adapters: Vec<AdapterInfo>,

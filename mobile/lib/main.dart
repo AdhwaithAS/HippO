@@ -1,9 +1,11 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'services/app_updater.dart';
 import 'services/hippo_client.dart';
 import 'theme/hippo_theme.dart';
 import 'ui/home_shell.dart';
 import 'ui/pairing_screen.dart';
+import 'ui/widgets/update_prompt_dialog.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -69,29 +71,110 @@ void main() async {
 
 class HippoApp extends StatefulWidget {
   final HippoClient client;
-  const HippoApp({super.key, required this.client});
+  final AppUpdater? updater;
+  final bool enableAutoUpdateCheck;
+
+  const HippoApp({
+    super.key,
+    required this.client,
+    this.updater,
+    this.enableAutoUpdateCheck = true,
+  });
 
   @override
   State<HippoApp> createState() => _HippoAppState();
 }
 
 class _HippoAppState extends State<HippoApp> with WidgetsBindingObserver {
+  static const _recheckInterval = Duration(minutes: 30);
+
+  final GlobalKey<NavigatorState> _navKey = GlobalKey<NavigatorState>();
+  bool _checkingUpdate = false;
+  bool _dialogOpen = false;
+  String? _dismissedVersion;
+  DateTime? _lastCheckAt;
+  String? _lastCheckedDaemonVersion;
+
+  AppUpdater get _updater => widget.updater ?? AppUpdater.instance;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    widget.client.connectionNotifier.addListener(_onConnectionChanged);
+    if (widget.enableAutoUpdateCheck) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        unawaited(_checkUpdatesIfNeeded());
+      });
+    }
   }
 
   @override
   void dispose() {
+    widget.client.connectionNotifier.removeListener(_onConnectionChanged);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
+  }
+
+  void _onConnectionChanged() {
+    if (!widget.enableAutoUpdateCheck) return;
+    final dv = widget.client.daemonVersion;
+    if (widget.client.status == ConnectionStatus.connected &&
+        dv != null &&
+        dv != _lastCheckedDaemonVersion) {
+      unawaited(_checkUpdatesIfNeeded(forceCheck: true));
+    }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       widget.client.onAppResumed();
+      if (widget.enableAutoUpdateCheck) {
+        unawaited(_checkUpdatesIfNeeded());
+      }
+    }
+  }
+
+  Future<void> _checkUpdatesIfNeeded({bool forceCheck = false}) async {
+    if (_checkingUpdate || _dialogOpen || !mounted) return;
+    final now = DateTime.now();
+    if (!forceCheck &&
+        _lastCheckAt != null &&
+        now.difference(_lastCheckAt!) < _recheckInterval) {
+      return;
+    }
+    _checkingUpdate = true;
+    try {
+      final dv = widget.client.daemonVersion;
+      final outcome = await _updater.evaluateUpdates(daemonVersion: dv);
+      _lastCheckAt = DateTime.now();
+      _lastCheckedDaemonVersion = dv;
+      if (!mounted || outcome == null || !outcome.hasAnyUpdate) return;
+      if (!outcome.isForced && _dismissedVersion == outcome.latestVersion) {
+        return;
+      }
+      final navCtx = _navKey.currentContext;
+      if (navCtx == null || !navCtx.mounted) return;
+
+      _dialogOpen = true;
+      await showDialog<void>(
+        context: navCtx,
+        barrierDismissible: !outcome.isForced,
+        builder: (_) => UpdatePromptDialog(
+          outcome: outcome,
+          updater: _updater,
+          onRecheck: () => _updater.evaluateUpdates(
+            daemonVersion: widget.client.daemonVersion,
+          ),
+        ),
+      );
+      _dialogOpen = false;
+      if (!outcome.isForced) {
+        _dismissedVersion = outcome.latestVersion;
+      }
+    } finally {
+      _checkingUpdate = false;
     }
   }
 
@@ -105,6 +188,7 @@ class _HippoAppState extends State<HippoApp> with WidgetsBindingObserver {
       listenable: client.connectionNotifier,
       builder: (context, _) {
         return MaterialApp(
+          navigatorKey: _navKey,
           title: 'HippO',
           debugShowCheckedModeBanner: false,
           themeMode: client.themeMode,

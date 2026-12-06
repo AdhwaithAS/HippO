@@ -872,7 +872,10 @@ async fn handle_rpc(state: &DaemonState, msg: ClientMessage) -> Vec<HostMessage>
                     ide_connected,
                 });
             }
-            let mut msgs = vec![HostMessage::WorkspacesList { workspaces: out }];
+            let mut msgs = vec![HostMessage::WorkspacesList {
+                workspaces: out,
+                daemon_version: Some(crate::updater::CURRENT_VERSION.to_string()),
+            }];
             let host_cfg = state.get_config().await;
             let direct_urls = crate::collect_direct_urls(&state.paths, &host_cfg);
             if !direct_urls.is_empty() || host_cfg.relay_url.is_some() {

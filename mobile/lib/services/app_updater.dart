@@ -65,12 +65,119 @@ class AppUpdateException implements Exception {
   String toString() => message;
 }
 
+class VersionPolicy {
+  final String latestVersion;
+  final String? minSupportedApp;
+  final String? minSupportedDaemon;
+  final List<String> forceVersions;
+  final List<String> forceAppVersions;
+  final List<String> forceDaemonVersions;
+  final String notes;
+  final String? releaseUrl;
+  final String? sumsUrl;
+  final List<Map<String, dynamic>> rawAssets;
+
+  const VersionPolicy({
+    required this.latestVersion,
+    this.minSupportedApp,
+    this.minSupportedDaemon,
+    this.forceVersions = const [],
+    this.forceAppVersions = const [],
+    this.forceDaemonVersions = const [],
+    this.notes = '',
+    this.releaseUrl,
+    this.sumsUrl,
+    this.rawAssets = const [],
+  });
+
+  factory VersionPolicy.fromJson(Map<String, dynamic> json) {
+    List<String> strList(String key) =>
+        (json[key] as List<dynamic>? ?? const [])
+            .whereType<String>()
+            .map((e) => e.trim())
+            .where((e) => e.isNotEmpty)
+            .toList();
+
+    final rawLatest = (json['latest_version'] as String? ?? '').trim();
+    if (rawLatest.isEmpty) {
+      throw const FormatException('Missing latest_version');
+    }
+    final rawAssets = (json['assets'] as List<dynamic>? ?? const [])
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+    final rawReleaseUrl = (json['release_url'] as String?)?.trim();
+    final rawSumsUrl = (json['sums_url'] as String?)?.trim();
+    return VersionPolicy(
+      latestVersion: normalizeSemverLabel(rawLatest),
+      minSupportedApp: (json['min_supported_app'] as String?)?.trim(),
+      minSupportedDaemon: (json['min_supported_daemon'] as String?)?.trim(),
+      forceVersions: strList('force_versions'),
+      forceAppVersions: strList('force_app_versions'),
+      forceDaemonVersions: strList('force_daemon_versions'),
+      notes: (json['notes'] as String? ?? '').trim(),
+      releaseUrl: rawReleaseUrl != null && isTrustedHttpsUrl(rawReleaseUrl)
+          ? rawReleaseUrl
+          : null,
+      sumsUrl: rawSumsUrl != null && isTrustedHttpsUrl(rawSumsUrl)
+          ? rawSumsUrl
+          : null,
+      rawAssets: rawAssets,
+    );
+  }
+
+  AppUpdateInfo toAppUpdateInfo(List<String> abis) {
+    final tag = 'v$latestVersion';
+    final apk = rawAssets.isEmpty
+        ? null
+        : selectAndroidApkAsset(rawAssets, abis);
+    return AppUpdateInfo(
+      tagName: tag,
+      version: latestVersion,
+      releaseUrl:
+          releaseUrl ?? 'https://github.com/adhwaithAS/hippo/releases/tag/$tag',
+      notes: notes,
+      apkAsset: apk,
+      sumsUrl: sumsUrl,
+    );
+  }
+}
+
+class UpdateCheckOutcome {
+  final String latestVersion;
+  final String installedAppVersion;
+  final String? installedDaemonVersion;
+  final bool appUpdateAvailable;
+  final bool appUpdateRequired;
+  final bool daemonUpdateAvailable;
+  final bool daemonUpdateRequired;
+  final String notes;
+  final AppUpdateInfo? release;
+
+  const UpdateCheckOutcome({
+    required this.latestVersion,
+    required this.installedAppVersion,
+    this.installedDaemonVersion,
+    required this.appUpdateAvailable,
+    required this.appUpdateRequired,
+    required this.daemonUpdateAvailable,
+    required this.daemonUpdateRequired,
+    this.notes = '',
+    this.release,
+  });
+
+  bool get hasAnyUpdate => appUpdateAvailable || daemonUpdateAvailable;
+  bool get isForced => appUpdateRequired || daemonUpdateRequired;
+}
+
 class AppUpdater {
   static const MethodChannel _channel = MethodChannel(
     'dev.hippo.hippo_app/app_updater',
   );
   static const String latestReleaseApiUrl =
       'https://api.github.com/repos/adhwaithAS/hippo/releases/latest';
+  static const String versionPolicyUrl =
+      'https://github.com/adhwaithAS/hippo/releases/latest/download/version-policy.json';
   static const String fallbackReleasePageUrl =
       'https://github.com/adhwaithAS/hippo/releases/latest';
 
@@ -97,6 +204,101 @@ class AppUpdater {
     } catch (_) {
       return const AppVersionInfo(versionName: '1.1.0', buildNumber: 2);
     }
+  }
+
+  Future<VersionPolicy?> fetchVersionPolicy({
+    String policyUrl = versionPolicyUrl,
+    Duration timeout = const Duration(seconds: 6),
+  }) async {
+    if (!isTrustedHttpsUrl(policyUrl)) return null;
+    final client = HttpClient()..connectionTimeout = timeout;
+    try {
+      final req = await client.getUrl(Uri.parse(policyUrl)).timeout(timeout);
+      req.headers.set('Accept', 'application/json');
+      req.headers.set('User-Agent', 'hippo-mobile');
+      final resp = await req.close().timeout(timeout);
+      if (resp.statusCode != 200) {
+        await resp.drain<void>();
+        return null;
+      }
+      final body = await utf8.decodeStream(resp).timeout(timeout);
+      final decoded = jsonDecode(body);
+      if (decoded is! Map) return null;
+      return VersionPolicy.fromJson(Map<String, dynamic>.from(decoded));
+    } catch (_) {
+      // Fail open when offline or unreachable.
+      return null;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// Evaluates app and daemon versions against the remote policy (or latest
+  /// release fallback). Returns `null` when offline or when already up to date.
+  Future<UpdateCheckOutcome?> evaluateUpdates({
+    String? daemonVersion,
+    AppVersionInfo? installedApp,
+  }) async {
+    final installed = installedApp ?? await getInstalledVersion();
+    final policy = await fetchVersionPolicy();
+
+    AppUpdateInfo? release = policy?.toAppUpdateInfo(installed.abis);
+    if (policy == null) {
+      try {
+        release = await fetchLatestRelease(installed: installed);
+      } catch (_) {
+        // Network/API rate-limit errors fall back gracefully.
+      }
+    }
+
+    final latestRaw = policy?.latestVersion ?? release?.version;
+    if (latestRaw == null || latestRaw.isEmpty) return null;
+    final latest = normalizeSemverLabel(latestRaw);
+
+    final appAvailable = isNewerVersion(installed.versionName, latest);
+    final appRequired =
+        policy != null &&
+        isVersionForced(
+          installed.versionName,
+          minSupported: policy.minSupportedApp,
+          forceVersions: [...policy.forceVersions, ...policy.forceAppVersions],
+        );
+
+    final dv = daemonVersion?.trim();
+    final daemonAvailable =
+        dv != null && dv.isNotEmpty && isNewerVersion(dv, latest);
+    final daemonRequired =
+        dv != null &&
+        dv.isNotEmpty &&
+        policy != null &&
+        isVersionForced(
+          dv,
+          minSupported: policy.minSupportedDaemon,
+          forceVersions: [
+            ...policy.forceVersions,
+            ...policy.forceDaemonVersions,
+          ],
+        );
+
+    if (!appAvailable && !appRequired && !daemonAvailable && !daemonRequired) {
+      return null;
+    }
+
+    final notes = (policy?.notes.isNotEmpty ?? false)
+        ? policy!.notes
+        : (release?.notes ?? '');
+
+    return UpdateCheckOutcome(
+      latestVersion: latest,
+      installedAppVersion: installed.versionName,
+      installedDaemonVersion: dv,
+      appUpdateAvailable: appAvailable || appRequired,
+      appUpdateRequired: appRequired,
+      daemonUpdateAvailable: daemonAvailable || daemonRequired,
+      daemonUpdateRequired: daemonRequired,
+      notes: notes,
+      release: release,
+    );
   }
 
   /// Fetches latest release metadata from GitHub Releases (or returns null if none published).
@@ -449,6 +651,42 @@ String? findSha256InSums(String sumsText, String assetName) {
     }
   }
   return null;
+}
+
+/// Strips leading `v`/`V` from a version string.
+String normalizeSemverLabel(String raw) {
+  final t = raw.trim();
+  if (t.startsWith('v') || t.startsWith('V')) {
+    return t.substring(1);
+  }
+  return t;
+}
+
+/// Returns true if [current] is explicitly listed in [forceVersions] or is
+/// strictly older than [minSupported].
+bool isVersionForced(
+  String current, {
+  String? minSupported,
+  List<String> forceVersions = const [],
+}) {
+  final curTuple = parseSemver(current);
+  final curNorm = normalizeSemverLabel(current);
+  for (final fv in forceVersions) {
+    final fvNorm = normalizeSemverLabel(fv);
+    if (fvNorm == curNorm) return true;
+    final fvTuple = parseSemver(fvNorm);
+    if (curTuple != null &&
+        fvTuple != null &&
+        curTuple.$1 == fvTuple.$1 &&
+        curTuple.$2 == fvTuple.$2 &&
+        curTuple.$3 == fvTuple.$3) {
+      return true;
+    }
+  }
+  if (minSupported != null && minSupported.trim().isNotEmpty) {
+    return isNewerVersion(current, minSupported);
+  }
+  return false;
 }
 
 /// Verifies [file] matches [expectedHex] using SHA-256.

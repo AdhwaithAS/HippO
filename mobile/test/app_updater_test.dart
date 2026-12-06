@@ -7,6 +7,7 @@ import 'package:hippo_app/services/app_updater.dart';
 import 'package:hippo_app/services/device_services.dart';
 import 'package:hippo_app/services/hippo_client.dart';
 import 'package:hippo_app/ui/settings_sheet.dart';
+import 'package:hippo_app/ui/widgets/update_prompt_dialog.dart';
 
 class _InMemoryKv implements KeyValueStore {
   final Map<String, String> _map = {};
@@ -55,18 +56,33 @@ class _NoopBiometrics implements BiometricGuard {
 class _FakeAppUpdater extends AppUpdater {
   final AppVersionInfo installedInfo;
   final AppUpdateInfo? releaseInfo;
+  final VersionPolicy? policyInfo;
   bool downloadTriggered = false;
+  bool fetchLatestReleaseCalled = false;
 
-  _FakeAppUpdater({required this.installedInfo, this.releaseInfo});
+  _FakeAppUpdater({
+    required this.installedInfo,
+    this.releaseInfo,
+    this.policyInfo,
+  });
 
   @override
   Future<AppVersionInfo> getInstalledVersion() async => installedInfo;
 
   @override
+  Future<VersionPolicy?> fetchVersionPolicy({
+    String policyUrl = AppUpdater.versionPolicyUrl,
+    Duration timeout = const Duration(seconds: 6),
+  }) async => policyInfo;
+
+  @override
   Future<AppUpdateInfo?> fetchLatestRelease({
     required AppVersionInfo installed,
     String apiUrl = AppUpdater.latestReleaseApiUrl,
-  }) async => releaseInfo;
+  }) async {
+    fetchLatestReleaseCalled = true;
+    return releaseInfo;
+  }
 
   @override
   Future<ApkInstallResult> downloadAndInstall(
@@ -236,5 +252,132 @@ void main() {
     await tester.tap(checkTile2);
     await tester.pumpAndSettle();
     expect(find.text('Update available (v0.2.0)'), findsOneWidget);
+  });
+
+  test('VersionPolicy and isVersionForced enforce required versions', () {
+    final policy = VersionPolicy.fromJson({
+      'latest_version': 'v1.2.0',
+      'min_supported_app': '1.1.0',
+      'min_supported_daemon': '1.1.0',
+      'force_versions': ['1.0.0'],
+      'notes': 'Protocol update',
+    });
+
+    expect(policy.latestVersion, '1.2.0');
+    expect(
+      isVersionForced(
+        '1.0.0',
+        minSupported: policy.minSupportedApp,
+        forceVersions: policy.forceVersions,
+      ),
+      isTrue,
+    );
+    expect(
+      isVersionForced(
+        '1.1.0',
+        minSupported: policy.minSupportedApp,
+        forceVersions: policy.forceVersions,
+      ),
+      isFalse,
+    );
+  });
+
+  testWidgets('UpdatePromptDialog handles optional and forced modes', (
+    tester,
+  ) async {
+    final updater = _FakeAppUpdater(
+      installedInfo: const AppVersionInfo(versionName: '1.1.0', buildNumber: 2),
+    );
+
+    const optionalOutcome = UpdateCheckOutcome(
+      latestVersion: '1.2.0',
+      installedAppVersion: '1.1.0',
+      installedDaemonVersion: '1.1.0',
+      appUpdateAvailable: true,
+      appUpdateRequired: false,
+      daemonUpdateAvailable: true,
+      daemonUpdateRequired: false,
+      notes: 'Bug fixes',
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: UpdatePromptDialog(outcome: optionalOutcome, updater: updater),
+        ),
+      ),
+    );
+
+    expect(find.text('Update Available'), findsOneWidget);
+    expect(find.text('Later'), findsOneWidget);
+    expect(find.text('Update App'), findsOneWidget);
+    expect(find.text('Workstation Daemon'), findsOneWidget);
+    expect(find.text('hippo update'), findsOneWidget);
+
+    const forcedOutcome = UpdateCheckOutcome(
+      latestVersion: '1.2.0',
+      installedAppVersion: '1.0.0',
+      installedDaemonVersion: '1.0.0',
+      appUpdateAvailable: true,
+      appUpdateRequired: true,
+      daemonUpdateAvailable: true,
+      daemonUpdateRequired: true,
+      notes: 'Security update',
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: UpdatePromptDialog(
+            outcome: forcedOutcome,
+            updater: updater,
+            onRecheck: () async => forcedOutcome,
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('Update Required'), findsOneWidget);
+    expect(find.text('Later'), findsNothing);
+    expect(find.text('Re-check'), findsOneWidget);
+    expect(find.text('Update App'), findsOneWidget);
+    expect(find.text('Required'), findsNWidgets(2));
+  });
+
+  testWidgets('SettingsSheet prefers version-policy.json over GitHub API', (
+    tester,
+  ) async {
+    final client = HippoClient(
+      store: _InMemoryKv(),
+      alerts: _NoopAlerts(),
+      biometrics: _NoopBiometrics(),
+    );
+    addTearDown(client.dispose);
+
+    final policyUpdater = _FakeAppUpdater(
+      installedInfo: const AppVersionInfo(versionName: '1.1.0', buildNumber: 2),
+      policyInfo: const VersionPolicy(latestVersion: '1.2.0'),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SettingsSheet(client: client, updater: policyUpdater),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final checkTile = find.text('Check for updates');
+    await tester.scrollUntilVisible(
+      checkTile,
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(checkTile);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Update available (v1.2.0)'), findsOneWidget);
+    expect(policyUpdater.fetchLatestReleaseCalled, isFalse);
   });
 }

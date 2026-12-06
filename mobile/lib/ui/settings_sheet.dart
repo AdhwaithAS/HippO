@@ -517,7 +517,10 @@ class _AboutSettingsCardState extends State<_AboutSettingsCard> {
     });
     try {
       final installed = await _updater.getInstalledVersion();
-      final release = await _updater.fetchLatestRelease(installed: installed);
+      final policy = await _updater.fetchVersionPolicy();
+      final release = policy != null
+          ? policy.toAppUpdateInfo(installed.abis)
+          : await _updater.fetchLatestRelease(installed: installed);
       if (!mounted) return;
       _installed = installed;
       if (release == null ||
@@ -550,8 +553,34 @@ class _AboutSettingsCardState extends State<_AboutSettingsCard> {
   }
 
   Future<void> _installOrOpenUpdate() async {
-    final update = _availableUpdate;
-    if (update == null) return;
+    final initial = _availableUpdate;
+    if (initial == null) return;
+    var update = initial;
+
+    if (update.apkAsset == null &&
+        !kIsWeb &&
+        defaultTargetPlatform == TargetPlatform.android) {
+      setState(() {
+        _phase = _UpdatePhase.checking;
+        _statusText = 'Fetching release details...';
+      });
+      try {
+        final resolved = await _updater.fetchLatestRelease(
+          installed: _installed,
+        );
+        if (resolved != null) {
+          update = resolved;
+          _availableUpdate = resolved;
+        }
+      } catch (_) {}
+      if (!mounted) return;
+      if (update.apkAsset == null) {
+        setState(() {
+          _phase = _UpdatePhase.available;
+          _statusText = 'Update available: ${update.tagName}';
+        });
+      }
+    }
 
     final canSelfUpdateAndroid =
         !kIsWeb &&

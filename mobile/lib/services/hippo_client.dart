@@ -187,6 +187,7 @@ class HippoClient extends ChangeNotifier {
 
   List<WorkspaceInfo> workspaces = [];
   String? selectedWorkspaceId;
+  String? daemonVersion;
   List<AdapterInfo> adapters = [];
   String selectedAdapterId = 'agy';
   String? selectedModel;
@@ -624,6 +625,7 @@ class HippoClient extends ChangeNotifier {
     _setStatusMessage(null);
     workspaces = [];
     selectedWorkspaceId = null;
+    daemonVersion = null;
     quotas = [];
     quotasLoading = false;
     workspacesLoading = false;
@@ -1069,6 +1071,7 @@ class HippoClient extends ChangeNotifier {
       quotasLoading = false;
       workspacesLoading = false;
       conversationsLoading = false;
+      daemonVersion = null;
       adapters = [];
     }
     status = ConnectionStatus.disconnected;
@@ -1304,6 +1307,10 @@ class HippoClient extends ChangeNotifier {
         break;
       case 'workspaces_list':
         workspacesLoading = false;
+        final dv = msg['daemon_version'] as String?;
+        if (dv != null && dv.trim().isNotEmpty) {
+          daemonVersion = dv.trim();
+        }
         workspaces = (msg['workspaces'] as List)
             .map((e) => WorkspaceInfo.fromJson(e as Map<String, dynamic>))
             .toList();
