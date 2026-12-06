@@ -12,6 +12,7 @@ extension/*.vsix
 # Flutter / Mobile
 mobile/.dart_tool/
 mobile/.packages
+mobile/android/build/
 mobile/build/
 mobile/ios/Pods/
 mobile/android/.gradle/
