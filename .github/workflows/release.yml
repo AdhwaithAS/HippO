@@ -173,7 +173,7 @@ jobs:
           ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
         run: |
           if [ -n "$ANDROID_KEYSTORE_B64" ]; then
-            echo "$ANDROID_KEYSTORE_B64" | base64 --decode > android/release-keystore.jks
+            printf '%s' "$ANDROID_KEYSTORE_B64" | tr -d '[:space:]' | base64 --decode > android/release-keystore.jks
             echo "HIPPO_ANDROID_KEYSTORE=$PWD/android/release-keystore.jks" >> "$GITHUB_ENV"
           else
             echo "::warning::ANDROID_KEYSTORE_B64 secret not set; falling back to debug signing."
