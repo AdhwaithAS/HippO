@@ -23,6 +23,8 @@ mobile/flutter_*.png
 *.db
 *.db-wal
 *.db-shm
+*.jks
+*.keystore
 .env
 .DS_Store
 
