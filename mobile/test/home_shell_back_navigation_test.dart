@@ -236,4 +236,56 @@ void main() {
       expect(client.promptHistory, isEmpty);
     },
   );
+
+  testWidgets(
+    'prompt queue can be minimized while keeping the top item visible',
+    (tester) async {
+      final sentRpcs = <Map<String, dynamic>>[];
+      final client = await _makeConnectedClient(sentRpcs);
+
+      client.promptQueue.addAll([
+        QueuedPrompt(
+          id: 'q1',
+          prompt: 'First queued task',
+          adapterId: 'claude',
+          model: null,
+          mode: ApprovalMode.askBeforeWrite,
+          includeIdeContext: true,
+        ),
+        QueuedPrompt(
+          id: 'q2',
+          prompt: 'Second queued task',
+          adapterId: 'claude',
+          model: null,
+          mode: ApprovalMode.askBeforeWrite,
+          includeIdeContext: true,
+        ),
+      ]);
+
+      await tester.pumpWidget(_buildApp(client));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Prompt'));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('prompt_queue_panel')), findsOneWidget);
+      expect(find.text('1. First queued task'), findsOneWidget);
+      expect(find.text('2. Second queued task'), findsOneWidget);
+
+      // Minimize the queue: top item stays visible, second item is hidden.
+      await tester.tap(find.byKey(const ValueKey('queue_minimize_toggle')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('1. First queued task'), findsOneWidget);
+      expect(find.text('+1 more'), findsOneWidget);
+      expect(find.text('2. Second queued task'), findsNothing);
+
+      // Tapping the minimized top preview expands the full queue again.
+      await tester.tap(find.byKey(const ValueKey('queue_minimized_top_q1')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('1. First queued task'), findsOneWidget);
+      expect(find.text('2. Second queued task'), findsOneWidget);
+    },
+  );
 }

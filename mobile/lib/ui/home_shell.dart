@@ -1413,6 +1413,7 @@ class _PromptTabState extends State<_PromptTab> {
   int _lastTurnCount = 0;
   String? _lastConversationId;
   bool _showJumpToLatest = false;
+  bool _queueMinimized = false;
 
   @override
   void initState() {
@@ -2401,6 +2402,9 @@ class _PromptTabState extends State<_PromptTab> {
     HippoClient c,
     bool isBusy,
   ) {
+    final topItem = c.promptQueue.first;
+    final extraCount = c.promptQueue.length - 1;
+
     return Container(
       key: const ValueKey('prompt_queue_panel'),
       margin: const EdgeInsets.only(bottom: HippoSpacing.s8),
@@ -2413,7 +2417,7 @@ class _PromptTabState extends State<_PromptTab> {
         mainAxisSize: MainAxisSize.min,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(12, 8, 8, 6),
+            padding: const EdgeInsets.fromLTRB(12, 6, 4, 6),
             child: Row(
               children: [
                 Icon(
@@ -2431,7 +2435,7 @@ class _PromptTabState extends State<_PromptTab> {
                 const Spacer(),
                 if (isBusy)
                   Padding(
-                    padding: const EdgeInsets.only(right: 6),
+                    padding: const EdgeInsets.only(right: 4),
                     child: Text(
                       'Runs next',
                       style: theme.textTheme.labelSmall?.copyWith(
@@ -2455,137 +2459,202 @@ class _PromptTabState extends State<_PromptTab> {
                     icon: const Icon(Icons.play_arrow_rounded, size: 16),
                     label: const Text('Run next'),
                   ),
+                IconButton(
+                  key: const ValueKey('queue_minimize_toggle'),
+                  icon: Icon(
+                    _queueMinimized
+                        ? Icons.keyboard_arrow_up_rounded
+                        : Icons.keyboard_arrow_down_rounded,
+                    size: 20,
+                  ),
+                  tooltip: _queueMinimized ? 'Expand queue' : 'Minimize queue',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () => setState(() {
+                    _queueMinimized = !_queueMinimized;
+                  }),
+                ),
               ],
             ),
           ),
           Divider(height: 1, color: theme.dividerColor),
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxHeight: 210),
-            child: ReorderableListView.builder(
-              shrinkWrap: true,
-              buildDefaultDragHandles: false,
-              itemCount: c.promptQueue.length,
-              onReorder: c.reorderQueuedPrompts,
-              itemBuilder: (context, idx) {
-                final item = c.promptQueue[idx];
-                final modelLabel =
-                    c.modelLabelFor(item.adapterId, item.model) ??
-                    'Default model';
-                return Container(
-                  key: ValueKey('queue_item_${item.id}'),
-                  decoration: BoxDecoration(
-                    border: idx > 0
-                        ? Border(top: BorderSide(color: theme.dividerColor))
-                        : null,
-                  ),
-                  padding: const EdgeInsets.fromLTRB(6, 8, 6, 8),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      ReorderableDragStartListener(
-                        index: idx,
-                        child: Padding(
-                          padding: const EdgeInsets.all(6),
-                          child: Icon(
-                            Icons.drag_indicator_rounded,
-                            size: 18,
-                            color: theme.colorScheme.onSurface.withValues(
-                              alpha: 0.55,
-                            ),
+          if (_queueMinimized)
+            InkWell(
+              key: ValueKey('queue_minimized_top_${topItem.id}'),
+              borderRadius: const BorderRadius.vertical(
+                bottom: Radius.circular(18),
+              ),
+              onTap: () => setState(() => _queueMinimized = false),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 9),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '1. ${topItem.prompt}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSurface.withValues(
+                            alpha: 0.85,
                           ),
                         ),
                       ),
-                      const SizedBox(width: 2),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            InkWell(
-                              borderRadius: BorderRadius.circular(8),
-                              onTap: () => _editQueuedPrompt(item),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  vertical: 2,
-                                ),
-                                child: Text(
-                                  '${idx + 1}. ${item.prompt}',
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: theme.textTheme.bodyMedium?.copyWith(
-                                    height: 1.35,
-                                  ),
-                                ),
-                              ),
-                            ),
-                            const SizedBox(height: 6),
-                            InkWell(
-                              key: ValueKey('queue_model_${item.id}'),
-                              borderRadius: BorderRadius.circular(14),
-                              onTap: () => _pickModelForQueuedPrompt(item),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 4,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: theme.colorScheme.onSurface.withValues(
-                                    alpha: 0.05,
-                                  ),
-                                  borderRadius: BorderRadius.circular(14),
-                                  border: Border.all(color: theme.dividerColor),
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    const Icon(
-                                      Icons.auto_awesome_outlined,
-                                      size: 12,
-                                    ),
-                                    const SizedBox(width: 5),
-                                    ConstrainedBox(
-                                      constraints: const BoxConstraints(
-                                        maxWidth: 145,
-                                      ),
-                                      child: Text(
-                                        modelLabel,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: theme.textTheme.labelSmall,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 2),
-                                    const Icon(Icons.expand_more, size: 14),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ],
+                    ),
+                    if (extraCount > 0) ...[
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 2,
                         ),
-                      ),
-                      IconButton(
-                        key: ValueKey('queue_edit_${item.id}'),
-                        icon: const Icon(Icons.edit_outlined, size: 17),
-                        tooltip: 'Edit queued prompt',
-                        visualDensity: VisualDensity.compact,
-                        onPressed: () => _editQueuedPrompt(item),
-                      ),
-                      IconButton(
-                        key: ValueKey('queue_delete_${item.id}'),
-                        icon: Icon(
-                          Icons.delete_outline,
-                          size: 17,
-                          color: theme.colorScheme.error,
+                        decoration: BoxDecoration(
+                          color: theme.colorScheme.primary.withValues(
+                            alpha: 0.12,
+                          ),
+                          borderRadius: BorderRadius.circular(10),
                         ),
-                        tooltip: 'Delete queued prompt',
-                        visualDensity: VisualDensity.compact,
-                        onPressed: () => c.deleteQueuedPrompt(item.id),
+                        child: Text(
+                          '+$extraCount more',
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: theme.colorScheme.primary,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
                       ),
                     ],
-                  ),
-                );
-              },
+                  ],
+                ),
+              ),
+            )
+          else
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 210),
+              child: ReorderableListView.builder(
+                shrinkWrap: true,
+                buildDefaultDragHandles: false,
+                itemCount: c.promptQueue.length,
+                onReorder: c.reorderQueuedPrompts,
+                itemBuilder: (context, idx) {
+                  final item = c.promptQueue[idx];
+                  final modelLabel =
+                      c.modelLabelFor(item.adapterId, item.model) ??
+                      'Default model';
+                  return Container(
+                    key: ValueKey('queue_item_${item.id}'),
+                    decoration: BoxDecoration(
+                      border: idx > 0
+                          ? Border(top: BorderSide(color: theme.dividerColor))
+                          : null,
+                    ),
+                    padding: const EdgeInsets.fromLTRB(6, 8, 6, 8),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        ReorderableDragStartListener(
+                          index: idx,
+                          child: Padding(
+                            padding: const EdgeInsets.all(6),
+                            child: Icon(
+                              Icons.drag_indicator_rounded,
+                              size: 18,
+                              color: theme.colorScheme.onSurface.withValues(
+                                alpha: 0.55,
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 2),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              InkWell(
+                                borderRadius: BorderRadius.circular(8),
+                                onTap: () => _editQueuedPrompt(item),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 2,
+                                  ),
+                                  child: Text(
+                                    '${idx + 1}. ${item.prompt}',
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: theme.textTheme.bodyMedium?.copyWith(
+                                      height: 1.35,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              InkWell(
+                                key: ValueKey('queue_model_${item.id}'),
+                                borderRadius: BorderRadius.circular(14),
+                                onTap: () => _pickModelForQueuedPrompt(item),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 4,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: theme.colorScheme.onSurface
+                                        .withValues(alpha: 0.05),
+                                    borderRadius: BorderRadius.circular(14),
+                                    border: Border.all(
+                                      color: theme.dividerColor,
+                                    ),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      const Icon(
+                                        Icons.auto_awesome_outlined,
+                                        size: 12,
+                                      ),
+                                      const SizedBox(width: 5),
+                                      ConstrainedBox(
+                                        constraints: const BoxConstraints(
+                                          maxWidth: 145,
+                                        ),
+                                        child: Text(
+                                          modelLabel,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: theme.textTheme.labelSmall,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 2),
+                                      const Icon(Icons.expand_more, size: 14),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          key: ValueKey('queue_edit_${item.id}'),
+                          icon: const Icon(Icons.edit_outlined, size: 17),
+                          tooltip: 'Edit queued prompt',
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () => _editQueuedPrompt(item),
+                        ),
+                        IconButton(
+                          key: ValueKey('queue_delete_${item.id}'),
+                          icon: Icon(
+                            Icons.delete_outline,
+                            size: 17,
+                            color: theme.colorScheme.error,
+                          ),
+                          tooltip: 'Delete queued prompt',
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () => c.deleteQueuedPrompt(item.id),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
             ),
-          ),
         ],
       ),
     );
