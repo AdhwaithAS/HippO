@@ -1,7 +1,7 @@
 {
-  "latest_version": "2.0.0",
+  "latest_version": "2.1.0",
   "min_supported_app": "1.1.0",
   "min_supported_daemon": "1.1.0",
   "force_versions": ["1.0.0"],
-  "notes": "HippO v2.0.0: E2EE Localhost Browser with floating inspector & console REPL, stacked approval popups, Claude Code live 5h/weekly quotas, Claude & Codex logos, and version-policy update gate."
+  "notes": "HippO v2.1.0: Windows silent background service & CLI discovery, Claude Code previous session history import, Windows Claude quota BOM fix, and Android screen-off wake/Wi-Fi lock stability."
 }
