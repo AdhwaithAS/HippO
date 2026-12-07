@@ -8,6 +8,14 @@ fi
 
 echo "[pre-commit] Checking staged files..."
 
+# Never commit Android keystores or private key files
+blocked_secrets="$(echo "$staged_files" | grep -E '\.(jks|keystore|p12|pem)$' || true)"
+if [[ -n $blocked_secrets ]]; then
+  echo "[pre-commit] Refusing to commit keystore/key files:"
+  echo "$blocked_secrets"
+  exit 1
+fi
+
 # Prevent committing merge conflict markers
 while IFS= read -r file; do
   if [[ -f $file ]] && grep -qE '^(<<<<<<<|=======|>>>>>>>)' "$file"; then
