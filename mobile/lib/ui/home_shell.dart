@@ -17,41 +17,70 @@ import 'widgets/markdown_message_body.dart';
 Future<void> _showWorkspacePicker(BuildContext context, HippoClient client) {
   return showModalBottomSheet(
     context: context,
-    builder: (ctx) => SafeArea(
-      child: Padding(
-        padding: HippoSpacing.p16,
+    isScrollControlled: true,
+    useSafeArea: true,
+    showDragHandle: true,
+    builder: (ctx) {
+      final workspaces = client.orderedWorkspaces;
+      final screenHeight = MediaQuery.sizeOf(ctx).height;
+      return ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: screenHeight * 0.75),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Padding(
-              padding: HippoSpacing.p8,
+              padding: const EdgeInsets.fromLTRB(
+                HippoSpacing.s24,
+                HippoSpacing.s8,
+                HippoSpacing.s24,
+                HippoSpacing.s8,
+              ),
               child: Text(
                 'Workspace',
                 style: Theme.of(ctx).textTheme.titleMedium,
               ),
             ),
-            if (client.workspaces.isEmpty)
-              const ListTile(title: Text('No workspaces registered yet')),
-            for (final w in client.workspaces)
-              ListTile(
-                leading: Icon(
-                  w.ideConnected ? Icons.laptop_mac : Icons.folder_outlined,
+            if (workspaces.isEmpty)
+              const ListTile(title: Text('No workspaces registered yet'))
+            else
+              Flexible(
+                child: ListView.builder(
+                  shrinkWrap: true,
+                  padding: const EdgeInsets.only(bottom: HippoSpacing.s8),
+                  itemCount: workspaces.length,
+                  itemBuilder: (context, index) {
+                    final w = workspaces[index];
+                    return ListTile(
+                      leading: Icon(
+                        w.ideConnected
+                            ? Icons.laptop_mac
+                            : Icons.folder_outlined,
+                      ),
+                      title: Text(
+                        w.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      subtitle: Text(
+                        w.rootPath,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      trailing: client.selectedWorkspaceId == w.id
+                          ? const Icon(Icons.check)
+                          : null,
+                      onTap: () {
+                        client.selectWorkspace(w.id);
+                        Navigator.of(ctx).pop();
+                      },
+                    );
+                  },
                 ),
-                title: Text(w.name),
-                subtitle: Text(w.rootPath, overflow: TextOverflow.ellipsis),
-                trailing: client.selectedWorkspaceId == w.id
-                    ? const Icon(Icons.check)
-                    : null,
-                onTap: () {
-                  client.selectWorkspace(w.id);
-                  Navigator.of(ctx).pop();
-                },
               ),
           ],
         ),
-      ),
-    ),
+      );
+    },
   );
 }
 

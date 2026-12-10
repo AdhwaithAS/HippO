@@ -207,6 +207,59 @@ void main() {
     expect(await kv.read('hippo_paired_host'), isNull);
   });
 
+  test('orders workspaces by recent use and first seen', () async {
+    final kv = InMemoryKvStore();
+    final now = DateTime.now().millisecondsSinceEpoch;
+    await kv.write(
+      'hippo_workspace_activity',
+      jsonEncode({
+        'first_seen': {
+          'old': now - 3000,
+          'recent': now - 4000,
+          'new': now - 1000,
+        },
+        'last_used': {
+          'old': now - 500,
+          'recent': now - 2000,
+          'new': now - 3000,
+        },
+      }),
+    );
+
+    final client = HippoClient(
+      store: kv,
+      alerts: NoopAlerts(),
+      biometrics: AllowBiometrics(),
+    );
+    await client.init();
+    client.workspaces = [
+      WorkspaceInfo(
+        id: 'old',
+        name: 'Old',
+        rootPath: '/old',
+        ideConnected: false,
+      ),
+      WorkspaceInfo(
+        id: 'recent',
+        name: 'Recent',
+        rootPath: '/recent',
+        ideConnected: false,
+      ),
+      WorkspaceInfo(
+        id: 'new',
+        name: 'New',
+        rootPath: '/new',
+        ideConnected: false,
+      ),
+    ];
+
+    expect(client.orderedWorkspaces.map((w) => w.id).toList(), [
+      'old',
+      'new',
+      'recent',
+    ]);
+  });
+
   testWidgets('shows Not connected in quota tab when host is disconnected', (
     tester,
   ) async {
