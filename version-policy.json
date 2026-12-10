@@ -1,7 +1,7 @@
 {
-  "latest_version": "2.1.0",
-  "min_supported_app": "1.1.0",
-  "min_supported_daemon": "1.1.0",
+  "latest_version": "2.1.1",
+  "min_supported_app": "2.1.1",
+  "min_supported_daemon": "2.1.1",
   "force_versions": ["1.0.0"],
-  "notes": "HippO v2.1.0: Windows silent background service & CLI discovery, Claude Code previous session history import, Windows Claude quota BOM fix, and Android screen-off wake/Wi-Fi lock stability."
+  "notes": "HippO v2.1.1: connectivity & rustls tunnel stability fixes, configurable file read limit (16 MB default), YOLO safety default, persistent default workspace, navbar chip truncation, and auto-resume on quota reset."
 }
