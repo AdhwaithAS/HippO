@@ -683,7 +683,7 @@ void main() {
 
       expect(find.text('Back'), findsOneWidget);
       expect(find.text('Default model'), findsOneWidget);
-      expect(find.text('Ask Before Write'), findsOneWidget);
+      expect(find.text('YOLO'), findsOneWidget);
       expect(find.text('Chats'), findsNothing);
       expect(find.text('New'), findsNothing);
 
@@ -1106,7 +1106,7 @@ void main() {
       expect(
         find.descendant(
           of: find.byKey(const ValueKey('landing_composer_controls')),
-          matching: find.text('Ask Before Write'),
+          matching: find.text('YOLO'),
         ),
         findsOneWidget,
       );
@@ -1752,6 +1752,28 @@ void main() {
       expect(chipText.maxLines, 1);
     },
   );
+
+  test('default safety mode is YOLO (autoSafe)', () async {
+    final client = HippoClient(
+      store: InMemoryKvStore(),
+      alerts: NoopAlerts(),
+      biometrics: AllowBiometrics(),
+    );
+    await client.init();
+
+    expect(client.selectedSafetyMode, ApprovalMode.autoSafe);
+    expect(client.selectedSafetyMode.label, 'YOLO');
+    expect(ApprovalModeWire.fromWire(null), ApprovalMode.autoSafe);
+    expect(ApprovalModeWire.fromWire('unknown'), ApprovalMode.autoSafe);
+
+    await client.handleServerMessageForTest({
+      'type': 'conversation_loaded',
+      'conversation_id': 'conv_new',
+      'adapter': 'agy',
+      'turns': const <dynamic>[],
+    });
+    expect(client.selectedSafetyMode, ApprovalMode.autoSafe);
+  });
 
   test(
     'keeps last opened workspace as default across restarts and new workspaces',

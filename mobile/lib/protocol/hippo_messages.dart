@@ -17,8 +17,8 @@ extension ApprovalModeWire on ApprovalMode {
 
   static ApprovalMode fromWire(String? raw) => switch (raw) {
     'read_only' => ApprovalMode.readOnly,
-    'auto_safe' => ApprovalMode.autoSafe,
-    _ => ApprovalMode.askBeforeWrite,
+    'ask_before_write' => ApprovalMode.askBeforeWrite,
+    _ => ApprovalMode.autoSafe,
   };
 }
 

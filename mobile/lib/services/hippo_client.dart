@@ -218,7 +218,7 @@ class HippoClient extends ChangeNotifier {
   List<AdapterInfo> adapters = [];
   String selectedAdapterId = 'agy';
   String? selectedModel;
-  ApprovalMode selectedSafetyMode = ApprovalMode.askBeforeWrite;
+  ApprovalMode selectedSafetyMode = ApprovalMode.autoSafe;
   final Map<String, ({String adapter, String? model, ApprovalMode mode})>
   _sessionSettings = {};
   final Map<String, ({String adapter, String? model, ApprovalMode mode})>
@@ -1840,7 +1840,7 @@ class HippoClient extends ChangeNotifier {
             selectedAdapterId = loadedAdapter;
           }
           selectedModel = null;
-          selectedSafetyMode = ApprovalMode.askBeforeWrite;
+          selectedSafetyMode = ApprovalMode.autoSafe;
         }
         final turns = (msg['turns'] as List)
             .map((e) => ConversationTurn.fromJson(e as Map<String, dynamic>))
