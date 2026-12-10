@@ -8,7 +8,6 @@ use hyper_util::{
     rt::TokioExecutor,
 };
 use std::{
-    collections::{HashMap, HashSet},
     net::{Ipv4Addr, SocketAddr},
     time::Duration,
 };
@@ -363,9 +362,9 @@ pub async fn proxy_loopback_http(
 
 /// Discovers active local preview ports safely without running external shell commands.
 pub async fn discover_preview_ports(blocked_internal: &[u16]) -> Vec<PreviewPortInfo> {
-    let blocked = blocked_internal.to_vec();
     #[cfg(target_os = "linux")]
     {
+        let blocked = blocked_internal.to_vec();
         if let Ok(found) = tokio::task::spawn_blocking(move || discover_linux_ports(&blocked)).await
         {
             if !found.is_empty() {
@@ -407,7 +406,10 @@ async fn probe_common_ports(blocked_internal: &[u16]) -> Vec<PreviewPortInfo> {
 
 #[cfg(target_os = "linux")]
 fn discover_linux_ports(blocked_internal: &[u16]) -> Vec<PreviewPortInfo> {
-    use std::fs;
+    use std::{
+        collections::{HashMap, HashSet},
+        fs,
+    };
 
     let mut listening: HashMap<u16, u64> = HashMap::new();
     for (path, is_v6) in [("/proc/net/tcp", false), ("/proc/net/tcp6", true)] {
