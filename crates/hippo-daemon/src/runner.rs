@@ -1534,22 +1534,23 @@ impl TurnTracker {
     }
 }
 
+#[cfg(windows)]
 fn command_for_cli(bin: &str) -> Command {
-    #[cfg(windows)]
-    {
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let lower = bin.to_ascii_lowercase();
-        let mut cmd = if lower.ends_with(".cmd") || lower.ends_with(".bat") {
-            let mut c = Command::new("cmd");
-            c.args(["/C", bin]);
-            c
-        } else {
-            Command::new(bin)
-        };
-        cmd.creation_flags(CREATE_NO_WINDOW);
-        return cmd;
-    }
-    #[cfg(not(windows))]
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let lower = bin.to_ascii_lowercase();
+    let mut cmd = if lower.ends_with(".cmd") || lower.ends_with(".bat") {
+        let mut c = Command::new("cmd");
+        c.args(["/C", bin]);
+        c
+    } else {
+        Command::new(bin)
+    };
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd
+}
+
+#[cfg(not(windows))]
+fn command_for_cli(bin: &str) -> Command {
     Command::new(bin)
 }
 
