@@ -1654,4 +1654,125 @@ void main() {
       client.dispose();
     },
   );
+
+  test(
+    'keeps last opened workspace as default across restarts and new workspaces',
+    () async {
+      final kv = InMemoryKvStore();
+      final client1 = HippoClient(
+        store: kv,
+        alerts: NoopAlerts(),
+        biometrics: AllowBiometrics(),
+      );
+      await client1.init();
+      await client1.handleServerMessageForTest({
+        'type': 'workspaces_list',
+        'workspaces': [
+          {
+            'id': 'ws_default',
+            'name': 'Default',
+            'root_path': '/tmp/default',
+            'ide_connected': false,
+          },
+          {
+            'id': 'ws_last',
+            'name': 'LastOpened',
+            'root_path': '/tmp/last',
+            'ide_connected': false,
+          },
+        ],
+      });
+      expect(client1.selectedWorkspaceId, 'ws_default');
+
+      await client1.selectWorkspace('ws_last');
+      expect(client1.selectedWorkspaceId, 'ws_last');
+      expect(await kv.read('hippo_last_workspace_id'), 'ws_last');
+
+      // Simulate old activity timestamp for ws_last so a newly registered
+      // workspace would beat it by first_seen if not explicitly persisted.
+      final oldTs = DateTime.now().millisecondsSinceEpoch - 60000;
+      await kv.write(
+        'hippo_workspace_activity',
+        jsonEncode({
+          'first_seen': {'ws_default': oldTs, 'ws_last': oldTs},
+          'last_used': {'ws_last': oldTs},
+        }),
+      );
+
+      final client2 = HippoClient(
+        store: kv,
+        alerts: NoopAlerts(),
+        biometrics: AllowBiometrics(),
+      );
+      await client2.init();
+      await client2.handleServerMessageForTest({
+        'type': 'workspaces_list',
+        'workspaces': [
+          {
+            'id': 'ws_new',
+            'name': 'BrandNew',
+            'root_path': '/tmp/new',
+            'ide_connected': false,
+          },
+          {
+            'id': 'ws_default',
+            'name': 'Default',
+            'root_path': '/tmp/default',
+            'ide_connected': false,
+          },
+          {
+            'id': 'ws_last',
+            'name': 'LastOpened',
+            'root_path': '/tmp/last',
+            'ide_connected': false,
+          },
+        ],
+      });
+      expect(client2.selectedWorkspaceId, 'ws_last');
+
+      // Additional newly registered workspace push must not steal selection.
+      await client2.handleServerMessageForTest({
+        'type': 'workspaces_list',
+        'workspaces': [
+          {
+            'id': 'ws_newer',
+            'name': 'Newer',
+            'root_path': '/tmp/newer',
+            'ide_connected': false,
+          },
+          {
+            'id': 'ws_new',
+            'name': 'BrandNew',
+            'root_path': '/tmp/new',
+            'ide_connected': false,
+          },
+          {
+            'id': 'ws_last',
+            'name': 'LastOpened',
+            'root_path': '/tmp/last',
+            'ide_connected': false,
+          },
+        ],
+      });
+      expect(client2.selectedWorkspaceId, 'ws_last');
+
+      // If the saved workspace is removed on the host, fall back cleanly.
+      await client2.handleServerMessageForTest({
+        'type': 'workspaces_list',
+        'workspaces': [
+          {
+            'id': 'ws_default',
+            'name': 'Default',
+            'root_path': '/tmp/default',
+            'ide_connected': false,
+          },
+        ],
+      });
+      expect(client2.selectedWorkspaceId, 'ws_default');
+      expect(await kv.read('hippo_last_workspace_id'), 'ws_default');
+
+      await client2.unpair();
+      expect(await kv.read('hippo_last_workspace_id'), isNull);
+    },
+  );
 }

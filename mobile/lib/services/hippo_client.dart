@@ -187,8 +187,11 @@ class HippoClient extends ChangeNotifier {
     _emitDomains(connection: true);
   }
 
+  static const String _lastWorkspaceKey = 'hippo_last_workspace_id';
+
   List<WorkspaceInfo> workspaces = [];
   String? selectedWorkspaceId;
+  String? _lastSelectedWorkspaceId;
   final Map<String, int> _workspaceFirstSeen = {};
   final Map<String, int> _workspaceLastUsed = {};
 
@@ -471,6 +474,20 @@ class HippoClient extends ChangeNotifier {
         _workspaceLastUsed.clear();
       }
     }
+    final savedLastWorkspaceId = await _kv.read(_lastWorkspaceKey);
+    if (savedLastWorkspaceId != null && savedLastWorkspaceId.isNotEmpty) {
+      _lastSelectedWorkspaceId = savedLastWorkspaceId;
+    } else if (_workspaceLastUsed.isNotEmpty) {
+      String? latestId;
+      var latestTs = -1;
+      for (final entry in _workspaceLastUsed.entries) {
+        if (entry.value > latestTs) {
+          latestTs = entry.value;
+          latestId = entry.key;
+        }
+      }
+      _lastSelectedWorkspaceId = latestId;
+    }
     final savedSessionSettings = await _kv.read('hippo_session_settings');
     if (savedSessionSettings != null && savedSessionSettings.isNotEmpty) {
       try {
@@ -542,6 +559,21 @@ class HippoClient extends ChangeNotifier {
     }
     unawaited(_syncBackgroundWorker());
     _emitDomains(connection: true);
+  }
+
+  void _setLastSelectedWorkspace(String workspaceId) {
+    _lastSelectedWorkspaceId = workspaceId;
+    unawaited(_kv.write(_lastWorkspaceKey, workspaceId));
+  }
+
+  WorkspaceInfo _preferredInitialWorkspace() {
+    final lastId = _lastSelectedWorkspaceId;
+    if (lastId != null) {
+      for (final workspace in workspaces) {
+        if (workspace.id == lastId) return workspace;
+      }
+    }
+    return orderedWorkspaces.first;
   }
 
   void _markWorkspaceUsed(String workspaceId) {
@@ -696,10 +728,12 @@ class HippoClient extends ChangeNotifier {
   Future<void> unpair() async {
     await disconnect();
     await _kv.delete('hippo_paired_host');
+    await _kv.delete(_lastWorkspaceKey);
     pairedHost = null;
     _setStatusMessage(null);
     workspaces = [];
     selectedWorkspaceId = null;
+    _lastSelectedWorkspaceId = null;
     daemonVersion = null;
     quotas = [];
     quotasLoading = false;
@@ -1536,13 +1570,19 @@ class HippoClient extends ChangeNotifier {
         if (activityChanged) {
           unawaited(_persistWorkspaceActivity());
         }
-        if (selectedWorkspaceId == null && workspaces.isNotEmpty) {
-          final initialWorkspace = orderedWorkspaces.first;
+        if (workspaces.isEmpty) {
+          selectedWorkspaceId = null;
+        } else if (selectedWorkspaceId == null) {
+          final initialWorkspace = _preferredInitialWorkspace();
           selectedWorkspaceId = initialWorkspace.id;
+          _setLastSelectedWorkspace(initialWorkspace.id);
           _markWorkspaceUsed(initialWorkspace.id);
           unawaited(loadTree(''));
           unawaited(loadConversations());
           unawaited(requestQuotas());
+        } else if (!workspaces.any((w) => w.id == selectedWorkspaceId)) {
+          final fallback = orderedWorkspaces.first;
+          unawaited(selectWorkspace(fallback.id));
         }
         unawaited(loadPreviewPorts());
         _emitDomains(connection: true);
@@ -2112,9 +2152,15 @@ class HippoClient extends ChangeNotifier {
   }
 
   Future<void> selectWorkspace(String workspaceId) async {
-    if (selectedWorkspaceId == workspaceId) return;
+    if (selectedWorkspaceId == workspaceId) {
+      if (_lastSelectedWorkspaceId != workspaceId) {
+        _setLastSelectedWorkspace(workspaceId);
+      }
+      return;
+    }
     _saveActiveQueue();
     selectedWorkspaceId = workspaceId;
+    _setLastSelectedWorkspace(workspaceId);
     _markWorkspaceUsed(workspaceId);
     _resetChatState();
     conversations = [];
