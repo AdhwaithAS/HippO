@@ -100,35 +100,59 @@ class _WorkspaceChip extends StatelessWidget {
             ? (client.workspacesLoading ? 'Loading...' : 'No workspace')
             : 'Select workspace');
 
-    return InkWell(
-      borderRadius: BorderRadius.circular(20),
-      onTap: () => _showWorkspacePicker(context, client),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-        decoration: BoxDecoration(
-          color: theme.colorScheme.surface,
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(color: theme.dividerColor),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.folder_outlined, size: 15),
-            const SizedBox(width: 6),
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 140),
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.labelMedium,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final available = constraints.maxWidth.isFinite
+            ? constraints.maxWidth
+            : 200.0;
+        if (available < 24) {
+          return const SizedBox.shrink();
+        }
+        final compact = available < 90;
+        final showFolder = available >= 90;
+        final showChevron = available >= 52;
+        final maxChipWidth = math.min(200.0, available);
+        return ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: maxChipWidth),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(20),
+            onTap: () => _showWorkspacePicker(context, client),
+            child: Container(
+              padding: EdgeInsets.symmetric(
+                horizontal: compact ? 7 : 10,
+                vertical: 6,
+              ),
+              decoration: BoxDecoration(
+                color: theme.colorScheme.surface,
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: theme.dividerColor),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (showFolder) ...[
+                    const Icon(Icons.folder_outlined, size: 15),
+                    const SizedBox(width: 6),
+                  ],
+                  Flexible(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      softWrap: false,
+                      style: theme.textTheme.labelMedium,
+                    ),
+                  ),
+                  if (showChevron) ...[
+                    const SizedBox(width: 4),
+                    const Icon(Icons.expand_more, size: 16),
+                  ],
+                ],
               ),
             ),
-            const SizedBox(width: 4),
-            Icon(Icons.expand_more, size: 16),
-          ],
-        ),
-      ),
+          ),
+        );
+      },
     );
   }
 }
@@ -183,6 +207,7 @@ class _HomeShellState extends State<HomeShell> {
 
         final scaffold = Scaffold(
           appBar: AppBar(
+            titleSpacing: 12,
             title: Row(
               children: [
                 Container(
@@ -203,9 +228,12 @@ class _HomeShellState extends State<HomeShell> {
                   ),
                 ),
                 if (isConnected) ...[
-                  const SizedBox(width: HippoSpacing.s16),
+                  const SizedBox(width: 10),
                   Expanded(
-                    child: Center(child: _WorkspaceChip(client: c)),
+                    child: Align(
+                      alignment: Alignment.center,
+                      child: _WorkspaceChip(client: c),
+                    ),
                   ),
                 ] else
                   const Spacer(),

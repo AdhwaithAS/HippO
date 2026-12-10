@@ -1655,6 +1655,104 @@ void main() {
     },
   );
 
+  testWidgets(
+    'navbar workspace chip truncates long names with ellipsis without overflow',
+    (tester) async {
+      tester.view.physicalSize = const Size(320, 640);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final client = HippoClient(
+        store: InMemoryKvStore(),
+        alerts: NoopAlerts(),
+        biometrics: AllowBiometrics(),
+      );
+      await client.init();
+      client.pairedHost = PairingBundle(
+        version: 1,
+        hostId: 'h1',
+        hostName: 'desktop',
+        hostEd25519Pk: 'pk',
+        directUrls: ['ws://127.0.0.1:8787/ws'],
+        relayUrl: null,
+        expiresAtUnix: 9999999999,
+        pairingSecret: '',
+      );
+      client.status = ConnectionStatus.connected;
+      const longName =
+          'extremely-long-workspace-repository-name-for-mobile-navbar-test';
+      client.workspaces = [
+        WorkspaceInfo(
+          id: 'ws1',
+          name: longName,
+          rootPath: '/tmp/$longName',
+          ideConnected: false,
+        ),
+      ];
+      client.selectedWorkspaceId = 'ws1';
+
+      await tester.pumpWidget(
+        HippoApp(client: client, enableAutoUpdateCheck: false),
+      );
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      final chipText = tester.widget<Text>(find.text(longName));
+      expect(chipText.overflow, TextOverflow.ellipsis);
+      expect(chipText.maxLines, 1);
+    },
+  );
+
+  testWidgets(
+    'navbar workspace chip truncates long names with ellipsis without overflow',
+    (tester) async {
+      tester.view.physicalSize = const Size(320, 640);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final client = HippoClient(
+        store: InMemoryKvStore(),
+        alerts: NoopAlerts(),
+        biometrics: AllowBiometrics(),
+      );
+      await client.init();
+      client.pairedHost = PairingBundle(
+        version: 1,
+        hostId: 'h1',
+        hostName: 'desktop',
+        hostEd25519Pk: 'pk',
+        directUrls: ['ws://127.0.0.1:8787/ws'],
+        relayUrl: null,
+        expiresAtUnix: 9999999999,
+        pairingSecret: '',
+      );
+      client.status = ConnectionStatus.connected;
+      const longName =
+          'extremely-long-workspace-repository-name-for-mobile-navbar-test';
+      client.workspaces = [
+        WorkspaceInfo(
+          id: 'ws1',
+          name: longName,
+          rootPath: '/tmp/$longName',
+          ideConnected: false,
+        ),
+      ];
+      client.selectedWorkspaceId = 'ws1';
+
+      await tester.pumpWidget(
+        HippoApp(client: client, enableAutoUpdateCheck: false),
+      );
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      final chipText = tester.widget<Text>(find.text(longName));
+      expect(chipText.overflow, TextOverflow.ellipsis);
+      expect(chipText.maxLines, 1);
+    },
+  );
+
   test(
     'keeps last opened workspace as default across restarts and new workspaces',
     () async {
