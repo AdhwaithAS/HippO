@@ -1835,6 +1835,168 @@ void main() {
     expect(client.selectedSafetyMode, ApprovalMode.autoSafe);
   });
 
+  testWidgets(
+    'auto-resume on quota reset toggles in Settings, shows banner, and runs next queued prompt on restore',
+    (tester) async {
+      final kv = InMemoryKvStore();
+      final sent = <Map<String, dynamic>>[];
+      final client = HippoClient(
+        store: kv,
+        alerts: NoopAlerts(),
+        biometrics: AllowBiometrics(),
+      );
+      await client.init();
+      expect(client.autoResumeOnQuotaReset, isFalse);
+
+      client.debugOnSendRpc = (msg) => sent.add(msg);
+      client.status = ConnectionStatus.connected;
+      client.pairedHost = PairingBundle(
+        version: 1,
+        hostId: 'h1',
+        hostName: 'desktop',
+        hostEd25519Pk: 'pk',
+        directUrls: ['ws://127.0.0.1:8787/ws'],
+        relayUrl: null,
+        expiresAtUnix: 9999999999,
+        pairingSecret: '',
+      );
+      client.workspaces = [
+        WorkspaceInfo(
+          id: 'ws1',
+          name: 'hippo',
+          rootPath: '/tmp/hippo',
+          ideConnected: false,
+        ),
+      ];
+      client.selectedWorkspaceId = 'ws1';
+
+      // Toggle in SettingsSheet and verify KV persistence.
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: SettingsSheet(client: client)),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('settings_auto_resume_quota_switch')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('settings_auto_resume_quota_switch')),
+      );
+      await tester.pumpAndSettle();
+      expect(client.autoResumeOnQuotaReset, isTrue);
+      expect(await kv.read('hippo_auto_resume_quota'), 'true');
+
+      // Exhaust adapter quota via snapshot, enqueue a prompt, then restore quota.
+      await client.handleServerMessageForTest({
+        'type': 'quotas_snapshot',
+        'quotas': [
+          {
+            'provider': 'agy:gemini-5h',
+            'display_name': 'Antigravity Gemini • 5h Limit',
+            'remaining_percent': 0.0,
+            'used_requests_window': 50,
+            'estimated_tokens_window': 500000,
+            'reset_at': DateTime.now()
+                .add(const Duration(hours: 1))
+                .toUtc()
+                .toIso8601String(),
+            'confidence': 'exact',
+            'source_note': 'exhausted',
+          },
+        ],
+      });
+
+      client.enqueuePrompt(
+        prompt: 'Run queued follow-up',
+        mode: ApprovalMode.autoSafe,
+        includeIdeContext: true,
+        adapterId: 'agy',
+      );
+      expect(client.promptQueue.length, 1);
+
+      await client.handleServerMessageForTest({
+        'type': 'quotas_snapshot',
+        'quotas': [
+          {
+            'provider': 'agy:gemini-5h',
+            'display_name': 'Antigravity Gemini • 5h Limit',
+            'remaining_percent': 100.0,
+            'used_requests_window': 0,
+            'estimated_tokens_window': 0,
+            'reset_at': DateTime.now()
+                .add(const Duration(hours: 5))
+                .toUtc()
+                .toIso8601String(),
+            'confidence': 'exact',
+            'source_note': 'restored',
+          },
+        ],
+      });
+      await tester.pump();
+      expect(client.promptQueue, isEmpty);
+      expect(
+        sent.any(
+          (m) =>
+              m['type'] == 'run_prompt' &&
+              m['prompt'] == 'Run queued follow-up',
+        ),
+        isTrue,
+      );
+
+      // Verify daemon auto_resume_state renders banner & Cancel button in Prompt tab.
+      client.activeJobStatus = 'failed';
+      await client.handleServerMessageForTest({
+        'type': 'auto_resume_state',
+        'enabled': true,
+        'pending': [
+          {
+            'id': 'res_1',
+            'workspace_id': 'ws1',
+            'conversation_id': 'conv_1',
+            'adapter': 'agy',
+            'model': null,
+            'prompt_preview': 'Continue',
+            'resume_at': DateTime.now()
+                .add(const Duration(minutes: 20))
+                .toUtc()
+                .toIso8601String(),
+          },
+        ],
+      });
+      client.activeConversationId = 'conv_1';
+      await tester.pumpWidget(
+        HippoApp(client: client, enableAutoUpdateCheck: false),
+      );
+      await tester.pump();
+      await tester.tap(find.text('Prompt'));
+      await tester.pump();
+
+      expect(
+        find.byKey(const ValueKey('quota_auto_resume_banner')),
+        findsOneWidget,
+      );
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(const ValueKey('quota_auto_resume_banner')),
+          matching: find.text('Cancel'),
+        ),
+      );
+      await tester.pump();
+      expect(
+        find.byKey(const ValueKey('quota_auto_resume_banner')),
+        findsNothing,
+      );
+      expect(
+        sent.any(
+          (m) => m['type'] == 'cancel_quota_resume' && m['id'] == 'res_1',
+        ),
+        isTrue,
+      );
+    },
+  );
+
   test(
     'keeps last opened workspace as default across restarts and new workspaces',
     () async {

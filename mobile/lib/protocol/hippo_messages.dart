@@ -154,6 +154,39 @@ class PendingApproval {
   });
 }
 
+class PendingQuotaResumeInfo {
+  final String id;
+  final String workspaceId;
+  final String conversationId;
+  final String adapter;
+  final String? model;
+  final String promptPreview;
+  final DateTime? resumeAt;
+
+  PendingQuotaResumeInfo({
+    required this.id,
+    required this.workspaceId,
+    required this.conversationId,
+    required this.adapter,
+    this.model,
+    required this.promptPreview,
+    this.resumeAt,
+  });
+
+  factory PendingQuotaResumeInfo.fromJson(Map<String, dynamic> map) =>
+      PendingQuotaResumeInfo(
+        id: map['id'] as String,
+        workspaceId: map['workspace_id'] as String,
+        conversationId: map['conversation_id'] as String,
+        adapter: map['adapter'] as String,
+        model: map['model'] as String?,
+        promptPreview: map['prompt_preview'] as String? ?? 'Continue',
+        resumeAt: map['resume_at'] != null
+            ? DateTime.parse(map['resume_at'] as String).toLocal()
+            : null,
+      );
+}
+
 enum FileViewKind { code, image, video }
 
 const Set<String> _imageExtensions = {

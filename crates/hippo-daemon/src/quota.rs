@@ -338,12 +338,15 @@ impl QuotaManager {
     }
 
     pub fn observe_rate_limit(&self, key: &str, reset_at: Option<DateTime<Utc>>, note: String) {
+        let base_provider = key.split(':').next().unwrap_or(key);
         let window_hours = PROVIDERS
             .iter()
-            .find(|p| p.id == key)
+            .find(|p| p.id == base_provider)
             .map(|p| p.default_window_hours)
             .unwrap_or(5);
-        let fallback_reset = reset_at.unwrap_or_else(|| Utc::now() + Duration::hours(window_hours));
+        let now = Utc::now();
+        let live_reset = reset_at.or_else(|| self.find_live_reset_at(base_provider, key, now));
+        let fallback_reset = live_reset.unwrap_or_else(|| now + Duration::hours(window_hours));
         self.observed
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -356,6 +359,131 @@ impl QuotaManager {
                     note,
                 },
             );
+    }
+
+    fn find_live_reset_at(
+        &self,
+        adapter: &str,
+        key: &str,
+        now: DateTime<Utc>,
+    ) -> Option<DateTime<Utc>> {
+        let model_lower = key
+            .split_once(':')
+            .map(|(_, m)| m.to_lowercase())
+            .unwrap_or_default();
+        if adapter == "agy" {
+            let cache = self.agy_cache.lock().unwrap_or_else(|e| e.into_inner());
+            let mut candidates: Vec<DateTime<Utc>> = cache
+                .buckets
+                .iter()
+                .filter(|b| {
+                    if model_lower.contains("claude")
+                        || model_lower.contains("gpt")
+                        || model_lower.contains("sonnet")
+                        || model_lower.contains("opus")
+                    {
+                        b.id.starts_with("3p")
+                    } else if model_lower.contains("gemini") || model_lower.is_empty() {
+                        b.id.starts_with("gemini")
+                    } else {
+                        true
+                    }
+                })
+                .filter_map(|b| b.reset_at)
+                .filter(|t| *t > now)
+                .collect();
+            candidates.sort();
+            if let Some(first) = candidates.into_iter().next() {
+                return Some(first);
+            }
+        }
+        if adapter == "claude" {
+            if let Some(home) = self.home_dir() {
+                let mut candidates: Vec<DateTime<Utc>> =
+                    read_claude_statusline_cache(Some(&home), now)
+                        .into_iter()
+                        .filter_map(|w| w.reset_at)
+                        .filter(|t| *t > now)
+                        .collect();
+                candidates.sort();
+                if let Some(first) = candidates.into_iter().next() {
+                    return Some(first);
+                }
+            }
+        }
+        None
+    }
+
+    pub fn broadcast_snapshot(&self, cfg: &HostConfig) {
+        let snap = self.snapshot(cfg);
+        let _ = self.quota_tx.send(snap);
+    }
+
+    /// Returns `Some(reset_at_opt)` while matching quota buckets still report exhaustion (`<= 0.5%`),
+    /// or `None` once quota has restored or no exhausted bucket remains active.
+    pub fn quota_exhausted_until(
+        &self,
+        cfg: &HostConfig,
+        adapter: &str,
+        model: Option<&str>,
+    ) -> Option<Option<DateTime<Utc>>> {
+        let snap = self.snapshot(cfg);
+        let now = Utc::now();
+        let model_lower = model.unwrap_or("").to_lowercase();
+        let exact_model_key = model.map(|m| format!("{adapter}:{m}"));
+        let mut active_resets: Vec<DateTime<Utc>> = Vec::new();
+        let mut saw_exhausted_without_reset = false;
+
+        for q in snap {
+            let matches = q.provider == adapter
+                || exact_model_key.as_deref() == Some(q.provider.as_str())
+                || (adapter == "agy"
+                    && q.provider.starts_with("agy:")
+                    && if model_lower.contains("claude")
+                        || model_lower.contains("gpt")
+                        || model_lower.contains("sonnet")
+                        || model_lower.contains("opus")
+                    {
+                        q.provider.starts_with("agy:3p")
+                    } else if model_lower.contains("gemini") || model_lower.is_empty() {
+                        q.provider.starts_with("agy:gemini")
+                    } else {
+                        true
+                    })
+                || (adapter == "claude" && q.provider.starts_with("claude:"));
+
+            if !matches {
+                continue;
+            }
+            if let Some(rem) = q.remaining_percent {
+                if rem <= 0.5 {
+                    if let Some(r) = q.reset_at {
+                        if r > now {
+                            active_resets.push(r);
+                        }
+                    } else {
+                        saw_exhausted_without_reset = true;
+                    }
+                }
+            }
+        }
+        if !active_resets.is_empty() {
+            active_resets.sort();
+            Some(Some(active_resets[0]))
+        } else if saw_exhausted_without_reset {
+            Some(None)
+        } else {
+            None
+        }
+    }
+
+    pub fn earliest_reset_for(
+        &self,
+        cfg: &HostConfig,
+        adapter: &str,
+        model: Option<&str>,
+    ) -> Option<DateTime<Utc>> {
+        self.quota_exhausted_until(cfg, adapter, model).flatten()
     }
 
     /// Returns only real usage, observed rate limits, or user-configured budgets (including per-model).

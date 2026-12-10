@@ -1,10 +1,13 @@
 use anyhow::{anyhow, Result};
 use chrono::{DateTime, Utc};
-use hippo_proto::{ConversationSummary, ConversationTurn, JobEvent, JobEventEnvelope, JobStatus};
+use hippo_proto::{
+    ApprovalMode, ConversationSummary, ConversationTurn, JobEvent, JobEventEnvelope, JobStatus,
+    PendingQuotaResumeInfo,
+};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::{
     collections::HashMap,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
 };
 use uuid::Uuid;
@@ -557,6 +560,19 @@ fn migrate_schema(conn: &Connection) -> Result<()> {
             updated_at TEXT NOT NULL,
             PRIMARY KEY (workspace_id, adapter)
         );
+        CREATE TABLE IF NOT EXISTS pending_quota_resumes (
+            id TEXT PRIMARY KEY,
+            workspace_id TEXT NOT NULL,
+            workspace_root TEXT NOT NULL,
+            conversation_id TEXT NOT NULL UNIQUE,
+            adapter TEXT NOT NULL,
+            model TEXT,
+            prompt TEXT NOT NULL,
+            mode TEXT NOT NULL,
+            resume_at TEXT,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        );
         ",
     )?;
     add_column_if_missing(
@@ -606,6 +622,159 @@ fn fetch_conversation_workspace(
         .query_row(params![conversation_id], |r| r.get(0))
         .optional()
         .map_err(Into::into)
+}
+
+#[derive(Debug, Clone)]
+pub struct PendingQuotaResumeRow {
+    pub id: String,
+    pub workspace_id: String,
+    pub workspace_root: PathBuf,
+    pub conversation_id: String,
+    pub adapter: String,
+    pub model: Option<String>,
+    pub prompt: String,
+    pub mode: ApprovalMode,
+    pub resume_at: Option<DateTime<Utc>>,
+    pub attempts: u32,
+}
+
+impl PendingQuotaResumeRow {
+    pub fn to_proto(&self) -> PendingQuotaResumeInfo {
+        PendingQuotaResumeInfo {
+            id: self.id.clone(),
+            workspace_id: self.workspace_id.clone(),
+            conversation_id: self.conversation_id.clone(),
+            adapter: self.adapter.clone(),
+            model: self.model.clone(),
+            prompt_preview: make_chat_title(&self.prompt),
+            resume_at: self.resume_at,
+        }
+    }
+}
+
+pub struct NewPendingQuotaResume<'a> {
+    pub workspace_id: &'a str,
+    pub workspace_root: &'a Path,
+    pub conversation_id: &'a str,
+    pub adapter: &'a str,
+    pub model: Option<&'a str>,
+    pub prompt: &'a str,
+    pub mode: ApprovalMode,
+    pub resume_at: Option<DateTime<Utc>>,
+    pub attempts: u32,
+}
+
+impl Store {
+    pub fn upsert_pending_quota_resume(&self, item: NewPendingQuotaResume<'_>) -> Result<String> {
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+        let mode_raw = serde_json::to_string(&item.mode)?;
+        let resume_raw = item.resume_at.map(|dt| dt.to_rfc3339());
+        let root_str = item.workspace_root.to_string_lossy().into_owned();
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO pending_quota_resumes
+             (id, workspace_id, workspace_root, conversation_id, adapter, model, prompt, mode, resume_at, attempts, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             ON CONFLICT(conversation_id) DO UPDATE SET
+               workspace_id = excluded.workspace_id,
+               workspace_root = excluded.workspace_root,
+               adapter = excluded.adapter,
+               model = excluded.model,
+               prompt = excluded.prompt,
+               mode = excluded.mode,
+               resume_at = excluded.resume_at,
+               attempts = excluded.attempts",
+            params![
+                id,
+                item.workspace_id,
+                root_str,
+                item.conversation_id,
+                item.adapter,
+                item.model,
+                item.prompt,
+                mode_raw,
+                resume_raw,
+                item.attempts as i64,
+                now,
+            ],
+        )?;
+        let stored_id: String = conn.query_row(
+            "SELECT id FROM pending_quota_resumes WHERE conversation_id = ?1",
+            params![item.conversation_id],
+            |r| r.get(0),
+        )?;
+        Ok(stored_id)
+    }
+
+    pub fn list_pending_quota_resumes(&self) -> Result<Vec<PendingQuotaResumeRow>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, workspace_id, workspace_root, conversation_id, adapter, model, prompt, mode, resume_at, attempts
+             FROM pending_quota_resumes
+             ORDER BY created_at ASC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                let mode_raw: String = r.get(7)?;
+                let mode: ApprovalMode =
+                    serde_json::from_str(&mode_raw).unwrap_or(ApprovalMode::AutoSafe);
+                let resume_raw: Option<String> = r.get(8)?;
+                let resume_at = resume_raw.and_then(|s| {
+                    DateTime::parse_from_rfc3339(&s)
+                        .ok()
+                        .map(|dt| dt.with_timezone(&Utc))
+                });
+                let attempts: i64 = r.get(9)?;
+                Ok(PendingQuotaResumeRow {
+                    id: r.get(0)?,
+                    workspace_id: r.get(1)?,
+                    workspace_root: PathBuf::from(r.get::<_, String>(2)?),
+                    conversation_id: r.get(3)?,
+                    adapter: r.get(4)?,
+                    model: r.get(5)?,
+                    prompt: r.get(6)?,
+                    mode,
+                    resume_at,
+                    attempts: attempts.max(0) as u32,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn delete_pending_quota_resume(&self, id: &str) -> Result<bool> {
+        let conn = self.lock_conn()?;
+        let changed = conn.execute(
+            "DELETE FROM pending_quota_resumes WHERE id = ?1",
+            params![id],
+        )?;
+        Ok(changed > 0)
+    }
+
+    pub fn delete_pending_quota_resume_for_conversation(
+        &self,
+        conversation_id: &str,
+    ) -> Result<bool> {
+        let conn = self.lock_conn()?;
+        let changed = conn.execute(
+            "DELETE FROM pending_quota_resumes WHERE conversation_id = ?1",
+            params![conversation_id],
+        )?;
+        Ok(changed > 0)
+    }
+
+    pub fn has_active_job_in_conversation(&self, conversation_id: &str) -> Result<bool> {
+        let running = serde_json::to_string(&JobStatus::Running)?;
+        let waiting = serde_json::to_string(&JobStatus::WaitingApproval)?;
+        let conn = self.lock_conn()?;
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM jobs WHERE conversation_id = ?1 AND (status = ?2 OR status = ?3)",
+            params![conversation_id, running, waiting],
+            |r| r.get(0),
+        )?;
+        Ok(count > 0)
+    }
 }
 
 fn fold_event_into_turn(

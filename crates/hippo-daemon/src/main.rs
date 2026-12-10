@@ -31,7 +31,9 @@ use rand::RngCore;
 use runner::JobRunner;
 use std::{fs, net::SocketAddr, path::PathBuf, process::Command};
 use store::Store;
-use transport::{run_relay_loop, serve_direct_ws_on_listener, DaemonState};
+use transport::{
+    run_relay_loop, serve_direct_ws_on_listener, spawn_quota_auto_resume_loop, DaemonState,
+};
 use uuid::Uuid;
 
 #[derive(Parser)]
@@ -506,6 +508,7 @@ async fn main() -> Result<()> {
                 state.store.clone(),
                 state.desktop_tx.clone(),
             );
+            spawn_quota_auto_resume_loop(state.clone());
 
             if cfg.cloudflare_tunnel {
                 let tunnel_state = state.clone();

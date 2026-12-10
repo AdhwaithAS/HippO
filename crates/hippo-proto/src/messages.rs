@@ -233,6 +233,19 @@ pub struct PreviewPortInfo {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PendingQuotaResumeInfo {
+    pub id: String,
+    pub workspace_id: String,
+    pub conversation_id: String,
+    pub adapter: String,
+    #[serde(default)]
+    pub model: Option<String>,
+    pub prompt_preview: String,
+    #[serde(default)]
+    pub resume_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HttpHeaderEntry {
     pub name: String,
     pub value: String,
@@ -368,6 +381,12 @@ pub enum ClientMessage {
         max_requests: Option<u64>,
         window_hours: Option<i64>,
     },
+    SetAutoResumeOnQuotaReset {
+        enabled: bool,
+    },
+    CancelQuotaResume {
+        id: String,
+    },
     ListPreviewPorts,
     ProxyHttpRequest {
         request_id: Uuid,
@@ -392,6 +411,10 @@ pub enum HostMessage {
         workspaces: Vec<WorkspaceInfo>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         daemon_version: Option<String>,
+        #[serde(default)]
+        auto_resume_on_quota_reset: bool,
+        #[serde(default)]
+        pending_quota_resumes: Vec<PendingQuotaResumeInfo>,
     },
     AdaptersList {
         adapters: Vec<AdapterInfo>,
@@ -487,6 +510,10 @@ pub enum HostMessage {
     },
     QuotasSnapshot {
         quotas: Vec<QuotaStatus>,
+    },
+    AutoResumeState {
+        enabled: bool,
+        pending: Vec<PendingQuotaResumeInfo>,
     },
     IdeContextSnapshot {
         workspace_id: String,

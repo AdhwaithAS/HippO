@@ -170,6 +170,9 @@ class HippoClient extends ChangeNotifier {
   bool persistentFiveHourNotificationEnabled = true;
   bool backgroundWorkerEnabled = true;
   bool desktopTaskAlertsEnabled = true;
+  bool autoResumeOnQuotaReset = false;
+  bool _pendingAutoResumeSync = false;
+  List<PendingQuotaResumeInfo> pendingQuotaResumes = [];
   int fileReadLimitMb = defaultFileReadLimitMb;
   int get fileReadLimitBytes => fileReadLimitMb * 1024 * 1024;
   List<String> selectedNotificationQuotaProviders = [];
@@ -345,6 +348,8 @@ class HippoClient extends ChangeNotifier {
   Timer? _pingTimer;
   Timer? _pongTimeoutTimer;
   Timer? _reconnectTimer;
+  Timer? _quotaRestoreTimer;
+  final Set<String> _exhaustedQuotaAdapters = {};
   SessionCipher? _cipher;
   PendingClientHandshake? _pendingHandshake;
   Map<String, dynamic>? _pendingRelayInitJson;
@@ -380,6 +385,7 @@ class HippoClient extends ChangeNotifier {
     _streamNotifyTimer?.cancel();
     _cancelBackgroundTimers();
     _reconnectTimer?.cancel();
+    _quotaRestoreTimer?.cancel();
     connectionNotifier.dispose();
     quotaNotifier.dispose();
     chatNotifier.dispose();
@@ -435,6 +441,8 @@ class HippoClient extends ChangeNotifier {
         (await _kv.read('hippo_background_worker')) != 'false';
     desktopTaskAlertsEnabled =
         (await _kv.read('hippo_desktop_task_alerts')) != 'false';
+    autoResumeOnQuotaReset =
+        (await _kv.read('hippo_auto_resume_quota')) == 'true';
     final savedReadLimit = int.tryParse(
       (await _kv.read('hippo_file_read_limit_mb')) ?? '',
     );
@@ -673,6 +681,36 @@ class HippoClient extends ChangeNotifier {
     }
   }
 
+  Future<void> setAutoResumeOnQuotaReset(bool enabled) async {
+    autoResumeOnQuotaReset = enabled;
+    await _kv.write('hippo_auto_resume_quota', enabled.toString());
+    if (!enabled) {
+      pendingQuotaResumes = [];
+      _quotaRestoreTimer?.cancel();
+      _quotaRestoreTimer = null;
+    } else {
+      _scheduleQuotaRestorePoll();
+    }
+    _emitDomains(connection: true, chat: true);
+    if (_channel != null && status == ConnectionStatus.connected) {
+      _pendingAutoResumeSync = false;
+      await sendRpc({
+        'type': 'set_auto_resume_on_quota_reset',
+        'enabled': enabled,
+      });
+    } else {
+      _pendingAutoResumeSync = true;
+    }
+  }
+
+  Future<void> cancelQuotaResume(String id) async {
+    pendingQuotaResumes = pendingQuotaResumes
+        .where((item) => item.id != id)
+        .toList();
+    _emitDomains(chat: true);
+    await sendRpc({'type': 'cancel_quota_resume', 'id': id});
+  }
+
   Future<void> setFileReadLimitMb(int mb) async {
     final clamped = mb.clamp(minFileReadLimitMb, maxFileReadLimitMb);
     if (clamped == fileReadLimitMb &&
@@ -790,6 +828,10 @@ class HippoClient extends ChangeNotifier {
     await _kv.delete('hippo_session_settings');
     await _kv.delete('hippo_session_queues');
     pendingApprovals.clear();
+    pendingQuotaResumes = [];
+    _exhaustedQuotaAdapters.clear();
+    _quotaRestoreTimer?.cancel();
+    _quotaRestoreTimer = null;
     previewPorts = [];
     previewPortsLoading = false;
     _failPendingProxyRequests('Session cleared');
@@ -1468,6 +1510,14 @@ class HippoClient extends ChangeNotifier {
       sendRpc({'type': 'list_workspaces'}),
       sendRpc({'type': 'list_adapters'}),
       requestQuotas(),
+      if (_pendingAutoResumeSync)
+        () async {
+          _pendingAutoResumeSync = false;
+          await sendRpc({
+            'type': 'set_auto_resume_on_quota_reset',
+            'enabled': autoResumeOnQuotaReset,
+          });
+        }(),
       if (selectedWorkspaceId != null) loadConversations(),
       if (activeJobId != null)
         sendRpc({
@@ -1580,6 +1630,22 @@ class HippoClient extends ChangeNotifier {
         if (dv != null && dv.trim().isNotEmpty) {
           daemonVersion = dv.trim();
         }
+        if (msg.containsKey('auto_resume_on_quota_reset') &&
+            !_pendingAutoResumeSync) {
+          autoResumeOnQuotaReset =
+              msg['auto_resume_on_quota_reset'] as bool? ?? false;
+          await _kv.write(
+            'hippo_auto_resume_quota',
+            autoResumeOnQuotaReset.toString(),
+          );
+        }
+        if (msg.containsKey('pending_quota_resumes')) {
+          pendingQuotaResumes =
+              ((msg['pending_quota_resumes'] as List?) ?? const [])
+                  .whereType<Map<String, dynamic>>()
+                  .map(PendingQuotaResumeInfo.fromJson)
+                  .toList();
+        }
         final loadedWorkspaces = (msg['workspaces'] as List)
             .map((e) => WorkspaceInfo.fromJson(e as Map<String, dynamic>))
             .toList();
@@ -1662,6 +1728,7 @@ class HippoClient extends ChangeNotifier {
         quotas = (msg['quotas'] as List)
             .map((e) => QuotaStatus.fromJson(e as Map<String, dynamic>))
             .toList();
+        _handleQuotaSnapshotUpdated();
         _emitDomains(quota: true);
         if (quotaResetAlertsEnabled) {
           unawaited(
@@ -1677,6 +1744,18 @@ class HippoClient extends ChangeNotifier {
           );
         }
         unawaited(syncFiveHourNotification());
+        break;
+      case 'auto_resume_state':
+        autoResumeOnQuotaReset = msg['enabled'] as bool? ?? false;
+        pendingQuotaResumes = ((msg['pending'] as List?) ?? const [])
+            .whereType<Map<String, dynamic>>()
+            .map(PendingQuotaResumeInfo.fromJson)
+            .toList();
+        await _kv.write(
+          'hippo_auto_resume_quota',
+          autoResumeOnQuotaReset.toString(),
+        );
+        _emitDomains(connection: true, chat: true);
         break;
       case 'tree_listing':
         treeLoading = false;
@@ -2059,6 +2138,10 @@ class HippoClient extends ChangeNotifier {
         break;
       case 'error':
         final msg = ev['message'] as String? ?? 'unknown error';
+        if (turn != null && _looksLikeRateLimit(msg)) {
+          _exhaustedQuotaAdapters.add(turn.adapter);
+          _scheduleQuotaRestorePoll();
+        }
         turn?.output.writeln('\n[Error] $msg');
         _alerts.showEventNotification(
           id: jobId.hashCode,
@@ -2068,6 +2151,120 @@ class HippoClient extends ChangeNotifier {
         _streamNotifyTimer?.cancel();
         _emitDomains(chat: true);
         break;
+    }
+  }
+
+  static bool _looksLikeRateLimit(String msg) {
+    final lower = msg.toLowerCase();
+    return lower.contains('429') ||
+        lower.contains('quota') ||
+        lower.contains('rate limit') ||
+        lower.contains('rate_limit') ||
+        lower.contains('usage limit') ||
+        lower.contains('too many requests') ||
+        lower.contains('resource_exhausted') ||
+        lower.contains('limit reached') ||
+        lower.contains('credit balance');
+  }
+
+  static String _baseProviderForQuotaKey(String key) {
+    final idx = key.indexOf(':');
+    return idx > 0 ? key.substring(0, idx) : key;
+  }
+
+  bool _isQuotaExhaustedForAdapter(String adapterId, {String? model}) {
+    final now = DateTime.now();
+    final modelLower = (model ?? '').toLowerCase();
+    final exactModelKey = model != null ? '$adapterId:$model' : null;
+    for (final q in quotas) {
+      final matches =
+          q.provider == adapterId ||
+          (exactModelKey != null && q.provider == exactModelKey) ||
+          (adapterId == 'agy' &&
+              q.provider.startsWith('agy:') &&
+              ((modelLower.contains('claude') ||
+                      modelLower.contains('gpt') ||
+                      modelLower.contains('sonnet') ||
+                      modelLower.contains('opus'))
+                  ? q.provider.startsWith('agy:3p')
+                  : (modelLower.contains('gemini') || modelLower.isEmpty)
+                  ? q.provider.startsWith('agy:gemini')
+                  : true)) ||
+          (adapterId == 'claude' && q.provider.startsWith('claude:'));
+      if (!matches) continue;
+      final rem = q.remainingPercent;
+      if (rem != null && rem <= 0.5) {
+        if (q.resetAt == null || q.resetAt!.isAfter(now)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  void _scheduleQuotaRestorePoll() {
+    _quotaRestoreTimer?.cancel();
+    _quotaRestoreTimer = null;
+    if (!autoResumeOnQuotaReset) return;
+    final now = DateTime.now();
+    DateTime? earliest;
+    for (final q in quotas) {
+      final rem = q.remainingPercent;
+      final reset = q.resetAt;
+      if (rem != null && rem <= 0.5 && reset != null && reset.isAfter(now)) {
+        if (earliest == null || reset.isBefore(earliest)) {
+          earliest = reset;
+        }
+      }
+    }
+    if (earliest == null) return;
+    final wait = earliest.difference(now) + const Duration(seconds: 5);
+    if (wait > const Duration(hours: 24)) return;
+    _quotaRestoreTimer = Timer(wait, () {
+      _quotaRestoreTimer = null;
+      if (status == ConnectionStatus.connected) {
+        unawaited(requestQuotas());
+      }
+    });
+  }
+
+  void _handleQuotaSnapshotUpdated() {
+    final now = DateTime.now();
+    final stillExhausted = <String>{};
+    for (final q in quotas) {
+      final rem = q.remainingPercent;
+      if (rem != null &&
+          rem <= 0.5 &&
+          (q.resetAt == null || q.resetAt!.isAfter(now))) {
+        stillExhausted.add(_baseProviderForQuotaKey(q.provider));
+      }
+    }
+
+    final restored = _exhaustedQuotaAdapters
+        .where((adapterId) => !stillExhausted.contains(adapterId))
+        .toList();
+    _exhaustedQuotaAdapters
+      ..clear()
+      ..addAll(stillExhausted);
+
+    _scheduleQuotaRestorePoll();
+
+    if (!autoResumeOnQuotaReset || isPromptBusy || promptQueue.isEmpty) {
+      return;
+    }
+    final next = promptQueue.first;
+    final hasPendingDaemonContinue =
+        activeConversationId != null &&
+        pendingQuotaResumes.any(
+          (r) => r.conversationId == activeConversationId,
+        );
+    if (hasPendingDaemonContinue) return;
+
+    final wasExhaustedAndRestored =
+        restored.contains(next.adapterId) &&
+        !_isQuotaExhaustedForAdapter(next.adapterId, model: next.model);
+    if (wasExhaustedAndRestored) {
+      unawaited(dispatchNextQueuedPrompt());
     }
   }
 

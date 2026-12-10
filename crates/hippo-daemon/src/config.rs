@@ -38,6 +38,8 @@ pub struct HostConfig {
     #[serde(default = "default_true")]
     pub cloudflare_tunnel: bool,
     #[serde(default)]
+    pub auto_resume_on_quota_reset: bool,
+    #[serde(default)]
     pub quota_budgets: HashMap<String, QuotaBudgetConfig>,
 }
 
@@ -167,6 +169,7 @@ pub fn load_or_init_host_config(paths: &HippoPaths) -> Result<(HostConfig, bool)
         opencode_bin: None,
         alert_webhook_url: None,
         cloudflare_tunnel: true,
+        auto_resume_on_quota_reset: false,
         quota_budgets: HashMap::new(),
     };
     save_toml_restricted(&path, &cfg)?;

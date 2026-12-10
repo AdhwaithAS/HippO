@@ -310,6 +310,18 @@ impl ChunkCoalescer {
 type InstalledCache = Arc<Mutex<Option<(Instant, HashMap<String, bool>)>>>;
 type ModelsCache = Arc<Mutex<Option<(Instant, Vec<ModelOption>)>>>;
 
+#[derive(Debug, Clone)]
+pub struct QuotaPausedEvent {
+    pub workspace_id: String,
+    pub workspace_root: PathBuf,
+    pub conversation_id: String,
+    pub adapter: String,
+    pub model: Option<String>,
+    pub mode: ApprovalMode,
+    pub resume_prompt: String,
+    pub reset_hint: Option<chrono::DateTime<chrono::Utc>>,
+}
+
 #[derive(Clone)]
 pub struct JobRunner {
     store: Store,
@@ -322,11 +334,13 @@ pub struct JobRunner {
     agy_models_cache: ModelsCache,
     opencode_models_cache: ModelsCache,
     event_tx: broadcast::Sender<JobEventEnvelope>,
+    quota_paused_tx: broadcast::Sender<QuotaPausedEvent>,
 }
 
 impl JobRunner {
     pub fn new(store: Store, quota: QuotaManager, cfg: &HostConfig) -> Self {
         let (event_tx, _) = broadcast::channel(512);
+        let (quota_paused_tx, _) = broadcast::channel(64);
         let mut bins = HashMap::new();
         bins.insert("agy".into(), resolve_agy_bin(cfg.agy_bin.as_deref()));
         bins.insert(
@@ -349,6 +363,7 @@ impl JobRunner {
             agy_models_cache: Arc::new(Mutex::new(None)),
             opencode_models_cache: Arc::new(Mutex::new(None)),
             event_tx,
+            quota_paused_tx,
         }
     }
 
@@ -533,6 +548,10 @@ impl JobRunner {
 
     pub fn subscribe(&self) -> broadcast::Receiver<JobEventEnvelope> {
         self.event_tx.subscribe()
+    }
+
+    pub fn subscribe_quota_paused(&self) -> broadcast::Receiver<QuotaPausedEvent> {
+        self.quota_paused_tx.subscribe()
     }
 
     pub async fn resolve_approval(&self, approval_id: Uuid, approved: bool) -> bool {
@@ -775,7 +794,7 @@ impl JobRunner {
             return;
         };
 
-        if mode == ApprovalMode::AskBeforeWrite {
+        let final_outcome = if mode == ApprovalMode::AskBeforeWrite {
             self.emit(
                 job_id,
                 JobEvent::OutputChunk {
@@ -806,88 +825,86 @@ impl JobRunner {
                 return;
             }
             if !outcome.succeeded && !outcome.saw_permission_denial {
-                return;
-            }
+                outcome
+            } else {
+                let approval_id = Uuid::new_v4();
+                let (app_tx, app_rx) = oneshot::channel();
+                self.pending_approvals
+                    .lock()
+                    .await
+                    .insert(approval_id, app_tx);
 
-            let approval_id = Uuid::new_v4();
-            let (app_tx, app_rx) = oneshot::channel();
-            self.pending_approvals
-                .lock()
-                .await
-                .insert(approval_id, app_tx);
-
-            let _ = self
-                .store
-                .update_job_status(job_id, JobStatus::WaitingApproval);
-            self.emit(
-                job_id,
-                JobEvent::StatusChanged {
-                    status: JobStatus::WaitingApproval,
-                },
-            )
-            .await;
-            let bin = self
-                .bins
-                .get(kind.id())
-                .map(String::as_str)
-                .unwrap_or(kind.id());
-            let next_conv = outcome
-                .conversation_id
-                .as_deref()
-                .or(conversation_id.as_deref());
-            let args = kind
-                .build_args(
-                    &prompt,
-                    ExecutionPhase::ApprovedFull,
-                    model.as_deref(),
-                    next_conv,
-                )
-                .join(" ");
-            self.emit(
-                job_id,
-                JobEvent::ApprovalRequired {
-                    approval_id,
-                    title: format!(
-                        "Allow {} to edit files & run commands?",
-                        kind.display_name()
-                    ),
-                    command_or_diff: format!("{bin} {args}"),
-                },
-            )
-            .await;
-
-            let approved = tokio::select! {
-                res = app_rx => res.unwrap_or(false),
-                _ = &mut cancel_rx => {
-                    self.pending_approvals.lock().await.remove(&approval_id);
-                    self.mark_cancelled(job_id).await;
-                    return;
-                }
-            };
-
-            if !approved {
+                let _ = self
+                    .store
+                    .update_job_status(job_id, JobStatus::WaitingApproval);
                 self.emit(
                     job_id,
-                    JobEvent::OutputChunk {
-                        text: "\n[Hippo] Execution rejected by user.\n".into(),
-                        is_stderr: false,
+                    JobEvent::StatusChanged {
+                        status: JobStatus::WaitingApproval,
                     },
                 )
                 .await;
-                self.mark_cancelled(job_id).await;
-                return;
-            }
+                let bin = self
+                    .bins
+                    .get(kind.id())
+                    .map(String::as_str)
+                    .unwrap_or(kind.id());
+                let next_conv = outcome
+                    .conversation_id
+                    .as_deref()
+                    .or(conversation_id.as_deref());
+                let args = kind
+                    .build_args(
+                        &prompt,
+                        ExecutionPhase::ApprovedFull,
+                        model.as_deref(),
+                        next_conv,
+                    )
+                    .join(" ");
+                self.emit(
+                    job_id,
+                    JobEvent::ApprovalRequired {
+                        approval_id,
+                        title: format!(
+                            "Allow {} to edit files & run commands?",
+                            kind.display_name()
+                        ),
+                        command_or_diff: format!("{bin} {args}"),
+                    },
+                )
+                .await;
 
-            let _ = self.store.update_job_status(job_id, JobStatus::Running);
-            self.emit(
-                job_id,
-                JobEvent::StatusChanged {
-                    status: JobStatus::Running,
-                },
-            )
-            .await;
-            let _ = self
-                .exec_turn(
+                let approved = tokio::select! {
+                    res = app_rx => res.unwrap_or(false),
+                    _ = &mut cancel_rx => {
+                        self.pending_approvals.lock().await.remove(&approval_id);
+                        self.mark_cancelled(job_id).await;
+                        return;
+                    }
+                };
+
+                if !approved {
+                    self.emit(
+                        job_id,
+                        JobEvent::OutputChunk {
+                            text: "\n[Hippo] Execution rejected by user.\n".into(),
+                            is_stderr: false,
+                        },
+                    )
+                    .await;
+                    self.mark_cancelled(job_id).await;
+                    return;
+                }
+
+                let _ = self.store.update_job_status(job_id, JobStatus::Running);
+                self.emit(
+                    job_id,
+                    JobEvent::StatusChanged {
+                        status: JobStatus::Running,
+                    },
+                )
+                .await;
+                self.exec_turn(
                     job_id,
                     &workspace_id,
                     &hippo_conv_id,
@@ -899,27 +916,47 @@ impl JobRunner {
                     next_conv,
                     &mut cancel_rx,
                 )
-                .await;
+                .await
+            }
         } else {
             let phase = match mode {
                 ApprovalMode::ReadOnly => ExecutionPhase::Plan,
                 ApprovalMode::AutoSafe => ExecutionPhase::AutoSafe,
                 ApprovalMode::AskBeforeWrite => unreachable!(),
             };
-            let _ = self
-                .exec_turn(
-                    job_id,
-                    &workspace_id,
-                    &hippo_conv_id,
-                    kind,
-                    &workspace_root,
-                    &prompt,
-                    phase,
-                    model.as_deref(),
-                    conversation_id.as_deref(),
-                    &mut cancel_rx,
-                )
-                .await;
+            self.exec_turn(
+                job_id,
+                &workspace_id,
+                &hippo_conv_id,
+                kind,
+                &workspace_root,
+                &prompt,
+                phase,
+                model.as_deref(),
+                conversation_id.as_deref(),
+                &mut cancel_rx,
+            )
+            .await
+        };
+        if !final_outcome.succeeded && !final_outcome.cancelled && final_outcome.saw_rate_limit {
+            let had_progress = conversation_id.is_some()
+                || final_outcome.conversation_id.is_some()
+                || final_outcome.has_streamed_text;
+            let resume_prompt = if had_progress {
+                "Continue".to_string()
+            } else {
+                prompt
+            };
+            let _ = self.quota_paused_tx.send(QuotaPausedEvent {
+                workspace_id,
+                workspace_root,
+                conversation_id: hippo_conv_id.clone(),
+                adapter: adapter_name,
+                model,
+                mode,
+                resume_prompt,
+                reset_hint: final_outcome.reset_hint,
+            });
         }
         let _ = self.store.touch_conversation(&hippo_conv_id);
     }
@@ -1322,16 +1359,29 @@ struct TurnTracker {
     discovered_conv_id: Option<String>,
     has_streamed_text: bool,
     saw_permission_denial: bool,
+    saw_rate_limit: bool,
+    reset_hint: Option<chrono::DateTime<chrono::Utc>>,
     turn_error: bool,
 }
 
 impl TurnTracker {
-    fn observe_rate_limit(runner: &JobRunner, kind: AdapterKind, model: Option<&str>, msg: &str) {
+    fn observe_rate_limit(
+        &mut self,
+        runner: &JobRunner,
+        kind: AdapterKind,
+        model: Option<&str>,
+        msg: &str,
+    ) {
         if is_rate_limit_msg(msg) {
+            self.saw_rate_limit = true;
+            let hint = parse_rate_limit_reset_hint(msg, chrono::Utc::now());
+            if hint.is_some() && self.reset_hint.is_none() {
+                self.reset_hint = hint;
+            }
             let key = model.map(|m| format!("{}:{m}", kind.id()));
             runner.quota.observe_rate_limit(
                 key.as_deref().unwrap_or(kind.id()),
-                None,
+                hint,
                 msg.to_string(),
             );
         }
@@ -1345,7 +1395,7 @@ impl TurnTracker {
         line: &str,
         coalescer: &mut ChunkCoalescer,
     ) {
-        Self::observe_rate_limit(runner, kind, model, line);
+        self.observe_rate_limit(runner, kind, model, line);
         if is_permission_denial_msg(line) {
             self.saw_permission_denial = true;
         }
@@ -1396,10 +1446,13 @@ impl TurnTracker {
                     if is_permission_denial_msg(text) {
                         self.saw_permission_denial = true;
                     }
+                    if is_rate_limit_msg(text) {
+                        self.observe_rate_limit(runner, kind, model, text);
+                    }
                 }
                 JobEvent::Error { message } => {
                     self.turn_error = true;
-                    Self::observe_rate_limit(runner, kind, model, message);
+                    self.observe_rate_limit(runner, kind, model, message);
                     if is_permission_denial_msg(message) {
                         self.saw_permission_denial = true;
                     }
@@ -1439,7 +1492,8 @@ impl TurnTracker {
             self.output_tokens,
         );
 
-        let succeeded = code == 0 && !self.saw_permission_denial;
+        let succeeded =
+            code == 0 && !self.saw_permission_denial && !(self.saw_rate_limit && self.turn_error);
         let final_status = if succeeded {
             JobStatus::Completed
         } else {
@@ -1472,6 +1526,9 @@ impl TurnTracker {
             succeeded,
             cancelled: false,
             saw_permission_denial: self.saw_permission_denial,
+            saw_rate_limit: self.saw_rate_limit,
+            has_streamed_text: self.has_streamed_text,
+            reset_hint: self.reset_hint,
             conversation_id: self.discovered_conv_id,
         }
     }
@@ -1596,6 +1653,9 @@ struct ExecOutcome {
     succeeded: bool,
     cancelled: bool,
     saw_permission_denial: bool,
+    saw_rate_limit: bool,
+    has_streamed_text: bool,
+    reset_hint: Option<chrono::DateTime<chrono::Utc>>,
     conversation_id: Option<String>,
 }
 
@@ -1721,7 +1781,56 @@ fn is_rate_limit_msg(msg: &str) -> bool {
     lower.contains("429")
         || lower.contains("quota")
         || lower.contains("rate limit")
+        || lower.contains("rate_limit")
         || lower.contains("usage limit")
+        || lower.contains("too many requests")
+        || lower.contains("resource_exhausted")
+        || lower.contains("limit reached")
+        || lower.contains("credit balance")
+}
+
+fn parse_rate_limit_reset_hint(
+    msg: &str,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Option<chrono::DateTime<chrono::Utc>> {
+    let lower = msg.to_lowercase();
+    for marker in [
+        "try again in ",
+        "retry after ",
+        "retry in ",
+        "wait ",
+        "resets in ",
+    ] {
+        let Some(pos) = lower.find(marker) else {
+            continue;
+        };
+        let rest = &lower[pos + marker.len()..];
+        let mut secs: i64 = 0;
+        let mut num_buf = String::new();
+        for ch in rest.chars() {
+            if ch.is_ascii_digit() {
+                num_buf.push(ch);
+            } else if !num_buf.is_empty() {
+                let Ok(val) = num_buf.parse::<i64>() else {
+                    break;
+                };
+                num_buf.clear();
+                match ch {
+                    'h' => secs += val * 3600,
+                    'm' => secs += val * 60,
+                    's' => secs += val,
+                    ' ' | ',' => continue,
+                    _ => break,
+                }
+            } else if ch != ' ' {
+                break;
+            }
+        }
+        if secs > 0 {
+            return Some(now + chrono::Duration::seconds(secs));
+        }
+    }
+    None
 }
 
 fn sanitize_context_field(s: &str, max_len: usize) -> String {
@@ -2590,5 +2699,17 @@ mod tests {
         assert_eq!(models[0].label, "Gemini 4 Hydrogen (High)");
         assert_eq!(models[1].id, "gemini-4-hydrogen-medium");
         assert_eq!(models[1].label, "Gemini 4 Hydrogen (Medium)");
+    }
+
+    #[test]
+    fn detects_rate_limit_and_reset_hint_duration() {
+        assert!(is_rate_limit_msg("API error 429: Resource_Exhausted"));
+        assert!(is_rate_limit_msg("Usage limit reached for this window"));
+        assert!(!is_rate_limit_msg("error[E0308]: mismatched types"));
+
+        let now = chrono::Utc::now();
+        let hint = parse_rate_limit_reset_hint("Rate limit hit, try again in 1h 15m.", now)
+            .expect("parsed duration");
+        assert_eq!(hint.signed_duration_since(now).num_seconds(), 4500);
     }
 }

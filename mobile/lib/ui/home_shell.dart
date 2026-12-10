@@ -2451,6 +2451,67 @@ class _PromptTabState extends State<_PromptTab> {
     );
   }
 
+  Widget _buildQuotaAutoResumeBanner(
+    BuildContext context,
+    ThemeData theme,
+    HippoClient c,
+  ) {
+    final matching = c.pendingQuotaResumes.where(
+      (r) =>
+          (c.activeConversationId != null &&
+              r.conversationId == c.activeConversationId) ||
+          (c.activeConversationId == null &&
+              r.workspaceId == c.selectedWorkspaceId),
+    );
+    if (matching.isEmpty) return const SizedBox.shrink();
+    final item = matching.first;
+    final resetAt = item.resumeAt;
+    final resetLabel = resetAt == null
+        ? 'when quota restores'
+        : 'at ${resetAt.hour.toString().padLeft(2, '0')}:${resetAt.minute.toString().padLeft(2, '0')}';
+
+    return Container(
+      key: const ValueKey('quota_auto_resume_banner'),
+      margin: const EdgeInsets.only(bottom: HippoSpacing.s8),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.primary.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: theme.colorScheme.primary.withValues(alpha: 0.30),
+        ),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            Icons.schedule_rounded,
+            size: 18,
+            color: theme.colorScheme.primary,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              'Quota paused (${item.adapter}) — auto-continuing $resetLabel',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodySmall?.copyWith(
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+          TextButton(
+            style: TextButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+            ),
+            onPressed: () => c.cancelQuotaResume(item.id),
+            child: const Text('Cancel'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildPromptQueue(
     BuildContext context,
     ThemeData theme,
@@ -3085,6 +3146,14 @@ class _PromptTabState extends State<_PromptTab> {
                       ),
                       const SizedBox(height: HippoSpacing.s8),
                     ],
+                    if (c.pendingQuotaResumes.any(
+                      (r) =>
+                          (c.activeConversationId != null &&
+                              r.conversationId == c.activeConversationId) ||
+                          (c.activeConversationId == null &&
+                              r.workspaceId == c.selectedWorkspaceId),
+                    ))
+                      _buildQuotaAutoResumeBanner(context, theme, c),
                     if (c.promptQueue.isNotEmpty)
                       _buildPromptQueue(context, theme, c, isBusy),
                     if (_attachedImages.isNotEmpty) ...[

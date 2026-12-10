@@ -408,6 +408,21 @@ class SettingsSheet extends StatelessWidget {
                         ),
                         Divider(height: 1, color: theme.dividerColor),
                         SwitchListTile(
+                          key: const ValueKey(
+                            'settings_auto_resume_quota_switch',
+                          ),
+                          secondary: const Icon(
+                            Icons.play_circle_outline_rounded,
+                          ),
+                          title: const Text('Auto-resume on quota reset'),
+                          subtitle: const Text(
+                            'Auto-continue stopped tasks or run the next queued prompt when quota restores',
+                          ),
+                          value: client.autoResumeOnQuotaReset,
+                          onChanged: client.setAutoResumeOnQuotaReset,
+                        ),
+                        Divider(height: 1, color: theme.dividerColor),
+                        SwitchListTile(
                           secondary: const Icon(Icons.sync_rounded),
                           title: const Text('Keep alive in background'),
                           subtitle: const Text(

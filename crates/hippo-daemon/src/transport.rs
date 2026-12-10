@@ -49,6 +49,8 @@ const DIRECT_PING_INTERVAL: Duration = Duration::from_secs(30);
 const MAX_PAIRING_ATTEMPTS: u8 = 5;
 const MAX_REPLAY_CACHE: usize = 256;
 
+type AutoResumeAttemptMap = Arc<Mutex<HashMap<String, (u32, chrono::DateTime<Utc>)>>>;
+
 #[derive(Clone)]
 pub struct DaemonState {
     pub paths: HippoPaths,
@@ -61,6 +63,7 @@ pub struct DaemonState {
     pub direct_conn_sem: Arc<Semaphore>,
     pub seen_handshakes: Arc<Mutex<VecDeque<(Uuid, String, i64)>>>,
     pub desktop_tx: tokio::sync::broadcast::Sender<HostMessage>,
+    pub auto_resume_attempts: AutoResumeAttemptMap,
     cached_workspaces: Arc<RwLock<(Option<SystemTime>, WorkspacesConfig)>>,
     cached_config: Arc<RwLock<(Option<SystemTime>, HostConfig)>>,
 }
@@ -89,6 +92,7 @@ impl DaemonState {
             direct_conn_sem: Arc::new(Semaphore::new(MAX_DIRECT_CONNECTIONS)),
             seen_handshakes: Arc::new(Mutex::new(VecDeque::with_capacity(MAX_REPLAY_CACHE))),
             desktop_tx,
+            auto_resume_attempts: Arc::new(Mutex::new(HashMap::new())),
             cached_workspaces: Arc::new(RwLock::new((ws_mtime, ws_cfg))),
             cached_config: Arc::new(RwLock::new((cfg_mtime, config))),
         }
@@ -937,11 +941,20 @@ async fn handle_rpc(state: &DaemonState, msg: ClientMessage) -> Vec<HostMessage>
                     ide_connected,
                 });
             }
+            let host_cfg = state.get_config().await;
+            let pending_resumes = state
+                .store
+                .list_pending_quota_resumes()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|r| r.to_proto())
+                .collect();
             let mut msgs = vec![HostMessage::WorkspacesList {
                 workspaces: out,
                 daemon_version: Some(crate::updater::CURRENT_VERSION.to_string()),
+                auto_resume_on_quota_reset: host_cfg.auto_resume_on_quota_reset,
+                pending_quota_resumes: pending_resumes,
             }];
-            let host_cfg = state.get_config().await;
             let direct_urls = crate::collect_direct_urls(&state.paths, &host_cfg);
             if !direct_urls.is_empty() || host_cfg.relay_url.is_some() {
                 msgs.push(HostMessage::HostEndpoints {
@@ -1165,6 +1178,13 @@ async fn handle_rpc(state: &DaemonState, msg: ClientMessage) -> Vec<HostMessage>
             } else {
                 None
             };
+            if let Some(ref cid) = conversation_id {
+                let _ = state
+                    .store
+                    .delete_pending_quota_resume_for_conversation(cid);
+                state.auto_resume_attempts.lock().await.remove(cid);
+                broadcast_auto_resume_state(state).await;
+            }
             match state.runner.spawn_prompt(
                 workspace_id,
                 ws.root_path,
@@ -1539,6 +1559,31 @@ async fn handle_rpc(state: &DaemonState, msg: ClientMessage) -> Vec<HostMessage>
                 .unwrap_or_default();
             vec![HostMessage::QuotasSnapshot { quotas }]
         }
+        ClientMessage::SetAutoResumeOnQuotaReset { enabled } => {
+            let mut cfg = state.get_config().await;
+            cfg.auto_resume_on_quota_reset = enabled;
+            if let Err(e) = state.update_config(&cfg).await {
+                return vec![err_msg(None, ErrorCode::Internal, e.to_string())];
+            }
+            if !enabled {
+                if let Ok(rows) = state.store.list_pending_quota_resumes() {
+                    for r in rows {
+                        let _ = state.store.delete_pending_quota_resume(&r.id);
+                    }
+                }
+                state.auto_resume_attempts.lock().await.clear();
+            }
+            let msg = current_auto_resume_state_msg(state, &cfg).await;
+            let _ = state.desktop_tx.send(msg.clone());
+            vec![msg]
+        }
+        ClientMessage::CancelQuotaResume { id } => {
+            let _ = state.store.delete_pending_quota_resume(&id);
+            let cfg = state.get_config().await;
+            let msg = current_auto_resume_state_msg(state, &cfg).await;
+            let _ = state.desktop_tx.send(msg.clone());
+            vec![msg]
+        }
         ClientMessage::ListPreviewPorts => {
             let blocked = blocked_internal_ports(state).await;
             let ports = crate::preview::discover_preview_ports(&blocked).await;
@@ -1565,6 +1610,261 @@ async fn handle_rpc(state: &DaemonState, msg: ClientMessage) -> Vec<HostMessage>
             vec![crate::preview::make_proxy_response(request_id, res)]
         }
     }
+}
+
+const MAX_AUTO_RESUME_ATTEMPTS: u32 = 5;
+
+async fn current_auto_resume_state_msg(state: &DaemonState, cfg: &HostConfig) -> HostMessage {
+    let store = state.store.clone();
+    let pending = tokio::task::spawn_blocking(move || {
+        store
+            .list_pending_quota_resumes()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| r.to_proto())
+            .collect()
+    })
+    .await
+    .unwrap_or_default();
+    HostMessage::AutoResumeState {
+        enabled: cfg.auto_resume_on_quota_reset,
+        pending,
+    }
+}
+
+async fn broadcast_auto_resume_state(state: &DaemonState) {
+    let cfg = state.get_config().await;
+    let msg = current_auto_resume_state_msg(state, &cfg).await;
+    let _ = state.desktop_tx.send(msg);
+}
+
+pub(crate) async fn handle_quota_paused_event(
+    state: &DaemonState,
+    ev: crate::runner::QuotaPausedEvent,
+) {
+    let cfg = state.get_config().await;
+    if ev.adapter == "agy" {
+        state.quota.trigger_agy_refresh_if_stale(cfg.clone());
+    }
+    state.quota.broadcast_snapshot(&cfg);
+    if !cfg.auto_resume_on_quota_reset {
+        return;
+    }
+
+    let now = Utc::now();
+    let attempts = {
+        let mut guard = state.auto_resume_attempts.lock().await;
+        match guard.get(&ev.conversation_id) {
+            Some((prev, last_at)) if now.signed_duration_since(*last_at).num_minutes() < 60 => {
+                *prev
+            }
+            _ => {
+                guard.remove(&ev.conversation_id);
+                0
+            }
+        }
+    };
+    if attempts >= MAX_AUTO_RESUME_ATTEMPTS {
+        warn!(
+            "skipping auto-resume for conversation {} after {} attempts",
+            ev.conversation_id, attempts
+        );
+        return;
+    }
+
+    let min_retry_at = now + chrono::Duration::seconds(60 * (attempts as i64 + 1));
+    let detected_reset = state
+        .quota
+        .earliest_reset_for(&cfg, &ev.adapter, ev.model.as_deref())
+        .or(ev.reset_hint);
+    let resume_at = Some(match detected_reset {
+        Some(ts) if ts > min_retry_at => ts,
+        _ => min_retry_at,
+    });
+
+    let store = state.store.clone();
+    let ws_id = ev.workspace_id.clone();
+    let ws_root = ev.workspace_root.clone();
+    let conv_id = ev.conversation_id.clone();
+    let adapter = ev.adapter.clone();
+    let model = ev.model.clone();
+    let prompt = ev.resume_prompt.clone();
+    let mode = ev.mode;
+    let _ = tokio::task::spawn_blocking(move || {
+        store.upsert_pending_quota_resume(crate::store::NewPendingQuotaResume {
+            workspace_id: &ws_id,
+            workspace_root: &ws_root,
+            conversation_id: &conv_id,
+            adapter: &adapter,
+            model: model.as_deref(),
+            prompt: &prompt,
+            mode,
+            resume_at,
+            attempts,
+        })
+    })
+    .await;
+
+    info!(
+        "queued quota auto-resume for conversation {} ({}) at {:?}",
+        ev.conversation_id, ev.adapter, resume_at
+    );
+    broadcast_auto_resume_state(state).await;
+}
+
+pub(crate) async fn try_process_quota_auto_resume(state: &DaemonState) -> usize {
+    let cfg = state.get_config().await;
+    if !cfg.auto_resume_on_quota_reset {
+        return 0;
+    }
+    let store = state.store.clone();
+    let Ok(rows) = tokio::task::spawn_blocking(move || store.list_pending_quota_resumes()).await
+    else {
+        return 0;
+    };
+    let Ok(rows) = rows else {
+        return 0;
+    };
+    if rows.is_empty() {
+        return 0;
+    }
+
+    let now = Utc::now();
+    if rows
+        .iter()
+        .any(|r| r.adapter == "agy" && r.resume_at.is_none_or(|t| t <= now))
+    {
+        state.quota.trigger_agy_refresh_if_stale(cfg.clone());
+    }
+
+    let mut resumed_count = 0usize;
+    let mut state_changed = false;
+    for row in rows {
+        let exhausted = state
+            .quota
+            .quota_exhausted_until(&cfg, &row.adapter, row.model.as_deref());
+        if let Some(Some(live_reset)) = exhausted {
+            if live_reset > now {
+                if row.resume_at != Some(live_reset) {
+                    let store = state.store.clone();
+                    let row_clone = row.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        store.upsert_pending_quota_resume(crate::store::NewPendingQuotaResume {
+                            workspace_id: &row_clone.workspace_id,
+                            workspace_root: &row_clone.workspace_root,
+                            conversation_id: &row_clone.conversation_id,
+                            adapter: &row_clone.adapter,
+                            model: row_clone.model.as_deref(),
+                            prompt: &row_clone.prompt,
+                            mode: row_clone.mode,
+                            resume_at: Some(live_reset),
+                            attempts: row_clone.attempts,
+                        })
+                    })
+                    .await;
+                    state_changed = true;
+                }
+                continue;
+            }
+        }
+
+        if let Some(target_at) = row.resume_at {
+            if now < target_at {
+                continue;
+            }
+        }
+
+        let store_check = state.store.clone();
+        let conv_check = row.conversation_id.clone();
+        let active = tokio::task::spawn_blocking(move || {
+            store_check
+                .has_active_job_in_conversation(&conv_check)
+                .unwrap_or(false)
+        })
+        .await
+        .unwrap_or(false);
+        if active {
+            continue;
+        }
+
+        let store_del = state.store.clone();
+        let id_del = row.id.clone();
+        let _ = tokio::task::spawn_blocking(move || store_del.delete_pending_quota_resume(&id_del))
+            .await;
+        state_changed = true;
+
+        {
+            let mut guard = state.auto_resume_attempts.lock().await;
+            guard.insert(row.conversation_id.clone(), (row.attempts + 1, now));
+        }
+
+        let ws_root = state
+            .find_workspace(&row.workspace_id)
+            .await
+            .map(|w| w.root_path)
+            .unwrap_or(row.workspace_root);
+        let ide_ctx = state
+            .ide_bridge
+            .context_for_root(&ws_root.to_string_lossy())
+            .await;
+
+        match state.runner.spawn_prompt(
+            row.workspace_id,
+            ws_root,
+            row.adapter.clone(),
+            row.model,
+            Some(row.conversation_id.clone()),
+            row.prompt,
+            row.mode,
+            ide_ctx,
+            Vec::new(),
+            Vec::new(),
+        ) {
+            Ok((job_id, _)) => {
+                info!(
+                    "auto-resumed quota-paused conversation {} (job {})",
+                    row.conversation_id, job_id
+                );
+                resumed_count += 1;
+            }
+            Err(e) => {
+                warn!(
+                    "failed to auto-resume conversation {}: {}",
+                    row.conversation_id, e
+                );
+            }
+        }
+    }
+
+    if state_changed {
+        state.quota.broadcast_snapshot(&cfg);
+        broadcast_auto_resume_state(state).await;
+    }
+    resumed_count
+}
+
+pub fn spawn_quota_auto_resume_loop(state: DaemonState) {
+    tokio::spawn(async move {
+        let mut paused_rx = state.runner.subscribe_quota_paused();
+        let mut tick = tokio::time::interval(Duration::from_secs(30));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        tick.tick().await;
+
+        loop {
+            tokio::select! {
+                res = paused_rx.recv() => match res {
+                    Ok(ev) => {
+                        handle_quota_paused_event(&state, ev).await;
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                },
+                _ = tick.tick() => {
+                    let _ = try_process_quota_auto_resume(&state).await;
+                }
+            }
+        }
+    });
 }
 
 async fn blocked_internal_ports(state: &DaemonState) -> Vec<u16> {
@@ -1777,5 +2077,106 @@ mod tests {
             .await
             .unwrap();
         assert!(finish_client_handshake(rot_pending, &rot_ack).is_ok());
+    }
+
+    #[tokio::test]
+    async fn quota_auto_resume_persists_setting_and_continues_on_restore() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = HippoPaths::resolve(Some(dir.path().to_path_buf())).unwrap();
+        let (cfg, _) = load_or_init_host_config(&paths).unwrap();
+        let repo_dir = dir.path().join("repo");
+        std::fs::create_dir_all(&repo_dir).unwrap();
+
+        save_workspaces(
+            &paths,
+            &WorkspacesConfig {
+                workspaces: vec![RegisteredWorkspace {
+                    id: "ws1".into(),
+                    name: "demo".into(),
+                    root_path: repo_dir.clone(),
+                }],
+            },
+        )
+        .unwrap();
+
+        let store = Store::open(&paths.db_file()).unwrap();
+        let quota = QuotaManager::with_home(store.clone(), dir.path().join("empty_home"));
+        let runner = JobRunner::new(store.clone(), quota.clone(), &cfg);
+        let state = DaemonState::new(
+            paths,
+            cfg.clone(),
+            store.clone(),
+            quota.clone(),
+            runner,
+            IdeBridgeState::new("tok".into()),
+        );
+
+        // Toggle auto-resume ON via RPC and confirm persistence in config.toml.
+        let resps = handle_rpc(
+            &state,
+            ClientMessage::SetAutoResumeOnQuotaReset { enabled: true },
+        )
+        .await;
+        assert!(matches!(
+            &resps[0],
+            HostMessage::AutoResumeState { enabled: true, pending } if pending.is_empty()
+        ));
+        assert!(state.get_config().await.auto_resume_on_quota_reset);
+
+        let conv_id = store
+            .create_conversation("ws1", "agy", "Fix tests")
+            .unwrap();
+        // Record a quota-paused event while observed limit is active in the future.
+        quota.observe_rate_limit(
+            "agy",
+            Some(Utc::now() + chrono::Duration::hours(1)),
+            "429 quota exhausted".into(),
+        );
+        handle_quota_paused_event(
+            &state,
+            crate::runner::QuotaPausedEvent {
+                workspace_id: "ws1".into(),
+                workspace_root: repo_dir.clone(),
+                conversation_id: conv_id.clone(),
+                adapter: "agy".into(),
+                model: None,
+                mode: hippo_proto::ApprovalMode::AutoSafe,
+                resume_prompt: "Continue".into(),
+                reset_hint: None,
+            },
+        )
+        .await;
+
+        let pending = store.list_pending_quota_resumes().unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].prompt, "Continue");
+
+        // While quota is still exhausted, auto-resume must not dispatch.
+        assert_eq!(try_process_quota_auto_resume(&state).await, 0);
+        assert_eq!(store.list_pending_quota_resumes().unwrap().len(), 1);
+
+        // Simulate quota window expired & restored.
+        quota.observe_rate_limit(
+            "agy",
+            Some(Utc::now() - chrono::Duration::seconds(5)),
+            "restored".into(),
+        );
+        store
+            .upsert_pending_quota_resume(crate::store::NewPendingQuotaResume {
+                workspace_id: "ws1",
+                workspace_root: &repo_dir,
+                conversation_id: &conv_id,
+                adapter: "agy",
+                model: None,
+                prompt: "Continue",
+                mode: hippo_proto::ApprovalMode::AutoSafe,
+                resume_at: Some(Utc::now() - chrono::Duration::seconds(1)),
+                attempts: 0,
+            })
+            .unwrap();
+
+        let resumed = try_process_quota_auto_resume(&state).await;
+        assert_eq!(resumed, 1);
+        assert!(store.list_pending_quota_resumes().unwrap().is_empty());
     }
 }
