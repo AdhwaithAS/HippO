@@ -273,6 +273,8 @@ pub enum ClientMessage {
     ReadFile {
         workspace_id: String,
         path: String,
+        #[serde(default)]
+        max_bytes: Option<u64>,
     },
     ReadFileBytes {
         workspace_id: String,
@@ -281,6 +283,8 @@ pub enum ClientMessage {
         offset: u64,
         #[serde(default)]
         limit: Option<u32>,
+        #[serde(default)]
+        max_bytes: Option<u64>,
     },
     WriteFile {
         workspace_id: String,

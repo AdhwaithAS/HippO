@@ -69,6 +69,54 @@ class SettingsSheet extends StatelessWidget {
     );
   }
 
+  Future<void> _editFileReadLimit(BuildContext context) async {
+    final ctrl = TextEditingController(text: '${client.fileReadLimitMb}');
+    String? errorText;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('File Read Limit (MB)'),
+          content: TextField(
+            controller: ctrl,
+            keyboardType: TextInputType.number,
+            autofocus: true,
+            decoration: InputDecoration(
+              labelText: 'Limit in MB',
+              hintText:
+                  '${HippoClient.minFileReadLimitMb}–${HippoClient.maxFileReadLimitMb}',
+              suffixText: 'MB',
+              errorText: errorText,
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () async {
+                final parsed = int.tryParse(ctrl.text.trim());
+                if (parsed == null ||
+                    parsed < HippoClient.minFileReadLimitMb ||
+                    parsed > HippoClient.maxFileReadLimitMb) {
+                  setDialogState(() {
+                    errorText =
+                        'Enter ${HippoClient.minFileReadLimitMb}–${HippoClient.maxFileReadLimitMb} MB';
+                  });
+                  return;
+                }
+                Navigator.of(ctx).pop();
+                await client.setFileReadLimitMb(parsed);
+              },
+              child: const Text('Save'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _confirmUnpair(BuildContext context) async {
     final hostName = client.pairedHost?.hostName ?? 'this workstation';
     final confirmed = await showHippoConfirmDialog(
@@ -381,6 +429,127 @@ class SettingsSheet extends StatelessWidget {
                           onChanged: client.setDesktopTaskAlerts,
                         ),
                       ],
+                    ),
+                  ),
+                  const SizedBox(height: HippoSpacing.s24),
+                  _sectionHeader(theme, 'CODE & FILES'),
+                  Card(
+                    clipBehavior: Clip.antiAlias,
+                    child: Padding(
+                      padding: HippoSpacing.p16,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(
+                            children: [
+                              const Icon(Icons.description_outlined, size: 22),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'File read limit',
+                                      style: theme.textTheme.titleSmall
+                                          ?.copyWith(
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                    ),
+                                    Text(
+                                      client.fileReadLimitMb ==
+                                              HippoClient.defaultFileReadLimitMb
+                                          ? 'Default 16 MB • Max ${HippoClient.maxFileReadLimitMb} MB'
+                                          : 'Custom limit • Default 16 MB',
+                                      style: theme.textTheme.bodySmall
+                                          ?.copyWith(
+                                            color: theme.colorScheme.onSurface
+                                                .withValues(alpha: 0.65),
+                                          ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              ActionChip(
+                                key: const ValueKey(
+                                  'settings_read_limit_badge',
+                                ),
+                                label: Text(
+                                  '${client.fileReadLimitMb} MB',
+                                  style: theme.textTheme.labelLarge?.copyWith(
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                onPressed: () => _editFileReadLimit(context),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: HippoSpacing.s16),
+                          SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: Row(
+                              children: [
+                                for (final preset in const [
+                                  16,
+                                  32,
+                                  64,
+                                  128,
+                                ]) ...[
+                                  ChoiceChip(
+                                    selected: client.fileReadLimitMb == preset,
+                                    label: Text(
+                                      preset == 16
+                                          ? '$preset MB (Default)'
+                                          : '$preset MB',
+                                    ),
+                                    onSelected: (_) =>
+                                        client.setFileReadLimitMb(preset),
+                                  ),
+                                  if (preset != 128)
+                                    const SizedBox(width: HippoSpacing.s8),
+                                ],
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: HippoSpacing.s16),
+                          Row(
+                            children: [
+                              OutlinedButton.icon(
+                                key: const ValueKey(
+                                  'settings_decrease_read_limit_btn',
+                                ),
+                                onPressed:
+                                    client.fileReadLimitMb >
+                                        HippoClient.minFileReadLimitMb
+                                    ? () => client.setFileReadLimitMb(
+                                        client.fileReadLimitMb > 16
+                                            ? client.fileReadLimitMb - 16
+                                            : HippoClient.minFileReadLimitMb,
+                                      )
+                                    : null,
+                                icon: const Icon(Icons.remove, size: 18),
+                                label: const Text('Decrease'),
+                              ),
+                              const SizedBox(width: HippoSpacing.s8),
+                              Expanded(
+                                child: FilledButton.tonalIcon(
+                                  key: const ValueKey(
+                                    'settings_increase_read_limit_btn',
+                                  ),
+                                  onPressed:
+                                      client.fileReadLimitMb <
+                                          HippoClient.maxFileReadLimitMb
+                                      ? () => client.increaseFileReadLimit(
+                                          stepMb: 16,
+                                        )
+                                      : null,
+                                  icon: const Icon(Icons.add, size: 18),
+                                  label: const Text('Increase (+16 MB)'),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                   const SizedBox(height: HippoSpacing.s24),

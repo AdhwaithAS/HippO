@@ -174,7 +174,7 @@ async fn ws_handler(
         )
             .into_response();
     };
-    ws.max_message_size(4 * 1024 * 1024)
+    ws.max_message_size(192 * 1024 * 1024)
         .on_upgrade(move |socket| async move {
             let _permit = permit;
             handle_socket(socket, state).await;

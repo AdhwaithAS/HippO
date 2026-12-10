@@ -1480,7 +1480,7 @@ class _CodeFileViewerState extends State<_CodeFileViewer> {
             icon: Icons.warning_amber_rounded,
             color: const Color(0xFFD97706),
             text:
-                'Preview truncated at 512 KB — editing disabled to protect disk contents.',
+                'Preview truncated at ${c.fileReadLimitMb} MB — editing disabled to protect disk contents.',
           ),
         if (file.dirtyInIde)
           _ViewerInfoBanner(

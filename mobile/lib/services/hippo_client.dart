@@ -125,6 +125,9 @@ class HippoClient extends ChangeNotifier {
   static const Duration keepalivePingInterval = Duration(seconds: 45);
   static const Duration keepalivePongTimeout = Duration(seconds: 15);
   static const Duration resumePongTimeout = Duration(seconds: 4);
+  static const int defaultFileReadLimitMb = 16;
+  static const int minFileReadLimitMb = 1;
+  static const int maxFileReadLimitMb = 128;
   static const List<int> _reconnectBackoffSeconds = [1, 2, 5, 10, 20, 30];
 
   final KeyValueStore _kv;
@@ -167,6 +170,8 @@ class HippoClient extends ChangeNotifier {
   bool persistentFiveHourNotificationEnabled = true;
   bool backgroundWorkerEnabled = true;
   bool desktopTaskAlertsEnabled = true;
+  int fileReadLimitMb = defaultFileReadLimitMb;
+  int get fileReadLimitBytes => fileReadLimitMb * 1024 * 1024;
   List<String> selectedNotificationQuotaProviders = [];
 
   PairingBundle? pairedHost;
@@ -430,6 +435,12 @@ class HippoClient extends ChangeNotifier {
         (await _kv.read('hippo_background_worker')) != 'false';
     desktopTaskAlertsEnabled =
         (await _kv.read('hippo_desktop_task_alerts')) != 'false';
+    final savedReadLimit = int.tryParse(
+      (await _kv.read('hippo_file_read_limit_mb')) ?? '',
+    );
+    fileReadLimitMb = savedReadLimit != null
+        ? savedReadLimit.clamp(minFileReadLimitMb, maxFileReadLimitMb)
+        : defaultFileReadLimitMb;
     final savedNotifProviders = await _kv.read('hippo_5h_notif_providers');
     if (savedNotifProviders != null && savedNotifProviders.isNotEmpty) {
       try {
@@ -661,6 +672,20 @@ class HippoClient extends ChangeNotifier {
       await _alerts.ensurePermissions();
     }
   }
+
+  Future<void> setFileReadLimitMb(int mb) async {
+    final clamped = mb.clamp(minFileReadLimitMb, maxFileReadLimitMb);
+    if (clamped == fileReadLimitMb &&
+        (await _kv.read('hippo_file_read_limit_mb')) == clamped.toString()) {
+      return;
+    }
+    fileReadLimitMb = clamped;
+    await _kv.write('hippo_file_read_limit_mb', clamped.toString());
+    _emitDomains(connection: true, code: true);
+  }
+
+  Future<void> increaseFileReadLimit({int stepMb = 16}) =>
+      setFileReadLimitMb(fileReadLimitMb + stepMb);
 
   String _workerStatusLabel() {
     final hostName = pairedHost?.hostName;
@@ -2709,7 +2734,12 @@ class HippoClient extends ChangeNotifier {
       fileLoading = true;
       _emitDomains(code: true);
     }
-    await sendRpc({'type': 'read_file', 'workspace_id': wsId, 'path': path});
+    await sendRpc({
+      'type': 'read_file',
+      'workspace_id': wsId,
+      'path': path,
+      'max_bytes': fileReadLimitBytes,
+    });
   }
 
   Future<void> readMediaFile(
@@ -2779,6 +2809,7 @@ class HippoClient extends ChangeNotifier {
         'path': path,
         'offset': offset,
         'limit': chunkLimit,
+        'max_bytes': fileReadLimitBytes,
       });
 
       final chunk = await completer.future.timeout(

@@ -10,7 +10,7 @@ use crate::{
     store::Store,
     workspace::{
         git_commit_file_diff, git_diff, git_history, git_working_file_diff, list_tree,
-        read_file_bytes_checked, read_file_checked, write_file_optimistic,
+        read_file_bytes_checked_with_limit, read_file_checked_with_limit, write_file_optimistic,
     },
 };
 use axum::{
@@ -191,7 +191,7 @@ async fn direct_ws_handler(
     let Ok(permit) = state.direct_conn_sem.clone().try_acquire_owned() else {
         return (StatusCode::SERVICE_UNAVAILABLE, "too many connections").into_response();
     };
-    ws.max_message_size(4 * 1024 * 1024)
+    ws.max_message_size(192 * 1024 * 1024)
         .on_upgrade(move |socket| async move {
             let _permit = permit;
             handle_direct_socket(socket, state).await;
@@ -970,14 +970,22 @@ async fn handle_rpc(state: &DaemonState, msg: ClientMessage) -> Vec<HostMessage>
                 Err(e) => vec![*e],
             }
         }
-        ClientMessage::ReadFile { workspace_id, path } => {
+        ClientMessage::ReadFile {
+            workspace_id,
+            path,
+            max_bytes,
+        } => {
             let Some(ws) = state.find_workspace(&workspace_id).await else {
                 return vec![err_msg(None, ErrorCode::NotFound, "unknown workspace")];
             };
             let root_str = ws.root_path.to_string_lossy().into_owned();
             let dirty = state.ide_bridge.is_file_dirty(&root_str, &path).await;
             let p_clone = path.clone();
-            match run_blocking_ws(move || read_file_checked(&ws.root_path, &p_clone)).await {
+            match run_blocking_ws(move || {
+                read_file_checked_with_limit(&ws.root_path, &p_clone, max_bytes)
+            })
+            .await
+            {
                 Ok((content, sha256, truncated)) => vec![HostMessage::FileContent {
                     workspace_id,
                     path,
@@ -994,13 +1002,20 @@ async fn handle_rpc(state: &DaemonState, msg: ClientMessage) -> Vec<HostMessage>
             path,
             offset,
             limit,
+            max_bytes,
         } => {
             let Some(ws) = state.find_workspace(&workspace_id).await else {
                 return vec![err_msg(None, ErrorCode::NotFound, "unknown workspace")];
             };
             let p_clone = path.clone();
             match run_blocking_ws(move || {
-                read_file_bytes_checked(&ws.root_path, &p_clone, offset, limit)
+                read_file_bytes_checked_with_limit(
+                    &ws.root_path,
+                    &p_clone,
+                    offset,
+                    limit,
+                    max_bytes,
+                )
             })
             .await
             {
@@ -1662,6 +1677,7 @@ mod tests {
         let req_bytes = serde_json::to_vec(&ClientMessage::ReadFile {
             workspace_id: "ws1".into(),
             path: "main.rs".into(),
+            max_bytes: None,
         })
         .unwrap();
         let frame = client_cipher.encrypt(&req_bytes).unwrap();

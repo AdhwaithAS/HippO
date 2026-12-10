@@ -10,11 +10,13 @@ use std::{
 };
 use uuid::Uuid;
 
-const MAX_READ_BYTES: usize = 512 * 1024;
-const MAX_HASH_BYTES: u64 = 16 * 1024 * 1024;
+pub const DEFAULT_FILE_READ_LIMIT_BYTES: u64 = 16 * 1024 * 1024;
+pub const MIN_CONFIGURABLE_READ_BYTES: u64 = 64 * 1024;
+pub const MAX_CONFIGURABLE_READ_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_DIFF_PREVIEW_BYTES: usize = 2 * 1024 * 1024;
 const MAX_BINARY_FILE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_BINARY_CHUNK_BYTES: usize = 1_500_000;
-const MAX_WRITE_BYTES: usize = 2 * 1024 * 1024;
+const MAX_WRITE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_DIFF_BYTES: usize = 1024 * 1024;
 const MAX_UNTRACKED_DIFF_FILES: usize = 100;
 const MAX_UNTRACKED_DIFF_BYTES: usize = 128 * 1024;
@@ -206,10 +208,26 @@ pub fn list_tree(
     Ok(entries)
 }
 
+pub fn resolve_file_read_limit_bytes(requested: Option<u64>) -> u64 {
+    requested
+        .unwrap_or(DEFAULT_FILE_READ_LIMIT_BYTES)
+        .clamp(MIN_CONFIGURABLE_READ_BYTES, MAX_CONFIGURABLE_READ_BYTES)
+}
+
+#[allow(dead_code)]
 pub fn read_file_checked(
     workspace_root: &Path,
     rel_path: &str,
 ) -> std::result::Result<(String, String, bool), WorkspaceError> {
+    read_file_checked_with_limit(workspace_root, rel_path, None)
+}
+
+pub fn read_file_checked_with_limit(
+    workspace_root: &Path,
+    rel_path: &str,
+    max_bytes: Option<u64>,
+) -> std::result::Result<(String, String, bool), WorkspaceError> {
+    let limit_bytes = resolve_file_read_limit_bytes(max_bytes);
     let target = resolve_jailed_path(workspace_root, rel_path, true)?;
     let meta = fs::symlink_metadata(&target)
         .map_err(|e| WorkspaceError::new(ErrorCode::NotFound, e.to_string()))?;
@@ -219,23 +237,23 @@ pub fn read_file_checked(
             "target is not a regular file",
         ));
     }
-    if meta.len() > MAX_HASH_BYTES {
+    if meta.len() > limit_bytes {
         return Err(WorkspaceError::new(
             ErrorCode::InvalidRequest,
             format!(
-                "file exceeds {} MB mobile read limit",
-                MAX_HASH_BYTES / (1024 * 1024)
+                "File exceeds {} MB read limit — increase File Read Limit in Settings.",
+                (limit_bytes / (1024 * 1024)).max(1)
             ),
         ));
     }
 
+    let limit_usize = limit_bytes as usize;
     let mut file = open_regular_readonly(&target)
         .map_err(|e| WorkspaceError::new(ErrorCode::NotFound, e.to_string()))?;
     let mut hasher = Sha256::new();
-    let mut preview = Vec::with_capacity((meta.len() as usize).min(MAX_READ_BYTES));
+    let mut preview = Vec::with_capacity((meta.len() as usize).min(limit_usize));
     let mut buf = [0u8; 64 * 1024];
-    let mut total_read = 0usize;
-    let mut truncated = false;
+    let mut total_read = 0u64;
 
     loop {
         let n = file
@@ -244,41 +262,26 @@ pub fn read_file_checked(
         if n == 0 {
             break;
         }
-        total_read += n;
-        if total_read as u64 > MAX_HASH_BYTES {
+        total_read += n as u64;
+        if total_read > limit_bytes {
             return Err(WorkspaceError::new(
                 ErrorCode::InvalidRequest,
-                "file exceeds maximum read limit",
+                format!(
+                    "File exceeds {} MB read limit — increase File Read Limit in Settings.",
+                    (limit_bytes / (1024 * 1024)).max(1)
+                ),
             ));
         }
         hasher.update(&buf[..n]);
-        if preview.len() < MAX_READ_BYTES {
-            let take = (MAX_READ_BYTES - preview.len()).min(n);
-            preview.extend_from_slice(&buf[..take]);
-            if take < n {
-                truncated = true;
-            }
-        } else {
-            truncated = true;
-        }
+        preview.extend_from_slice(&buf[..n]);
     }
 
     let sha = format!("{:x}", hasher.finalize());
 
-    // Trim back to a valid UTF-8 codepoint boundary when truncated mid-character.
-    if truncated {
-        while !preview.is_empty()
-            && std::str::from_utf8(&preview).is_err()
-            && preview.len() > MAX_READ_BYTES.saturating_sub(4)
-        {
-            preview.pop();
-        }
-    }
-
     let content = String::from_utf8(preview).map_err(|_| {
         WorkspaceError::new(ErrorCode::InvalidRequest, "file is not valid UTF-8 text")
     })?;
-    Ok((content, sha, truncated))
+    Ok((content, sha, false))
 }
 
 pub struct FileBytesChunk {
@@ -327,12 +330,26 @@ pub fn guess_mime_type(rel_path: &str) -> &'static str {
     }
 }
 
+#[allow(dead_code)]
 pub fn read_file_bytes_checked(
     workspace_root: &Path,
     rel_path: &str,
     offset: u64,
     limit: Option<u32>,
 ) -> std::result::Result<FileBytesChunk, WorkspaceError> {
+    read_file_bytes_checked_with_limit(workspace_root, rel_path, offset, limit, None)
+}
+
+pub fn read_file_bytes_checked_with_limit(
+    workspace_root: &Path,
+    rel_path: &str,
+    offset: u64,
+    limit: Option<u32>,
+    max_bytes: Option<u64>,
+) -> std::result::Result<FileBytesChunk, WorkspaceError> {
+    let binary_limit = max_bytes
+        .unwrap_or(MAX_BINARY_FILE_BYTES)
+        .clamp(MAX_BINARY_FILE_BYTES, MAX_CONFIGURABLE_READ_BYTES);
     let target = resolve_jailed_path(workspace_root, rel_path, true)?;
     let meta = fs::symlink_metadata(&target)
         .map_err(|e| WorkspaceError::new(ErrorCode::NotFound, e.to_string()))?;
@@ -343,12 +360,12 @@ pub fn read_file_bytes_checked(
         ));
     }
     let total_bytes = meta.len();
-    if total_bytes > MAX_BINARY_FILE_BYTES {
+    if total_bytes > binary_limit {
         return Err(WorkspaceError::new(
             ErrorCode::InvalidRequest,
             format!(
-                "file exceeds {} MB mobile binary read limit",
-                MAX_BINARY_FILE_BYTES / (1024 * 1024)
+                "file exceeds {} MB mobile binary read limit — increase File Read Limit in Settings",
+                binary_limit / (1024 * 1024)
             ),
         ));
     }
@@ -519,8 +536,8 @@ fn format_diff_output(stdout: &[u8]) -> String {
 }
 
 fn decode_file_preview(bytes: &[u8]) -> (Option<String>, bool) {
-    let truncated = bytes.len() > MAX_READ_BYTES;
-    let slice = trim_utf8_prefix(bytes, MAX_READ_BYTES);
+    let truncated = bytes.len() > MAX_DIFF_PREVIEW_BYTES;
+    let slice = trim_utf8_prefix(bytes, MAX_DIFF_PREVIEW_BYTES);
     match std::str::from_utf8(slice) {
         Ok(s) => (Some(s.to_string()), truncated),
         Err(_) => (None, false),
@@ -1372,5 +1389,37 @@ mod tests {
         assert!(git_working_file_diff(dir.path(), ".git/config")
             .await
             .is_err());
+    }
+
+    #[test]
+    fn reads_16mb_default_and_honors_increased_max_bytes() {
+        assert_eq!(DEFAULT_FILE_READ_LIMIT_BYTES, 16 * 1024 * 1024);
+
+        let dir = tempfile::tempdir().unwrap();
+        // Create a 2 MB file — previously truncated at 512 KB, now read in full by default.
+        let two_mb = "a".repeat(2 * 1024 * 1024);
+        fs::write(dir.path().join("medium.txt"), &two_mb).unwrap();
+
+        let (content, _sha, truncated) =
+            read_file_checked_with_limit(dir.path(), "medium.txt", None).unwrap();
+        assert!(!truncated);
+        assert_eq!(content.len(), 2 * 1024 * 1024);
+
+        // Enforce custom smaller limit, then succeed once raised.
+        let err =
+            read_file_checked_with_limit(dir.path(), "medium.txt", Some(1024 * 1024)).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidRequest);
+        assert!(err.message.contains("Settings"));
+
+        // Verify >16 MB reads fail at default 16 MB limit and succeed at 32 MB limit.
+        let seventeen_mb = "b".repeat(17 * 1024 * 1024);
+        fs::write(dir.path().join("large.txt"), &seventeen_mb).unwrap();
+        let default_err = read_file_checked_with_limit(dir.path(), "large.txt", None).unwrap_err();
+        assert_eq!(default_err.code, ErrorCode::InvalidRequest);
+
+        let (large_content, _, large_trunc) =
+            read_file_checked_with_limit(dir.path(), "large.txt", Some(32 * 1024 * 1024)).unwrap();
+        assert!(!large_trunc);
+        assert_eq!(large_content.len(), 17 * 1024 * 1024);
     }
 }

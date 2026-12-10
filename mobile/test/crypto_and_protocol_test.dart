@@ -10,6 +10,7 @@ import 'package:hippo_app/protocol/hippo_messages.dart';
 import 'package:hippo_app/services/device_services.dart';
 import 'package:hippo_app/services/hippo_client.dart';
 import 'package:hippo_app/theme/hippo_theme.dart';
+import 'package:hippo_app/ui/settings_sheet.dart';
 
 class InMemoryKvStore implements KeyValueStore {
   final Map<String, String> _data = {};
@@ -1652,6 +1653,65 @@ void main() {
 
       await client.disconnect();
       client.dispose();
+    },
+  );
+
+  testWidgets(
+    'File read limit defaults to 16 MB and can be increased in Settings',
+    (tester) async {
+      final kv = InMemoryKvStore();
+      final client = HippoClient(
+        store: kv,
+        alerts: NoopAlerts(),
+        biometrics: AllowBiometrics(),
+      );
+      await client.init();
+      expect(client.fileReadLimitMb, 16);
+      expect(client.fileReadLimitBytes, 16 * 1024 * 1024);
+
+      final sent = <Map<String, dynamic>>[];
+      client.selectedWorkspaceId = 'ws1';
+      client.debugOnSendRpc = (msg) => sent.add(msg);
+      await client.readFile('big.log');
+      expect(sent.last['type'], 'read_file');
+      expect(sent.last['max_bytes'], 16 * 1024 * 1024);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: SettingsSheet(client: client)),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('File read limit'), findsOneWidget);
+      expect(find.text('16 MB'), findsOneWidget);
+
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('settings_increase_read_limit_btn')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('settings_increase_read_limit_btn')),
+      );
+      await tester.pumpAndSettle();
+      expect(client.fileReadLimitMb, 32);
+      expect(find.text('32 MB'), findsAtLeastNWidgets(1));
+
+      await tester.ensureVisible(find.text('64 MB'));
+      await tester.tap(find.text('64 MB'));
+      await tester.pumpAndSettle();
+      expect(client.fileReadLimitMb, 64);
+
+      await client.readFile('huge.log');
+      expect(sent.last['max_bytes'], 64 * 1024 * 1024);
+
+      // Verify persistence across new HippoClient.init().
+      final client2 = HippoClient(
+        store: kv,
+        alerts: NoopAlerts(),
+        biometrics: AllowBiometrics(),
+      );
+      await client2.init();
+      expect(client2.fileReadLimitMb, 64);
     },
   );
 
