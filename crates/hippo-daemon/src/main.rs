@@ -151,6 +151,9 @@ enum DaemonAction {
 pub(crate) fn ensure_rustls_crypto_provider() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
+        // Intentional: `ring` avoids requiring CMake/NASM (`aws-lc-rs`) on Windows release builds
+        // while matching the provider used by `tokio-tungstenite`.
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
     });
 }
