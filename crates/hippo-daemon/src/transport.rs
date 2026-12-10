@@ -44,7 +44,8 @@ use tracing::{debug, info, warn};
 use uuid::Uuid;
 
 const MAX_DIRECT_CONNECTIONS: usize = 32;
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+const DIRECT_PING_INTERVAL: Duration = Duration::from_secs(30);
 const MAX_PAIRING_ATTEMPTS: u8 = 5;
 const MAX_REPLAY_CACHE: usize = 256;
 
@@ -201,7 +202,7 @@ async fn direct_ws_handler(
 async fn handle_direct_socket(socket: WebSocket, state: DaemonState) {
     info!("direct WebSocket client connected");
     let (ws_tx, mut ws_rx) = socket.split();
-    let (out_tx, out_rx) = mpsc::channel::<String>(256);
+    let (out_tx, out_rx) = mpsc::channel::<Message>(256);
     let writer = spawn_ws_writer(ws_tx, out_rx);
 
     // Wait for HandshakeInit within HANDSHAKE_TIMEOUT before spawning broadcast forwarders.
@@ -220,7 +221,23 @@ async fn handle_direct_socket(socket: WebSocket, state: DaemonState) {
             writer.abort();
             return;
         };
-        let Message::Text(raw) = msg else { continue };
+        let raw = match msg {
+            Message::Text(raw) => raw,
+            Message::Ping(payload) => {
+                let _ = out_tx.send(Message::Pong(payload)).await;
+                continue;
+            }
+            Message::Close(_) => {
+                writer.abort();
+                return;
+            }
+            _ => continue,
+        };
+        if raw.len() > 64 * 1024 {
+            warn!("oversized pre-handshake packet ({} bytes)", raw.len());
+            writer.abort();
+            return;
+        }
         let Ok(pkt) = serde_json::from_str::<DirectPacket>(&raw) else {
             continue;
         };
@@ -229,14 +246,14 @@ async fn handle_direct_socket(socket: WebSocket, state: DaemonState) {
                 Ok((ack, session_cipher)) => {
                     cipher_opt = Some(session_cipher);
                     if let Ok(s) = serde_json::to_string(&DirectPacket::HandshakeAck(ack)) {
-                        let _ = out_tx.send(s).await;
+                        let _ = out_tx.send(Message::Text(s)).await;
                     }
                     break;
                 }
                 Err(reason) => {
                     warn!("rejected handshake from {}: {}", init.client_id, reason);
                     if let Ok(s) = serde_json::to_string(&DirectPacket::Rejected { reason }) {
-                        let _ = out_tx.send(s).await;
+                        let _ = out_tx.send(Message::Text(s)).await;
                     }
                     drop(out_tx);
                     let _ = tokio::time::timeout(Duration::from_millis(500), writer).await;
@@ -267,7 +284,7 @@ async fn handle_direct_socket(socket: WebSocket, state: DaemonState) {
             };
             if let Ok(ef) = frame_res {
                 if let Ok(txt) = serde_json::to_string(&DirectPacket::Frame(ef)) {
-                    if enc_out_tx.send(txt).await.is_err() {
+                    if enc_out_tx.send(Message::Text(txt)).await.is_err() {
                         break;
                     }
                 }
@@ -280,8 +297,35 @@ async fn handle_direct_socket(socket: WebSocket, state: DaemonState) {
         let _ = fwd_tx.try_send(host_msg);
     });
 
-    while let Some(Ok(msg)) = ws_rx.next().await {
-        let Message::Text(raw) = msg else { continue };
+    let mut ping_interval = tokio::time::interval(DIRECT_PING_INTERVAL);
+    ping_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    ping_interval.tick().await;
+
+    loop {
+        let next_msg = tokio::select! {
+            _ = ping_interval.tick() => {
+                if out_tx.send(Message::Ping(Vec::new())).await.is_err() {
+                    break;
+                }
+                continue;
+            }
+            msg = ws_rx.next() => match msg {
+                Some(Ok(m)) => m,
+                _ => break,
+            }
+        };
+        let raw = match next_msg {
+            Message::Text(raw) => raw,
+            Message::Ping(payload) => {
+                if out_tx.send(Message::Pong(payload)).await.is_err() {
+                    break;
+                }
+                continue;
+            }
+            Message::Pong(_) => continue,
+            Message::Close(_) => break,
+            _ => continue,
+        };
         let Ok(pkt) = serde_json::from_str::<DirectPacket>(&raw) else {
             continue;
         };
@@ -319,6 +363,7 @@ async fn handle_direct_socket(socket: WebSocket, state: DaemonState) {
 }
 
 pub async fn run_relay_loop(relay_url: String, state: DaemonState) {
+    crate::ensure_rustls_crypto_provider();
     loop {
         info!("connecting to relay {}", relay_url);
         match connect_async(&relay_url).await {
@@ -569,11 +614,11 @@ where
 
 fn spawn_ws_writer(
     mut ws_tx: futures_util::stream::SplitSink<WebSocket, Message>,
-    mut out_rx: mpsc::Receiver<String>,
+    mut out_rx: mpsc::Receiver<Message>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        while let Some(txt) = out_rx.recv().await {
-            if ws_tx.send(Message::Text(txt)).await.is_err() {
+        while let Some(msg) = out_rx.recv().await {
+            if ws_tx.send(msg).await.is_err() {
                 break;
             }
         }

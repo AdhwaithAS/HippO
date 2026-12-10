@@ -1,4 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+import 'package:cryptography/cryptography.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hippo_app/main.dart';
@@ -1530,6 +1533,72 @@ void main() {
         'outcome': 'succeeded',
       });
       expect(alerts.events.length, 1);
+    },
+  );
+
+  test(
+    'protocol/JSON error triggers auto-reconnect and newer connect wins cleanly',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() async => server.close(force: true));
+
+      final hostKp = await Ed25519().newKeyPair();
+      final hostPkB64 = base64Encode((await hostKp.extractPublicKey()).bytes);
+      var connCount = 0;
+
+      server.listen((req) async {
+        final ws = await WebSocketTransformer.upgrade(req);
+        connCount += 1;
+        final currentConn = connCount;
+        if (currentConn == 1) {
+          // Simulate Cloudflare 502 HTML error frame causing JSON decode failure.
+          ws.add('<html>502 Bad Gateway</html>');
+        } else {
+          ws.listen((raw) async {
+            final msg = jsonDecode(raw as String) as Map<String, dynamic>;
+            if (msg['kind'] == 'handshake_init') {
+              await ws.close();
+            }
+          });
+        }
+      });
+
+      final client = HippoClient(
+        store: InMemoryKvStore(),
+        alerts: NoopAlerts(),
+        biometrics: AllowBiometrics(),
+        allowLoopback: true,
+      );
+      await client.init();
+      client.pairedHost = PairingBundle(
+        version: 1,
+        hostId: '00000000-0000-0000-0000-000000000001',
+        hostName: 'workstation',
+        hostEd25519Pk: hostPkB64,
+        directUrls: ['ws://127.0.0.1:${server.port}/ws'],
+        relayUrl: null,
+        expiresAtUnix: 9999999999,
+        pairingSecret: '',
+      );
+
+      await client.connect();
+      await Future.delayed(const Duration(milliseconds: 200));
+      expect(client.status, ConnectionStatus.offline);
+      expect(client.statusMessage, contains('Handshake/protocol error'));
+
+      // Auto-reconnect timer (1s initial backoff) should dial connection #2 automatically.
+      await Future.delayed(const Duration(milliseconds: 1250));
+      expect(connCount, greaterThanOrEqualTo(2));
+
+      // Overlapping connect() while previous close might still be completing does not
+      // leave the client stuck in disconnected when retried.
+      unawaited(client.connect());
+      await client.connect();
+      await Future.delayed(const Duration(milliseconds: 100));
+      expect(connCount, greaterThanOrEqualTo(3));
+
+      await client.disconnect();
+      client.dispose();
     },
   );
 }

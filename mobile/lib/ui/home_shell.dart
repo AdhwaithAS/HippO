@@ -440,7 +440,7 @@ class _DisconnectedPage extends StatelessWidget {
               ],
               const SizedBox(height: HippoSpacing.s24),
               FilledButton.icon(
-                onPressed: isConnecting ? null : () => client.connect(),
+                onPressed: () => client.connect(),
                 style: FilledButton.styleFrom(
                   padding: const EdgeInsets.symmetric(
                     horizontal: HippoSpacing.s16,
@@ -448,7 +448,7 @@ class _DisconnectedPage extends StatelessWidget {
                   ),
                 ),
                 icon: const Icon(Icons.refresh_rounded, size: 19),
-                label: Text(isConnecting ? 'Connecting...' : 'Reconnect'),
+                label: Text(isConnecting ? 'Retry now' : 'Reconnect'),
               ),
               const SizedBox(height: HippoSpacing.s8),
               OutlinedButton.icon(
@@ -1304,12 +1304,10 @@ class _QuotaTabState extends State<_QuotaTab> {
                         ),
                         const SizedBox(height: HippoSpacing.s16),
                         FilledButton(
-                          onPressed: c.status == ConnectionStatus.connecting
-                              ? null
-                              : () => c.connect(),
+                          onPressed: () => c.connect(),
                           child: Text(
                             c.status == ConnectionStatus.connecting
-                                ? 'Connecting...'
+                                ? 'Retry now'
                                 : 'Connect Host',
                           ),
                         ),

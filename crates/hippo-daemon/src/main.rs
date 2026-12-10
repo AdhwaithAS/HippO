@@ -146,8 +146,16 @@ enum DaemonAction {
     Run,
 }
 
+pub(crate) fn ensure_rustls_crypto_provider() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    });
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
+    ensure_rustls_crypto_provider();
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -631,6 +639,7 @@ fn extract_trycloudflare_ws_url(line: &str) -> Option<String> {
 }
 
 async fn probe_cloudflare_tunnel(ws_url: &str) -> bool {
+    ensure_rustls_crypto_provider();
     let probe_url = format!("{ws_url}?probe=1");
     let Ok(res) = tokio::time::timeout(
         std::time::Duration::from_secs(10),
@@ -747,6 +756,13 @@ async fn run_cloudflare_tunnel_loop(ws_port: u16, state: DaemonState) {
         let _ = err_task.await;
         let _ = out_task.await;
         update_lockfile_public_ws_url(&state.paths, None);
+        let direct_urls = collect_direct_urls(&state.paths, &state.config);
+        let _ = state
+            .desktop_tx
+            .send(hippo_proto::HostMessage::HostEndpoints {
+                direct_urls,
+                relay_url: state.config.relay_url.clone(),
+            });
         tokio::time::sleep(std::time::Duration::from_secs(restart_backoff_secs)).await;
         restart_backoff_secs = (restart_backoff_secs * 2).min(60);
     }
@@ -872,7 +888,14 @@ fn detect_reachable_ipv4s() -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::extract_trycloudflare_ws_url;
+    use super::{ensure_rustls_crypto_provider, extract_trycloudflare_ws_url};
+
+    #[test]
+    fn installs_rustls_crypto_provider_idempotently() {
+        ensure_rustls_crypto_provider();
+        ensure_rustls_crypto_provider();
+        assert!(rustls::crypto::CryptoProvider::get_default().is_some());
+    }
 
     #[test]
     fn parses_trycloudflare_url_to_wss() {

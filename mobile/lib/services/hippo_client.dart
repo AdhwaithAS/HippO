@@ -124,7 +124,8 @@ class HippoClient extends ChangeNotifier {
   static const Duration quotaPollInterval = Duration(minutes: 5);
   static const Duration keepalivePingInterval = Duration(seconds: 45);
   static const Duration keepalivePongTimeout = Duration(seconds: 15);
-  static const List<int> _reconnectBackoffSeconds = [2, 5, 10, 20, 30, 60];
+  static const Duration resumePongTimeout = Duration(seconds: 4);
+  static const List<int> _reconnectBackoffSeconds = [1, 2, 5, 10, 20, 30];
 
   final KeyValueStore _kv;
   final ResetAlertScheduler _alerts;
@@ -324,6 +325,8 @@ class HippoClient extends ChangeNotifier {
   String? _lastFiveHourSig;
   int _reconnectAttempts = 0;
   int _connectEpoch = 0;
+  DateTime? _connectStartedAt;
+  DateTime? _pongDeadline;
   bool _notifiedConnectionLost = false;
   DateTime? _lastQuotaPollAt;
 
@@ -592,20 +595,27 @@ class HippoClient extends ChangeNotifier {
   void onAppResumed() {
     unawaited(_syncBackgroundWorker());
     if (pairedHost == null || _manualDisconnect) return;
-    if (status != ConnectionStatus.connected &&
-        status != ConnectionStatus.connecting) {
+    if (status == ConnectionStatus.connecting) {
+      final started = _connectStartedAt;
+      if (started != null &&
+          DateTime.now().difference(started) >= const Duration(seconds: 2)) {
+        _reconnectTimer?.cancel();
+        _reconnectAttempts = 0;
+        unawaited(connect(isAutoReconnect: true));
+      }
+      return;
+    }
+    if (status != ConnectionStatus.connected) {
       _reconnectTimer?.cancel();
       _reconnectAttempts = 0;
       unawaited(connect(isAutoReconnect: true));
       return;
     }
-    if (status == ConnectionStatus.connected) {
-      _sendKeepalivePing();
-      final lastPoll = _lastQuotaPollAt;
-      if (lastPoll == null ||
-          DateTime.now().difference(lastPoll) >= quotaPollInterval) {
-        _pollQuotasIfConnected();
-      }
+    _sendKeepalivePing(timeout: resumePongTimeout);
+    final lastPoll = _lastQuotaPollAt;
+    if (lastPoll == null ||
+        DateTime.now().difference(lastPoll) >= quotaPollInterval) {
+      _pollQuotasIfConnected();
     }
   }
 
@@ -721,39 +731,72 @@ class HippoClient extends ChangeNotifier {
   }
 
   Future<({WebSocketChannel? ws, Object? lastError})> _connectFirstDirect(
-    List<String> urls,
-  ) async {
-    if (urls.isEmpty) return (ws: null, lastError: null);
+    List<String> urls, {
+    required bool Function() isCancelled,
+  }) async {
+    final uniqueUrls = <String>[];
+    for (final raw in urls) {
+      final trimmed = raw.trim();
+      if (trimmed.isNotEmpty && !uniqueUrls.contains(trimmed)) {
+        uniqueUrls.add(trimmed);
+      }
+    }
+    if (uniqueUrls.isEmpty || isCancelled()) {
+      return (ws: null, lastError: null);
+    }
+
     final completer = Completer<WebSocketChannel?>();
-    var remaining = urls.length;
+    WebSocketChannel? winnerChannel;
+    var remaining = uniqueUrls.length;
     final errors = <String, String>{};
 
-    for (final rawUrl in urls) {
-      final isTls = rawUrl.trim().toLowerCase().startsWith('wss://');
-      final timeout = Duration(seconds: isTls ? 8 : 3);
+    void closeUnusedChannel(WebSocketChannel ch) {
+      unawaited(
+        ch.ready
+            .then((_) {
+              if (!identical(winnerChannel, ch)) {
+                unawaited(
+                  ch.sink
+                      .close()
+                      .timeout(const Duration(seconds: 1), onTimeout: () {})
+                      .catchError((_) {}),
+                );
+              }
+            })
+            .catchError((_) {}),
+      );
+    }
+
+    for (final rawUrl in uniqueUrls) {
+      final isTls = rawUrl.toLowerCase().startsWith('wss://');
+      final timeout = Duration(seconds: isTls ? 6 : 5);
       () async {
         WebSocketChannel? ch;
         try {
+          if (isCancelled()) return;
           debugPrint('HippoClient: dialing $rawUrl');
           ch = WebSocketChannel.connect(Uri.parse(rawUrl));
-          // Prevent unhandled async errors if timeout or another route wins first.
+          // Prevent unhandled async error if ch.ready fails after timeout.
           unawaited(ch.ready.catchError((_) {}));
           await ch.ready.timeout(timeout);
-          if (!completer.isCompleted) {
+          if (!isCancelled() && !completer.isCompleted) {
+            winnerChannel = ch;
             debugPrint('HippoClient: connected $rawUrl');
             completer.complete(ch);
             return;
           }
+          closeUnusedChannel(ch);
         } catch (e) {
           debugPrint('HippoClient: dial failed $rawUrl ($e)');
           errors[rawUrl] = e.toString();
-        }
-        if (ch != null) {
-          unawaited(ch.sink.close().catchError((_) {}));
-        }
-        remaining -= 1;
-        if (remaining == 0 && !completer.isCompleted) {
-          completer.complete(null);
+          if (ch != null) {
+            closeUnusedChannel(ch);
+          }
+        } finally {
+          remaining -= 1;
+          if (remaining == 0 && !completer.isCompleted) {
+            completer.complete(null);
+          }
         }
       }();
     }
@@ -781,10 +824,11 @@ class HippoClient extends ChangeNotifier {
       _notifiedConnectionLost = false;
     }
 
-    await _closeTransportOnly(preserveData: true);
+    await _closeTransportOnly(preserveData: true, expectedEpoch: epoch);
     if (epoch != _connectEpoch || _manualDisconnect) return;
 
     status = ConnectionStatus.connecting;
+    _connectStartedAt = DateTime.now();
     _setStatusMessage(null);
     unawaited(_syncBackgroundWorker());
     _emitDomains(connection: true);
@@ -800,6 +844,7 @@ class HippoClient extends ChangeNotifier {
 
     if (nonLoopbackDirect.isEmpty && !hasRelay) {
       status = ConnectionStatus.offline;
+      _connectStartedAt = null;
       quotas = [];
       adapters = [];
       _setStatusMessage(
@@ -821,10 +866,18 @@ class HippoClient extends ChangeNotifier {
             : 'Connecting to workstation (${nonLoopbackDirect.length} routes)...',
       );
       _emitDomains(connection: true);
-      final directRes = await _connectFirstDirect(nonLoopbackDirect);
+      final directRes = await _connectFirstDirect(
+        nonLoopbackDirect,
+        isCancelled: () => epoch != _connectEpoch || _manualDisconnect,
+      );
       if (epoch != _connectEpoch || _manualDisconnect) {
         if (directRes.ws != null) {
-          unawaited(directRes.ws!.sink.close().catchError((_) {}));
+          unawaited(
+            directRes.ws!.sink
+                .close()
+                .timeout(const Duration(seconds: 1), onTimeout: () {})
+                .catchError((_) {}),
+          );
         }
         return;
       }
@@ -838,10 +891,28 @@ class HippoClient extends ChangeNotifier {
       _emitDomains(connection: true);
       try {
         final ws = WebSocketChannel.connect(Uri.parse(relayUrl));
-        unawaited(ws.ready.catchError((_) {}));
+        unawaited(
+          ws.ready
+              .then((_) {
+                if (epoch != _connectEpoch || _manualDisconnect) {
+                  unawaited(
+                    ws.sink
+                        .close()
+                        .timeout(const Duration(seconds: 1), onTimeout: () {})
+                        .catchError((_) {}),
+                  );
+                }
+              })
+              .catchError((_) {}),
+        );
         await ws.ready.timeout(const Duration(seconds: 8));
         if (epoch != _connectEpoch || _manualDisconnect) {
-          unawaited(ws.sink.close().catchError((_) {}));
+          unawaited(
+            ws.sink
+                .close()
+                .timeout(const Duration(seconds: 1), onTimeout: () {})
+                .catchError((_) {}),
+          );
           return;
         }
         connectedWs = ws;
@@ -895,9 +966,12 @@ class HippoClient extends ChangeNotifier {
       _handshakeTimer?.cancel();
       _handshakeTimer = Timer(const Duration(seconds: 10), () {
         if (epoch == _connectEpoch &&
+            !_manualDisconnect &&
             _pendingHandshake != null &&
             status == ConnectionStatus.connecting) {
-          unawaited(_closeTransportOnly(preserveData: true));
+          unawaited(
+            _closeTransportOnly(preserveData: true, expectedEpoch: epoch),
+          );
           _handleUnexpectedDisconnect(
             'Handshake timed out waiting for desktop response',
             notifReason: 'Handshake timed out',
@@ -907,12 +981,13 @@ class HippoClient extends ChangeNotifier {
       });
 
       _sub = connectedWs.stream.listen(
-        _onRawMessage,
+        (raw) => _onRawMessage(raw, epoch),
         onError: (e) {
           if (epoch != _connectEpoch || _manualDisconnect) return;
           debugPrint('HippoClient: socket error ($e)');
-          _handshakeTimer?.cancel();
-          _cancelBackgroundTimers();
+          unawaited(
+            _closeTransportOnly(preserveData: true, expectedEpoch: epoch),
+          );
           _handleUnexpectedDisconnect(
             e.toString(),
             notifReason: 'Connection error: $e',
@@ -924,10 +999,13 @@ class HippoClient extends ChangeNotifier {
           debugPrint(
             'HippoClient: socket closed (status=$status, msg=$statusMessage)',
           );
-          _handshakeTimer?.cancel();
-          _cancelBackgroundTimers();
-          if (status == ConnectionStatus.connected ||
-              status == ConnectionStatus.connecting) {
+          final wasActive =
+              status == ConnectionStatus.connected ||
+              status == ConnectionStatus.connecting;
+          unawaited(
+            _closeTransportOnly(preserveData: true, expectedEpoch: epoch),
+          );
+          if (wasActive) {
             _handleUnexpectedDisconnect(
               statusMessage ?? 'Connection closed',
               notifReason: 'Workstation connection lost',
@@ -961,6 +1039,7 @@ class HippoClient extends ChangeNotifier {
     bool clearCachedData = false,
   }) {
     _cancelBackgroundTimers();
+    _connectStartedAt = null;
     if (clearCachedData) {
       quotas = [];
       quotasLoading = false;
@@ -1002,6 +1081,7 @@ class HippoClient extends ChangeNotifier {
     _pingTimer = null;
     _pongTimeoutTimer?.cancel();
     _pongTimeoutTimer = null;
+    _pongDeadline = null;
   }
 
   void _startBackgroundTimers() {
@@ -1016,17 +1096,25 @@ class HippoClient extends ChangeNotifier {
     );
   }
 
-  void _sendKeepalivePing() {
+  void _sendKeepalivePing({Duration timeout = keepalivePongTimeout}) {
     if (status != ConnectionStatus.connected || _channel == null) return;
-    _pongTimeoutTimer?.cancel();
-    _pongTimeoutTimer = Timer(keepalivePongTimeout, _onKeepaliveTimeout);
+    final candidateDeadline = DateTime.now().add(timeout);
+    final currentDeadline = _pongDeadline;
+    if (!(_pongTimeoutTimer?.isActive ?? false) ||
+        currentDeadline == null ||
+        candidateDeadline.isBefore(currentDeadline)) {
+      _pongTimeoutTimer?.cancel();
+      _pongDeadline = candidateDeadline;
+      _pongTimeoutTimer = Timer(timeout, _onKeepaliveTimeout);
+    }
     unawaited(sendRpc({'type': 'ping'}));
   }
 
   void _onKeepaliveTimeout() {
     if (_manualDisconnect || status != ConnectionStatus.connected) return;
+    final epoch = _connectEpoch;
     debugPrint('HippoClient: keepalive pong timed out; reconnecting');
-    unawaited(_closeTransportOnly(preserveData: true));
+    unawaited(_closeTransportOnly(preserveData: true, expectedEpoch: epoch));
     _handleUnexpectedDisconnect(
       'Connection timed out',
       notifReason: 'Workstation timed out',
@@ -1058,20 +1146,25 @@ class HippoClient extends ChangeNotifier {
     );
   }
 
-  Future<void> _closeTransportOnly({bool preserveData = false}) async {
+  Future<void> _closeTransportOnly({
+    bool preserveData = false,
+    int? expectedEpoch,
+  }) async {
+    if (expectedEpoch != null && expectedEpoch != _connectEpoch) return;
     _handshakeTimer?.cancel();
     _handshakeTimer = null;
     _streamNotifyTimer?.cancel();
     _streamNotifyTimer = null;
     _cancelBackgroundTimers();
-    await _sub?.cancel();
+    final sub = _sub;
     _sub = null;
-    await _channel?.sink.close();
+    final ch = _channel;
     _channel = null;
     _cipher = null;
     _pendingHandshake = null;
     _pendingRelayInitJson = null;
     _sendChain = Future<void>.value();
+    _failPendingProxyRequests('Connection closed');
     if (!preserveData) {
       quotas = [];
       quotasLoading = false;
@@ -1080,12 +1173,27 @@ class HippoClient extends ChangeNotifier {
       daemonVersion = null;
       adapters = [];
     }
-    status = ConnectionStatus.disconnected;
+    if (expectedEpoch == null || expectedEpoch == _connectEpoch) {
+      status = ConnectionStatus.disconnected;
+    }
+    if (sub != null) {
+      await sub
+          .cancel()
+          .timeout(const Duration(seconds: 1), onTimeout: () {})
+          .catchError((_) {});
+    }
+    if (ch != null) {
+      await ch.sink
+          .close()
+          .timeout(const Duration(seconds: 1), onTimeout: () {})
+          .catchError((_) {});
+    }
   }
 
   Future<void> disconnect() async {
     _manualDisconnect = true;
     _connectEpoch += 1;
+    _connectStartedAt = null;
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
     _reconnectAttempts = 0;
@@ -1095,8 +1203,8 @@ class HippoClient extends ChangeNotifier {
     _emitDomains(connection: true, quota: true, chat: true);
   }
 
-  Future<void> _onRawMessage(dynamic raw) async {
-    if (raw is! String) return;
+  Future<void> _onRawMessage(dynamic raw, int epoch) async {
+    if (raw is! String || epoch != _connectEpoch || _manualDisconnect) return;
     try {
       final map = jsonDecode(raw) as Map<String, dynamic>;
 
@@ -1114,12 +1222,18 @@ class HippoClient extends ChangeNotifier {
               kp != null &&
               _clientId != null) {
             final clientPkBytes = (await kp.extractPublicKey()).bytes;
+            if (epoch != _connectEpoch || _manualDisconnect || _channel != ch) {
+              return;
+            }
             final sigB64 = await signRelayClientAuth(
               hostId: host.hostId,
               clientId: _clientId!,
               clientEdKeyPair: kp,
               nonceB64: nonceB64,
             );
+            if (epoch != _connectEpoch || _manualDisconnect || _channel != ch) {
+              return;
+            }
             ch.sink.add(
               jsonEncode({
                 'type': 'register_client',
@@ -1145,9 +1259,8 @@ class HippoClient extends ChangeNotifier {
           return;
         }
         if (type == 'peer_offline') {
-          final epochBefore = _connectEpoch;
-          await _closeTransportOnly(preserveData: true);
-          if (epochBefore != _connectEpoch || _manualDisconnect) return;
+          await _closeTransportOnly(preserveData: true, expectedEpoch: epoch);
+          if (epoch != _connectEpoch || _manualDisconnect) return;
           _handleUnexpectedDisconnect(
             'Desktop host offline on relay',
             notifReason: 'Desktop host went offline on relay',
@@ -1160,7 +1273,12 @@ class HippoClient extends ChangeNotifier {
           final inner =
               jsonDecode(map['payload_json'] as String) as Map<String, dynamic>;
           if (kind == 'handshake_ack' && _pendingHandshake != null) {
-            _cipher = await finishClientHandshake(_pendingHandshake!, inner);
+            final cipher = await finishClientHandshake(
+              _pendingHandshake!,
+              inner,
+            );
+            if (epoch != _connectEpoch || _manualDisconnect) return;
+            _cipher = cipher;
             _pendingHandshake = null;
             _handshakeTimer?.cancel();
             await _onSessionReady();
@@ -1178,12 +1296,16 @@ class HippoClient extends ChangeNotifier {
 
       final kind = map['kind'] as String?;
       if (kind == 'handshake_ack' && _pendingHandshake != null) {
-        _cipher = await finishClientHandshake(_pendingHandshake!, map);
+        final cipher = await finishClientHandshake(_pendingHandshake!, map);
+        if (epoch != _connectEpoch || _manualDisconnect) return;
+        _cipher = cipher;
         _pendingHandshake = null;
         _handshakeTimer?.cancel();
         await _onSessionReady();
       } else if (kind == 'rejected') {
-        _handshakeTimer?.cancel();
+        await _closeTransportOnly(preserveData: true, expectedEpoch: epoch);
+        if (epoch != _connectEpoch || _manualDisconnect) return;
+        _connectStartedAt = null;
         status = ConnectionStatus.disconnected;
         _setStatusMessage('Rejected: ${map['reason']}', isError: true);
         _notifyConnectionBroken('Connection rejected: ${map['reason']}');
@@ -1192,15 +1314,19 @@ class HippoClient extends ChangeNotifier {
         await _decryptAndDispatch(EncryptedFrame.fromJson(map));
       }
     } catch (e) {
-      _handshakeTimer?.cancel();
-      status = ConnectionStatus.offline;
-      _setStatusMessage('Handshake/protocol error: $e', isError: true);
-      _notifyConnectionBroken('Protocol error: $e');
-      _emitDomains(connection: true);
+      if (epoch != _connectEpoch || _manualDisconnect) return;
+      await _closeTransportOnly(preserveData: true, expectedEpoch: epoch);
+      if (epoch != _connectEpoch || _manualDisconnect) return;
+      _handleUnexpectedDisconnect(
+        'Handshake/protocol error: $e',
+        notifReason: 'Protocol error: $e',
+        offline: true,
+      );
     }
   }
 
   Future<void> _onSessionReady() async {
+    _connectStartedAt = null;
     status = ConnectionStatus.connected;
     quotasLoading = quotas.isEmpty;
     workspacesLoading = workspaces.isEmpty;
@@ -1246,21 +1372,39 @@ class HippoClient extends ChangeNotifier {
     final c = _cipher;
     final ch = _channel;
     final host = pairedHost;
+    final epoch = _connectEpoch;
     if (c == null || ch == null || host == null) return;
 
     final frame = await c.encrypt(utf8.encode(jsonEncode(msg)));
-    if (_isRelay) {
-      ch.sink.add(
-        jsonEncode({
-          'type': 'route',
-          'host_id': host.hostId,
-          'client_id': _clientId!,
-          'kind': 'encrypted_frame',
-          'payload_json': jsonEncode(frame.toJson()),
-        }),
-      );
-    } else {
-      ch.sink.add(jsonEncode({'kind': 'frame', ...frame.toJson()}));
+    if (epoch != _connectEpoch || _channel != ch || _cipher != c) return;
+    try {
+      if (_isRelay) {
+        ch.sink.add(
+          jsonEncode({
+            'type': 'route',
+            'host_id': host.hostId,
+            'client_id': _clientId!,
+            'kind': 'encrypted_frame',
+            'payload_json': jsonEncode(frame.toJson()),
+          }),
+        );
+      } else {
+        ch.sink.add(jsonEncode({'kind': 'frame', ...frame.toJson()}));
+      }
+    } catch (e) {
+      debugPrint('HippoClient: socket write failed ($e)');
+      if (epoch == _connectEpoch &&
+          !_manualDisconnect &&
+          status == ConnectionStatus.connected) {
+        unawaited(
+          _closeTransportOnly(preserveData: true, expectedEpoch: epoch),
+        );
+        _handleUnexpectedDisconnect(
+          'Socket write failed: $e',
+          notifReason: 'Workstation connection lost',
+          offline: false,
+        );
+      }
     }
   }
 
@@ -1290,6 +1434,7 @@ class HippoClient extends ChangeNotifier {
       case 'pong':
         _pongTimeoutTimer?.cancel();
         _pongTimeoutTimer = null;
+        _pongDeadline = null;
         break;
       case 'desktop_task_finished':
         if (desktopTaskAlertsEnabled) {
