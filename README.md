@@ -25,6 +25,10 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="GPL-3.0 license" /></a>
 </p>
 
+<p align="center">
+  <a href="https://www.producthunt.com/products/hippo-3?embed=true&amp;utm_source=badge-featured&amp;utm_medium=badge&amp;utm_campaign=badge-hippo-5" target="_blank" rel="noopener noreferrer"><img alt="HippO - Your workstation's AI coding agents, in your pocket | Product Hunt" width="250" height="54" src="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1346975&amp;theme=light&amp;t=1797081810927"></a>
+</p>
+
 HippO is a self-hosted, end-to-end encrypted pocket agent powered by a local
 Rust daemon and Flutter mobile app. Prompt **Antigravity (`agy`)**, **Claude
 Code (`claude`)**, **OpenAI Codex (`codex`)**, and **OpenCode (`opencode`)**
@@ -90,16 +94,28 @@ workspace jail.
 
 ## Your agents, in your pocket
 
-| Feature                    | What you can do                                                                                                                                                                                   |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **AI CLI runners**         | Stream **Antigravity (`agy`)**, **Claude Code**, **OpenAI Codex**, and **OpenCode** with persistent multi-turn history, image &amp; file prompt attachments, and automatic reconnect replay.      |
-| **Live quotas**            | Track 5-hour and weekly buckets, all-time per-project OpenCode usage, local token/request logs, 429 rate-limit detection, custom budgets, and reset alerts.                                       |
-| **Safety &amp; approvals** | Run in **Read-Only**, **Ask Before Write**, or **YOLO** mode, with stacked approval popups and optional biometric confirmation before edits land.                                                 |
-| **E2EE browser preview**   | Tunnel workstation dev servers (`localhost:<port>`) over E2EE with port discovery, desktop/mobile viewport toggle, floating DOM inspector, live console/JS REPL, and screenshot-to-chat feedback. |
-| **Code &amp; git diffs**   | Browse allowlisted repos, inspect syntax-highlighted files, preview rendered `.md` Markdown, review uncommitted diffs &amp; commit history, and make safe SHA-checked edits.                      |
-| **Off-LAN access**         | Connect directly over LAN, Tailscale, or built-in Cloudflare quick tunnels (`wss://`), or route through a self-hosted `hippo-relay`.                                                              |
-| **Themes**                 | Switch between **White (Light)**, **Dark**, and **Auto**, with four accent presets (**Slate Teal**, **Monochrome**, **Cobalt**, **Amber**).                                                       |
-| **End-to-end encrypted**   | `Ed25519` device identities, ephemeral `X25519` + `HKDF-SHA256` handshake, and `ChaCha20-Poly1305` frames with monotonic nonces.                                                                  |
+| Feature                    | What you can do                                                                                                                                                                                                                                          |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **AI CLI runners**         | Stream **Antigravity (`agy`)**, **Claude Code**, **OpenAI Codex**, and **OpenCode** with persistent multi-turn history, prompt queuing, image &amp; file attachments, auto-resume on quota reset, and reconnect replay.                                  |
+| **Live quotas**            | Track 5-hour and weekly buckets, all-time per-project OpenCode usage, local token/request logs, 429 rate-limit detection, custom budgets, and reset alerts.                                                                                              |
+| **Safety &amp; approvals** | Run in **Read-Only**, **Ask Before Write**, or **YOLO** (default) mode, with stacked approval popups and optional biometric confirmation before edits land.                                                                                              |
+| **E2EE browser preview**   | Tunnel workstation dev servers (`localhost:<port>`) over E2EE with port discovery, desktop/mobile viewport toggle, floating DOM inspector, live console/JS REPL, and screenshot-to-chat feedback.                                                        |
+| **Code &amp; git diffs**   | Browse allowlisted repos (with your last opened workspace remembered), inspect syntax-highlighted code, media (image/video), and rendered `.md` files up to a configurable 16–128 MB limit, review git diffs/history, and download or edit files safely. |
+| **Off-LAN access**         | Connect directly over LAN, Tailscale, or built-in Cloudflare quick tunnels (`wss://`), or route through a self-hosted `hippo-relay`.                                                                                                                     |
+| **Themes**                 | Switch between **White (Light)**, **Dark**, and **Auto**, with four accent presets (**Slate Teal**, **Monochrome**, **Cobalt**, **Amber**).                                                                                                              |
+| **End-to-end encrypted**   | `Ed25519` device identities, ephemeral `X25519` + `HKDF-SHA256` handshake, and `ChaCha20-Poly1305` frames with monotonic nonces.                                                                                                                         |
+
+## What's new in v2.1.1
+
+- **Auto-resume on quota reset**: Toggle **Auto-resume on quota reset** in Settings to automatically continue rate-limited tasks and dispatch queued prompts once quota restores, with a live countdown banner and **Cancel** action in the Prompt tab.
+- **Configurable file read limit (16 MB default)**: Raised the default text and binary file read limit from 512 KB to 16 MB (and WebSocket frames to 192 MB), with 1–128 MB presets and custom input in Settings.
+- **Persistent workspace &amp; YOLO default**: Remembers your last opened workspace across restarts and new workspace registrations, orders the scrollable workspace picker by recent activity, truncates long navbar workspace names cleanly, and defaults new sessions to **YOLO** mode.
+- **Connectivity &amp; tunnel stability**: Fixed `rustls` crypto provider panics in Cloudflare tunnel probing/relay loops, added 30s WebSocket keepalive pings, increased handshake timeout to 10s, and fixed reconnect/teardown races.
+
+## What's new in v2.1.0
+
+- **Media viewer, file downloads &amp; queue controls**: Inspect images and videos inline in the Code tab, download workspace files from file/viewer menus, and collapse the prompt queue while keeping the next queued item visible.
+- **Windows &amp; session history upgrades**: Silent Windows background service &amp; CLI shim discovery, Claude Code previous session history import, Windows Claude quota BOM fix, and Android screen-off wake/Wi-Fi lock stability.
 
 ## What's new in v2.0.0
 
@@ -124,7 +140,7 @@ Requires `git` and at least one supported CLI (`agy`, `claude`, `codex`, or `ope
 | Platform                 | Installation                                                                                                                                                                                                                                                                                                                                                                                                             |
 | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | **Linux &amp; macOS**    | `curl -fsSL https://raw.githubusercontent.com/adhwaithAS/hippo/main/install.sh \| bash` or [hippo-linux-x86_64.tar.gz](https://github.com/adhwaithAS/hippo/releases/latest/download/hippo-linux-x86_64.tar.gz)                                                                                                                                                                                                           |
-| **Debian / Ubuntu**      | Download [hippo_2.0.0_amd64.deb](https://github.com/adhwaithAS/hippo/releases/latest/download/hippo_2.0.0_amd64.deb) and run `sudo dpkg -i hippo_2.0.0_amd64.deb`                                                                                                                                                                                                                                                        |
+| **Debian / Ubuntu**      | Download [hippo_2.1.1_amd64.deb](https://github.com/adhwaithAS/hippo/releases/latest/download/hippo_2.1.1_amd64.deb) and run `sudo dpkg -i hippo_2.1.1_amd64.deb`                                                                                                                                                                                                                                                        |
 | **Windows (PowerShell)** | `irm https://raw.githubusercontent.com/adhwaithAS/hippo/main/install.ps1 \| iex` or [hippo-windows-x86_64.zip](https://github.com/adhwaithAS/hippo/releases/latest/download/hippo-windows-x86_64.zip)                                                                                                                                                                                                                    |
 | **Mobile (Android)**     | [hippo-app-arm64-v8a.apk](https://github.com/adhwaithAS/hippo/releases/latest/download/hippo-app-arm64-v8a.apk) (also [armeabi-v7a](https://github.com/adhwaithAS/hippo/releases/latest/download/hippo-app-armeabi-v7a.apk), [x86_64](https://github.com/adhwaithAS/hippo/releases/latest/download/hippo-app-x86_64.apk), [SHA256SUMS.txt](https://github.com/adhwaithAS/hippo/releases/latest/download/SHA256SUMS.txt)) |
 | **From source**          | Daemon: `cargo build --release -p hippo-daemon` · Mobile (Android / iOS): `cd mobile && flutter run`                                                                                                                                                                                                                                                                                                                     |
