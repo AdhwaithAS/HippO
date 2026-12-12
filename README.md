@@ -112,27 +112,6 @@ workspace jail.
 - **Persistent workspace &amp; YOLO default**: Remembers your last opened workspace across restarts and new workspace registrations, orders the scrollable workspace picker by recent activity, truncates long navbar workspace names cleanly, and defaults new sessions to **YOLO** mode.
 - **Connectivity &amp; tunnel stability**: Fixed `rustls` crypto provider panics in Cloudflare tunnel probing/relay loops, added 30s WebSocket keepalive pings, increased handshake timeout to 10s, and fixed reconnect/teardown races.
 
-## What's new in v2.1.0
-
-- **Media viewer, file downloads &amp; queue controls**: Inspect images and videos inline in the Code tab, download workspace files from file/viewer menus, and collapse the prompt queue while keeping the next queued item visible.
-- **Windows &amp; session history upgrades**: Silent Windows background service &amp; CLI shim discovery, Claude Code previous session history import, Windows Claude quota BOM fix, and Android screen-off wake/Wi-Fi lock stability.
-
-## What's new in v2.0.0
-
-- **E2EE Localhost Browser &amp; Visual Feedback**: Tunnel workstation dev ports (`localhost:<port>`) over ChaCha20-Poly1305 with automatic port discovery, desktop/mobile viewport switching, a floating DOM element inspector, live Console &amp; JS REPL sheet, collapsible toolbars, click-to-capture screenshots, and choosing a new or existing chat session on send.
-- **Stacked Direct Approval Popups**: Approve or deny tool/command requests from a floating approval overlay across tabs without losing context.
-- **Claude Code Live 5h &amp; Weekly Quotas**: Auto-configures Claude Code's official `statusLine` hook on daemon startup to display exact 5h &amp; weekly limits, alongside dedicated Claude and Codex logos.
-- **Version-Policy Update Gate**: Checks `version-policy.json` on startup, resume, and connect (failing open when offline) with optional vs. forced update rules for the mobile app and copyable `hippo update` guidance for the workstation daemon.
-- **Polish &amp; Reliability**: Fixed Android `FlutterEngineCache` reopen crash, fixed port picker controller disposal, added initial connection loading states, bottom-tab haptic feedback, and renamed **Auto-Safe** to **YOLO**.
-
-## What's new in v1.1
-
-- **Prompt attachments**: Upload up to 4 images (auto-compressed) and up to 4 files (`.md`, logs, code, PDF, up to 2 MB each) directly from the prompt composer.
-- **Markdown viewer**: Toggle formatted `.md` / `.markdown` preview inside the mobile Code browser.
-- **Per-project OpenCode usage &amp; Set Limit UI**: View full all-time OpenCode requests/tokens for the active project, updated OpenCode &amp; DeepSeek adapter logos, and a preset-driven Set Quota Limit sheet.
-- **Better in-app errors &amp; Android stability**: Dismissible error banner with full copyable details dialog, updated HippO app &amp; adaptive launcher icon, and fixed Android RAM-kill reopen crash.
-- **Daemon &amp; installer upgrades**: Added `hippo service restart`, prevented false-positive `cloudflared` tunnel restarts across networks, resolved Windows `.cmd` shims, and auto-installed `cloudflared` + optional TCP `7749` firewall rules.
-
 ## Install
 
 Requires `git` and at least one supported CLI (`agy`, `claude`, `codex`, or `opencode`) signed in on your workstation.
