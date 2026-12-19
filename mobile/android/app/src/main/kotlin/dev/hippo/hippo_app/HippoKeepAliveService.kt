@@ -16,13 +16,32 @@ class HippoKeepAliveService : Service() {
         private const val ACTION_START = "dev.hippo.hippo_app.action.START_KEEP_ALIVE"
         private const val ACTION_STOP = "dev.hippo.hippo_app.action.STOP_KEEP_ALIVE"
         private const val EXTRA_STATUS_TEXT = "status_text"
+        private const val PREFS_NAME = "hippo_keepalive"
+        private const val KEY_ENABLED = "enabled"
 
         @Volatile
         var isRunning: Boolean = false
             private set
 
+        fun isEnabled(context: Context): Boolean {
+            return context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_ENABLED, false)
+        }
+
+        private fun setEnabled(context: Context, enabled: Boolean) {
+            try {
+                context.applicationContext
+                    .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putBoolean(KEY_ENABLED, enabled)
+                    .apply()
+            } catch (_: Throwable) {}
+        }
+
         fun start(context: Context, statusText: String? = null) {
             val appCtx = context.applicationContext
+            setEnabled(appCtx, true)
             if (!statusText.isNullOrBlank()) {
                 QuotaOdometerNotifier.setStatusText(statusText)
             }
@@ -41,6 +60,7 @@ class HippoKeepAliveService : Service() {
 
         fun stop(context: Context) {
             val appCtx = context.applicationContext
+            setEnabled(appCtx, false)
             isRunning = false
             appCtx.stopService(Intent(appCtx, HippoKeepAliveService::class.java))
         }

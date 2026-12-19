@@ -50,7 +50,17 @@ abstract class ResetAlertScheduler {
   Future<void> clearPersistentFiveHourQuota();
 }
 
-class LocalResetAlertScheduler implements ResetAlertScheduler {
+/// Optional capabilities for schedulers that can keep quota reset work alive
+/// while the Flutter UI is closed. Kept separate so lightweight test fakes of
+/// [ResetAlertScheduler] do not need to implement OS-specific scheduling.
+abstract class QuotaLifecycleScheduler {
+  Future<void> cancelResetAlerts();
+  Future<void> requestExactAlarmPermission();
+  Future<void> scheduleQuotaRefresh(DateTime? resetAt);
+}
+
+class LocalResetAlertScheduler
+    implements ResetAlertScheduler, QuotaLifecycleScheduler {
   static const MethodChannel _quotaChannel = MethodChannel(
     'dev.hippo.hippo_app/quota_notification',
   );
@@ -62,6 +72,25 @@ class LocalResetAlertScheduler implements ResetAlertScheduler {
   final FlutterLocalNotificationsPlugin _plugin =
       FlutterLocalNotificationsPlugin();
   bool _initialized = false;
+
+  AndroidFlutterLocalNotificationsPlugin? get _androidImpl => _plugin
+      .resolvePlatformSpecificImplementation<
+        AndroidFlutterLocalNotificationsPlugin
+      >();
+
+  Future<AndroidScheduleMode> _resetScheduleMode() async {
+    if (defaultTargetPlatform != TargetPlatform.android) {
+      return AndroidScheduleMode.inexactAllowWhileIdle;
+    }
+    try {
+      final canExact =
+          await _androidImpl?.canScheduleExactNotifications() ?? false;
+      if (canExact) return AndroidScheduleMode.exactAllowWhileIdle;
+    } catch (_) {
+      // Fall back to an inexact alarm when the OS cannot report the state.
+    }
+    return AndroidScheduleMode.inexactAllowWhileIdle;
+  }
 
   @override
   Future<void> init() async {
@@ -160,10 +189,11 @@ class LocalResetAlertScheduler implements ResetAlertScheduler {
     }
     final id = provider.hashCode & 0x7fffffff;
     try {
+      final scheduleMode = await _resetScheduleMode();
       await _plugin.zonedSchedule(
         id: id,
         title: '$displayName quota reset',
-        body: 'A fresh quota window is open on your workstation.',
+        body: 'The 5-hour window has reset. Open HippO to refresh the limits.',
         scheduledDate: tz.TZDateTime.from(resetAt.toUtc(), tz.UTC),
         notificationDetails: const NotificationDetails(
           android: AndroidNotificationDetails(
@@ -171,13 +201,57 @@ class LocalResetAlertScheduler implements ResetAlertScheduler {
             'Quota Resets',
             channelDescription: 'Alerts when AI tool quota windows reset',
             importance: Importance.defaultImportance,
+            category: AndroidNotificationCategory.reminder,
           ),
           iOS: DarwinNotificationDetails(),
         ),
-        androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+        androidScheduleMode: scheduleMode,
       );
     } catch (_) {
       // Ignore scheduling failures when OS permission is not granted.
+    }
+  }
+
+  @override
+  Future<void> cancelResetAlerts() async {
+    if (!_initialized) return;
+    try {
+      await _plugin.cancelAllPendingNotifications();
+    } catch (_) {
+      // Ignore failures in unsupported environments.
+    }
+  }
+
+  @override
+  Future<void> requestExactAlarmPermission() async {
+    if (!_initialized || defaultTargetPlatform != TargetPlatform.android) {
+      return;
+    }
+    try {
+      final impl = _androidImpl;
+      if (impl == null) return;
+      final canExact = await impl.canScheduleExactNotifications() ?? false;
+      if (!canExact) {
+        await impl.requestExactAlarmsPermission();
+      }
+    } catch (_) {
+      // Fall back to inexact alarms if the OS does not support exact ones.
+    }
+  }
+
+  @override
+  Future<void> scheduleQuotaRefresh(DateTime? resetAt) async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      if (resetAt == null) {
+        await _quotaChannel.invokeMethod('cancelQuotaRefresh');
+      } else {
+        await _quotaChannel.invokeMethod('scheduleQuotaRefresh', {
+          'triggerAtMillis': resetAt.millisecondsSinceEpoch,
+        });
+      }
+    } catch (_) {
+      // Native alarm scheduling is best-effort; Dart timers remain as fallback.
     }
   }
 

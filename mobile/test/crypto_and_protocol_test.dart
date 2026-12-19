@@ -531,6 +531,68 @@ void main() {
     },
   );
 
+  test(
+    'restores cached quotas and catches up reset alerts missed while away',
+    () async {
+      final kv = InMemoryKvStore();
+      final resetAt = DateTime.now().subtract(const Duration(hours: 1));
+      await kv.write(
+        'hippo_quota_snapshot',
+        jsonEncode({
+          'saved_at': resetAt.toUtc().toIso8601String(),
+          'quotas': [
+            {
+              'provider': 'agy:gemini-5h',
+              'display_name': 'Antigravity Gemini • 5h Limit',
+              'remaining_percent': 0.0,
+              'used_requests_window': 50,
+              'estimated_tokens_window': 500000,
+              'reset_at': resetAt.toUtc().toIso8601String(),
+              'confidence': 'exact',
+              'source_note': '',
+            },
+          ],
+        }),
+      );
+
+      final alerts = NoopAlerts();
+      final client = HippoClient(
+        store: kv,
+        alerts: alerts,
+        biometrics: AllowBiometrics(),
+      );
+      await client.init();
+      await Future<void>.delayed(Duration.zero);
+
+      expect(client.quotas, hasLength(1));
+      expect(client.quotas.first.remainingPercent, 100);
+      expect(client.quotas.first.resetAt, isNull);
+      expect(
+        alerts.events.any(
+          (e) => e.title.contains('Gemini') && e.title.contains('restored'),
+        ),
+        isTrue,
+      );
+      // The stale exhausted window is cleared in cache so it is not re-notified.
+      final cached = await kv.read('hippo_quota_snapshot');
+      expect(cached, isNotNull);
+      expect(cached, contains('"reset_at":null'));
+
+      final secondAlerts = NoopAlerts();
+      final secondClient = HippoClient(
+        store: kv,
+        alerts: secondAlerts,
+        biometrics: AllowBiometrics(),
+      );
+      await secondClient.init();
+      await Future<void>.delayed(Duration.zero);
+      expect(
+        secondAlerts.events.any((e) => e.title.contains('restored')),
+        isFalse,
+      );
+    },
+  );
+
   test('ignores loopback URLs and updates remote/relay endpoints', () async {
     expect(HippoClient.isLoopbackUrl('ws://127.0.0.1:7749/ws'), isTrue);
     expect(HippoClient.isLoopbackUrl('ws://localhost:7749/ws'), isTrue);

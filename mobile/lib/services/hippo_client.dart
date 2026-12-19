@@ -122,6 +122,10 @@ class HippoClient extends ChangeNotifier {
   static const int _connectionBrokenNotifId = 5006;
   static const int maxPinnedConversations = 3;
   static const Duration quotaPollInterval = Duration(minutes: 5);
+  static const Duration quotaResetGrace = Duration(seconds: 30);
+  static const Duration quotaResetCatchUpWindow = Duration(hours: 48);
+  static const String _quotaSnapshotKey = 'hippo_quota_snapshot';
+  static const String _quotaResetNotifiedKey = 'hippo_quota_reset_notified';
   static const Duration keepalivePingInterval = Duration(seconds: 45);
   static const Duration keepalivePongTimeout = Duration(seconds: 15);
   static const Duration resumePongTimeout = Duration(seconds: 4);
@@ -349,7 +353,15 @@ class HippoClient extends ChangeNotifier {
   Timer? _pongTimeoutTimer;
   Timer? _reconnectTimer;
   Timer? _quotaRestoreTimer;
+  Timer? _quotaResetRefreshTimer;
+  Timer? _fiveHourRefreshTimer;
   final Set<String> _exhaustedQuotaAdapters = {};
+  final Map<String, String> _notifiedQuotaResets = {};
+
+  QuotaLifecycleScheduler? get _quotaLifecycle =>
+      _alerts is QuotaLifecycleScheduler
+      ? _alerts as QuotaLifecycleScheduler
+      : null;
   SessionCipher? _cipher;
   PendingClientHandshake? _pendingHandshake;
   Map<String, dynamic>? _pendingRelayInitJson;
@@ -364,6 +376,7 @@ class HippoClient extends ChangeNotifier {
   DateTime? _pongDeadline;
   bool _notifiedConnectionLost = false;
   DateTime? _lastQuotaPollAt;
+  bool _backgroundTimersActive = false;
 
   HippoClient({
     KeyValueStore? store,
@@ -386,6 +399,8 @@ class HippoClient extends ChangeNotifier {
     _cancelBackgroundTimers();
     _reconnectTimer?.cancel();
     _quotaRestoreTimer?.cancel();
+    _quotaResetRefreshTimer?.cancel();
+    _fiveHourRefreshTimer?.cancel();
     connectionNotifier.dispose();
     quotaNotifier.dispose();
     chatNotifier.dispose();
@@ -576,8 +591,12 @@ class HippoClient extends ChangeNotifier {
         await _kv.delete('hippo_paired_host');
       }
     }
+    await _restoreQuotaSnapshot();
+    await _loadNotifiedQuotaResets();
+    unawaited(_checkElapsedQuotaResets());
+    unawaited(syncFiveHourNotification());
     unawaited(_syncBackgroundWorker());
-    _emitDomains(connection: true);
+    _emitDomains(connection: true, quota: true);
   }
 
   void _setLastSelectedWorkspace(String workspaceId) {
@@ -636,6 +655,7 @@ class HippoClient extends ChangeNotifier {
     _emitDomains(connection: true);
     if (enabled) {
       await _alerts.ensurePermissions();
+      await _quotaLifecycle?.requestExactAlarmPermission();
       for (final q in quotas) {
         if (q.resetAt != null) {
           await _alerts.scheduleResetAlert(
@@ -645,6 +665,8 @@ class HippoClient extends ChangeNotifier {
           );
         }
       }
+    } else {
+      await _quotaLifecycle?.cancelResetAlerts();
     }
   }
 
@@ -746,9 +768,16 @@ class HippoClient extends ChangeNotifier {
     }
   }
 
+  void onAppPaused() {
+    unawaited(_persistQuotaSnapshot());
+    unawaited(_syncBackgroundWorker());
+  }
+
   void onAppResumed() {
     unawaited(_syncBackgroundWorker());
     if (pairedHost == null || _manualDisconnect) return;
+    unawaited(_checkElapsedQuotaResets());
+    unawaited(syncFiveHourNotification());
     if (status == ConnectionStatus.connecting) {
       final started = _connectStartedAt;
       if (started != null &&
@@ -836,6 +865,13 @@ class HippoClient extends ChangeNotifier {
     previewPortsLoading = false;
     _failPendingProxyRequests('Session cleared');
     _lastFiveHourSig = null;
+    _quotaResetRefreshTimer?.cancel();
+    _quotaResetRefreshTimer = null;
+    _notifiedQuotaResets.clear();
+    await _kv.delete(_quotaSnapshotKey);
+    await _kv.delete(_quotaResetNotifiedKey);
+    await _quotaLifecycle?.scheduleQuotaRefresh(null);
+    await _quotaLifecycle?.cancelResetAlerts();
     await _alerts.clearPersistentFiveHourQuota();
     await _alerts.clearEventNotification(_connectionBrokenNotifId);
     _emitDomains(
@@ -1235,6 +1271,7 @@ class HippoClient extends ChangeNotifier {
   }
 
   void _cancelBackgroundTimers() {
+    _backgroundTimersActive = false;
     _quotaPollTimer?.cancel();
     _quotaPollTimer = null;
     _pingTimer?.cancel();
@@ -1242,10 +1279,15 @@ class HippoClient extends ChangeNotifier {
     _pongTimeoutTimer?.cancel();
     _pongTimeoutTimer = null;
     _pongDeadline = null;
+    _fiveHourRefreshTimer?.cancel();
+    _fiveHourRefreshTimer = null;
+    _quotaResetRefreshTimer?.cancel();
+    _quotaResetRefreshTimer = null;
   }
 
   void _startBackgroundTimers() {
     _cancelBackgroundTimers();
+    _backgroundTimersActive = true;
     _pingTimer = Timer.periodic(
       keepalivePingInterval,
       (_) => _sendKeepalivePing(),
@@ -1254,6 +1296,14 @@ class HippoClient extends ChangeNotifier {
       quotaPollInterval,
       (_) => _pollQuotasIfConnected(),
     );
+    unawaited(_scheduleQuotaResetRefresh());
+    // Keep the ongoing quota notification countdown fresh while the engine is
+    // alive in the background (including when the app UI is closed).
+    _fiveHourRefreshTimer = Timer.periodic(const Duration(minutes: 1), (_) {
+      if (persistentFiveHourNotificationEnabled && quotas.isNotEmpty) {
+        unawaited(syncFiveHourNotification());
+      }
+    });
   }
 
   void _sendKeepalivePing({Duration timeout = keepalivePongTimeout}) {
@@ -1291,6 +1341,172 @@ class HippoClient extends ChangeNotifier {
     if (status != ConnectionStatus.connected || _channel == null) return;
     _lastQuotaPollAt = DateTime.now();
     unawaited(requestQuotas());
+  }
+
+  Future<void> _persistQuotaSnapshot() async {
+    if (quotas.isEmpty) return;
+    try {
+      await _kv.write(
+        _quotaSnapshotKey,
+        jsonEncode({
+          'saved_at': DateTime.now().toUtc().toIso8601String(),
+          'quotas': quotas.map((q) => q.toJson()).toList(),
+        }),
+      );
+    } catch (e) {
+      debugPrint('HippoClient: failed to persist quota snapshot: $e');
+    }
+  }
+
+  Future<void> _restoreQuotaSnapshot() async {
+    try {
+      final raw = await _kv.read(_quotaSnapshotKey);
+      if (raw == null || raw.isEmpty) return;
+      final map = jsonDecode(raw) as Map<String, dynamic>;
+      final restored = (map['quotas'] as List? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(QuotaStatus.fromJson)
+          .toList();
+      if (restored.isEmpty) return;
+      quotas = restored;
+      if (quotaResetAlertsEnabled) {
+        for (final q in quotas) {
+          final reset = q.resetAt;
+          if (reset != null) {
+            unawaited(
+              _alerts.scheduleResetAlert(
+                provider: q.provider,
+                displayName: q.displayName,
+                resetAt: reset,
+              ),
+            );
+          }
+        }
+      }
+      _emitDomains(quota: true);
+    } catch (e) {
+      debugPrint('HippoClient: ignoring corrupt quota snapshot cache: $e');
+    }
+  }
+
+  Future<void> _loadNotifiedQuotaResets() async {
+    try {
+      final raw = await _kv.read(_quotaResetNotifiedKey);
+      if (raw == null || raw.isEmpty) return;
+      final map = jsonDecode(raw) as Map<String, dynamic>;
+      _notifiedQuotaResets
+        ..clear()
+        ..addEntries(
+          map.entries.map((e) => MapEntry(e.key, e.value.toString())),
+        );
+    } catch (_) {
+      _notifiedQuotaResets.clear();
+    }
+  }
+
+  Future<void> _saveNotifiedQuotaResets() async {
+    try {
+      await _kv.write(_quotaResetNotifiedKey, jsonEncode(_notifiedQuotaResets));
+    } catch (_) {}
+  }
+
+  Future<void> _checkElapsedQuotaResets() async {
+    if (quotas.isEmpty) return;
+    final now = DateTime.now();
+    var changed = false;
+    var notifiedChanged = false;
+    final updated = <QuotaStatus>[];
+    for (final q in quotas) {
+      final reset = q.resetAt;
+      if (reset == null) {
+        updated.add(q);
+        continue;
+      }
+      if (reset.add(quotaResetGrace).isAfter(now)) {
+        updated.add(q);
+        continue;
+      }
+
+      final rem = q.remainingPercent;
+      if (rem != null && rem > 5) {
+        // Snapshot already shows an active window; drop the stale reset time.
+        updated.add(q.copyWith(clearResetAt: true));
+        changed = true;
+        continue;
+      }
+
+      final resetIso = reset.toUtc().toIso8601String();
+      final elapsed = now.difference(reset);
+      final recentlyElapsed = elapsed <= quotaResetCatchUpWindow;
+      final alreadyNotified = _notifiedQuotaResets[q.provider] == resetIso;
+      if (recentlyElapsed && !alreadyNotified) {
+        _notifiedQuotaResets[q.provider] = resetIso;
+        notifiedChanged = true;
+        if (quotaResetAlertsEnabled) {
+          await _alerts.showEventNotification(
+            id: ('quota_restored:${q.provider}').hashCode,
+            title: '${_shortFiveHourLabel(q)} quota restored',
+            body:
+                'The quota window reset while HippO was away. Tap to refresh the latest limits.',
+          );
+        }
+      }
+
+      // The 5-hour window is fresh again; clear the stale exhausted display
+      // until the next snapshot from the workstation arrives.
+      updated.add(
+        q.copyWith(
+          remainingPercent: 100,
+          usedRequestsWindow: 0,
+          estimatedTokensWindow: 0,
+          clearResetAt: true,
+        ),
+      );
+      changed = true;
+    }
+
+    if (changed) {
+      quotas = updated;
+      _lastFiveHourSig = null;
+      _emitDomains(quota: true);
+      await _persistQuotaSnapshot();
+      await syncFiveHourNotification();
+    }
+    if (notifiedChanged) {
+      await _saveNotifiedQuotaResets();
+    }
+    await _scheduleQuotaResetRefresh();
+  }
+
+  Future<void> _scheduleQuotaResetRefresh() async {
+    _quotaResetRefreshTimer?.cancel();
+    _quotaResetRefreshTimer = null;
+    final now = DateTime.now();
+    DateTime? earliest;
+    for (final q in quotas) {
+      final reset = q.resetAt;
+      if (reset == null || !reset.isAfter(now)) continue;
+      if (earliest == null || reset.isBefore(earliest)) {
+        earliest = reset;
+      }
+    }
+    if (earliest == null) {
+      await _quotaLifecycle?.scheduleQuotaRefresh(null);
+      return;
+    }
+    await _quotaLifecycle?.scheduleQuotaRefresh(earliest);
+    if (!_backgroundTimersActive) return;
+    final wait = earliest.difference(now) + const Duration(seconds: 2);
+    if (wait > const Duration(days: 30)) return;
+    _quotaResetRefreshTimer = Timer(wait, () {
+      _quotaResetRefreshTimer = null;
+      unawaited(_checkElapsedQuotaResets());
+      if (status == ConnectionStatus.connected) {
+        unawaited(requestQuotas());
+      } else if (pairedHost != null && !_manualDisconnect) {
+        unawaited(connect(isAutoReconnect: true));
+      }
+    });
   }
 
   void _notifyConnectionBroken(String reason) {
@@ -1358,6 +1574,9 @@ class HippoClient extends ChangeNotifier {
     _reconnectTimer = null;
     _reconnectAttempts = 0;
     _notifiedConnectionLost = false;
+    _quotaResetRefreshTimer?.cancel();
+    _quotaResetRefreshTimer = null;
+    await _quotaLifecycle?.scheduleQuotaRefresh(null);
     await _closeTransportOnly();
     await _worker.stop();
     _emitDomains(connection: true, quota: true, chat: true);
@@ -1729,6 +1948,7 @@ class HippoClient extends ChangeNotifier {
             .map((e) => QuotaStatus.fromJson(e as Map<String, dynamic>))
             .toList();
         _handleQuotaSnapshotUpdated();
+        unawaited(_persistQuotaSnapshot());
         _emitDomains(quota: true);
         if (quotaResetAlertsEnabled) {
           unawaited(
@@ -1743,6 +1963,7 @@ class HippoClient extends ChangeNotifier {
             ]),
           );
         }
+        unawaited(_checkElapsedQuotaResets());
         unawaited(syncFiveHourNotification());
         break;
       case 'auto_resume_state':

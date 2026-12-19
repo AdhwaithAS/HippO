@@ -238,6 +238,19 @@ object HippoEngineHost {
                         )
                         result.success(null)
                     }
+                    "scheduleQuotaRefresh" -> {
+                        val triggerAtMillis = call.argument<Number>("triggerAtMillis")?.toLong()
+                        if (triggerAtMillis != null) {
+                            QuotaRefreshScheduler.schedule(appCtx, triggerAtMillis)
+                        } else {
+                            QuotaRefreshScheduler.cancel(appCtx)
+                        }
+                        result.success(null)
+                    }
+                    "cancelQuotaRefresh" -> {
+                        QuotaRefreshScheduler.cancel(appCtx)
+                        result.success(null)
+                    }
                     else -> result.notImplemented()
                 }
             }

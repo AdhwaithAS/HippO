@@ -138,6 +138,34 @@ class QuotaStatus {
     confidence: map['confidence'] as String? ?? 'estimated',
     sourceNote: map['source_note'] as String? ?? '',
   );
+
+  Map<String, dynamic> toJson() => {
+    'provider': provider,
+    'display_name': displayName,
+    'remaining_percent': remainingPercent,
+    'used_requests_window': usedRequestsWindow,
+    'estimated_tokens_window': estimatedTokensWindow,
+    'reset_at': resetAt?.toUtc().toIso8601String(),
+    'confidence': confidence,
+    'source_note': sourceNote,
+  };
+
+  QuotaStatus copyWith({
+    double? remainingPercent,
+    int? usedRequestsWindow,
+    int? estimatedTokensWindow,
+    DateTime? resetAt,
+    bool clearResetAt = false,
+  }) => QuotaStatus(
+    provider: provider,
+    displayName: displayName,
+    remainingPercent: remainingPercent ?? this.remainingPercent,
+    usedRequestsWindow: usedRequestsWindow ?? this.usedRequestsWindow,
+    estimatedTokensWindow: estimatedTokensWindow ?? this.estimatedTokensWindow,
+    resetAt: clearResetAt ? null : (resetAt ?? this.resetAt),
+    confidence: confidence,
+    sourceNote: sourceNote,
+  );
 }
 
 class PendingApproval {

@@ -133,6 +133,9 @@ class _HippoAppState extends State<HippoApp> with WidgetsBindingObserver {
       if (widget.enableAutoUpdateCheck) {
         unawaited(_checkUpdatesIfNeeded());
       }
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      widget.client.onAppPaused();
     }
   }
 
