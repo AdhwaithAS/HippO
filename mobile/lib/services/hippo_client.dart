@@ -200,6 +200,35 @@ class HippoClient extends ChangeNotifier {
   }
 
   static const String _lastWorkspaceKey = 'hippo_last_workspace_id';
+  static const String _toolOrderKey = 'hippo_tool_order';
+  static const List<String> defaultToolOrder = [
+    'agy',
+    'claude',
+    'claude-desktop',
+    'codex',
+    'opencode',
+  ];
+
+  List<String> toolOrder = List<String>.of(defaultToolOrder);
+
+  int toolOrderRank(String adapterOrProviderId) {
+    final baseId = adapterOrProviderId.split(':').first.trim().toLowerCase();
+    final idx = toolOrder.indexOf(baseId);
+    if (idx >= 0) return idx;
+    final defaultIdx = defaultToolOrder.indexOf(baseId);
+    return defaultIdx >= 0
+        ? toolOrder.length + defaultIdx
+        : toolOrder.length + defaultToolOrder.length;
+  }
+
+  List<AdapterInfo> get orderedAdapters {
+    final indexed = adapters.indexed.toList();
+    indexed.sort((a, b) {
+      final byRank = toolOrderRank(a.$2.id).compareTo(toolOrderRank(b.$2.id));
+      return byRank != 0 ? byRank : a.$1.compareTo(b.$1);
+    });
+    return [for (final entry in indexed) entry.$2];
+  }
 
   List<WorkspaceInfo> workspaces = [];
   String? selectedWorkspaceId;
@@ -459,6 +488,18 @@ class HippoClient extends ChangeNotifier {
     fileReadLimitMb = savedReadLimit != null
         ? savedReadLimit.clamp(minFileReadLimitMb, maxFileReadLimitMb)
         : defaultFileReadLimitMb;
+    final savedToolOrder = await _kv.read(_toolOrderKey);
+    if (savedToolOrder != null && savedToolOrder.isNotEmpty) {
+      try {
+        final decoded = (jsonDecode(savedToolOrder) as List)
+            .map((e) => e.toString().trim().toLowerCase())
+            .where((e) => e.isNotEmpty)
+            .toList();
+        toolOrder = _normalizeToolOrder(decoded);
+      } catch (_) {
+        toolOrder = List<String>.of(defaultToolOrder);
+      }
+    }
     final savedNotifProviders = await _kv.read('hippo_5h_notif_providers');
     if (savedNotifProviders != null && savedNotifProviders.isNotEmpty) {
       try {
@@ -727,6 +768,31 @@ class HippoClient extends ChangeNotifier {
     _emitDomains(chat: true);
     await sendRpc({'type': 'cancel_quota_resume', 'id': id});
   }
+
+  List<String> _normalizeToolOrder(List<String> raw) {
+    final seen = <String>{};
+    final next = <String>[];
+    for (final id in raw) {
+      final clean = id.trim().toLowerCase();
+      if (clean.isNotEmpty && seen.add(clean)) {
+        next.add(clean);
+      }
+    }
+    for (final id in defaultToolOrder) {
+      if (seen.add(id)) {
+        next.add(id);
+      }
+    }
+    return next;
+  }
+
+  Future<void> setToolOrder(List<String> nextOrder) async {
+    toolOrder = _normalizeToolOrder(nextOrder);
+    await _kv.write(_toolOrderKey, jsonEncode(toolOrder));
+    _emitDomains(connection: true, quota: true, chat: true);
+  }
+
+  Future<void> resetToolOrder() => setToolOrder(defaultToolOrder);
 
   Future<void> setFileReadLimitMb(int mb) async {
     final clamped = mb.clamp(minFileReadLimitMb, maxFileReadLimitMb);

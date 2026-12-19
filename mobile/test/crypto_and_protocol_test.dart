@@ -2336,4 +2336,106 @@ void main() {
     expect((image.image as AssetImage).assetName, 'assets/claude-logo.png');
     expect(find.byIcon(Icons.desktop_windows_rounded), findsOneWidget);
   });
+
+  testWidgets(
+    'claude-desktop quota card shows only reqs and tool order sorts adapters & quotas',
+    (tester) async {
+      final kv = InMemoryKvStore();
+      final client = HippoClient(
+        store: kv,
+        alerts: NoopAlerts(),
+        biometrics: AllowBiometrics(),
+      );
+      await client.init();
+      client.pairedHost = PairingBundle(
+        version: 1,
+        hostId: 'h1',
+        hostName: 'desktop',
+        hostEd25519Pk: 'pk',
+        directUrls: ['ws://127.0.0.1:8787/ws'],
+        relayUrl: null,
+        expiresAtUnix: 9999999999,
+        pairingSecret: '',
+      );
+      client.status = ConnectionStatus.connected;
+      client.adapters = [
+        AdapterInfo(
+          id: 'agy',
+          displayName: 'Antigravity CLI',
+          available: true,
+          models: const [],
+        ),
+        AdapterInfo(
+          id: 'opencode',
+          displayName: 'OpenCode',
+          available: true,
+          models: const [],
+        ),
+        AdapterInfo(
+          id: 'claude-desktop',
+          displayName: 'Claude Desktop',
+          available: true,
+          models: const [],
+        ),
+      ];
+      client.quotas = [
+        QuotaStatus(
+          provider: 'agy',
+          displayName: 'Antigravity CLI',
+          remainingPercent: 80,
+          usedRequestsWindow: 2,
+          estimatedTokensWindow: 1000,
+          resetAt: null,
+          confidence: 'exact',
+          sourceNote: '',
+        ),
+        QuotaStatus(
+          provider: 'claude-desktop',
+          displayName: 'Claude Desktop',
+          remainingPercent: null,
+          usedRequestsWindow: 3,
+          estimatedTokensWindow: 900,
+          resetAt: null,
+          confidence: 'local_usage',
+          sourceNote: '',
+        ),
+      ];
+
+      await client.setToolOrder([
+        'claude-desktop',
+        'opencode',
+        'agy',
+        'claude',
+        'codex',
+      ]);
+      expect(client.orderedAdapters.map((a) => a.id).toList(), [
+        'claude-desktop',
+        'opencode',
+        'agy',
+      ]);
+
+      // Persists across restart.
+      final client2 = HippoClient(
+        store: kv,
+        alerts: NoopAlerts(),
+        biometrics: AllowBiometrics(),
+      );
+      await client2.init();
+      expect(client2.toolOrder.first, 'claude-desktop');
+
+      await tester.pumpWidget(
+        HippoApp(client: client, enableAutoUpdateCheck: false),
+      );
+      await tester.pump();
+      await tester.tap(find.text('Quotas'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Claude Desktop'), findsOneWidget);
+      expect(find.text('3 reqs'), findsOneWidget);
+      expect(find.textContaining('900'), findsNothing);
+      final cdY = tester.getTopLeft(find.text('Claude Desktop')).dy;
+      final agyY = tester.getTopLeft(find.text('Antigravity CLI')).dy;
+      expect(cdY, lessThan(agyY));
+    },
+  );
 }

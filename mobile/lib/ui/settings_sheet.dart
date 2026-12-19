@@ -13,6 +13,105 @@ class SettingsSheet extends StatelessWidget {
   final AppUpdater? updater;
   const SettingsSheet({super.key, required this.client, this.updater});
 
+  String _toolDisplayName(String id) {
+    for (final a in client.adapters) {
+      if (a.id == id && a.displayName.trim().isNotEmpty) {
+        return a.displayName;
+      }
+    }
+    return switch (id) {
+      'agy' => 'Antigravity CLI',
+      'claude' => 'Claude Code',
+      'claude-desktop' => 'Claude Desktop',
+      'codex' => 'OpenAI Codex',
+      'opencode' => 'OpenCode',
+      _ => id,
+    };
+  }
+
+  Widget _buildToolOrderCard(ThemeData theme) {
+    final order = client.toolOrder;
+    final isCustom = !listEquals(order, HippoClient.defaultToolOrder);
+    return Card(
+      key: const ValueKey('settings_tool_order_card'),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+              HippoSpacing.s16,
+              12,
+              HippoSpacing.s8,
+              4,
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.reorder_rounded, size: 20),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    'Drag to reorder tools in Prompt & Quotas',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurface.withValues(
+                        alpha: 0.70,
+                      ),
+                    ),
+                  ),
+                ),
+                if (isCustom)
+                  TextButton(
+                    key: const ValueKey('settings_tool_order_reset_btn'),
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    onPressed: client.resetToolOrder,
+                    child: const Text('Reset'),
+                  ),
+              ],
+            ),
+          ),
+          const Divider(height: 1),
+          ReorderableListView.builder(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            buildDefaultDragHandles: false,
+            itemCount: order.length,
+            onReorder: (oldIndex, newIndex) {
+              final next = List<String>.of(order);
+              if (newIndex > oldIndex) newIndex -= 1;
+              final moved = next.removeAt(oldIndex);
+              next.insert(newIndex, moved);
+              client.setToolOrder(next);
+            },
+            itemBuilder: (context, index) {
+              final id = order[index];
+              return ListTile(
+                key: ValueKey('settings_tool_order_item_$id'),
+                dense: true,
+                leading: AdapterLogo(adapterId: id, size: 22),
+                title: Text(_toolDisplayName(id)),
+                trailing: ReorderableDragStartListener(
+                  index: index,
+                  child: Padding(
+                    padding: const EdgeInsets.all(6),
+                    child: Icon(
+                      Icons.drag_handle_rounded,
+                      size: 20,
+                      color: theme.colorScheme.onSurface.withValues(
+                        alpha: 0.55,
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _editEndpoints(BuildContext context) async {
     final host = client.pairedHost;
     if (host == null) return;
@@ -446,6 +545,9 @@ class SettingsSheet extends StatelessWidget {
                       ],
                     ),
                   ),
+                  const SizedBox(height: HippoSpacing.s24),
+                  _sectionHeader(theme, 'TOOLS ORDER'),
+                  _buildToolOrderCard(theme),
                   const SizedBox(height: HippoSpacing.s24),
                   _sectionHeader(theme, 'CODE & FILES'),
                   Card(

@@ -624,6 +624,7 @@ class _QuotaTabState extends State<_QuotaTab> {
           in c.adapters.where((a) => a.id == 'agy').expand((a) => a.models))
         (key: 'agy:${m.id}', label: 'Antigravity • ${m.label}'),
       (key: 'claude', label: 'Claude Code'),
+      (key: 'claude-desktop', label: 'Claude Desktop'),
       (key: 'codex', label: 'OpenAI Codex'),
       (key: 'opencode', label: 'OpenCode'),
       for (final m
@@ -909,7 +910,14 @@ class _QuotaTabState extends State<_QuotaTab> {
           : 'single:${q.provider}';
       groups.putIfAbsent(key, () => <QuotaStatus>[]).add(q);
     }
-    return groups.values.toList();
+    final indexed = groups.values.toList().indexed.toList();
+    indexed.sort((a, b) {
+      final byRank = widget.client
+          .toolOrderRank(a.$2.first.provider)
+          .compareTo(widget.client.toolOrderRank(b.$2.first.provider));
+      return byRank != 0 ? byRank : a.$1.compareTo(b.$1);
+    });
+    return [for (final entry in indexed) entry.$2];
   }
 
   bool _isWindowQuota(QuotaStatus q) =>
@@ -1291,7 +1299,9 @@ class _QuotaTabState extends State<_QuotaTab> {
         if (hasUsage || q.remainingPercent == null) ...[
           const SizedBox(height: HippoSpacing.s8),
           Text(
-            '${q.usedRequestsWindow} reqs • ${_formatTokens(q.estimatedTokensWindow)} tokens',
+            q.provider == 'claude-desktop' && q.remainingPercent == null
+                ? '${q.usedRequestsWindow} reqs'
+                : '${q.usedRequestsWindow} reqs • ${_formatTokens(q.estimatedTokensWindow)} tokens',
             style: theme.textTheme.bodySmall?.copyWith(
               fontWeight: FontWeight.w500,
             ),
@@ -2055,7 +2065,9 @@ class _PromptTabState extends State<_PromptTab> {
 
   Widget _buildAdapterDropdown(ThemeData theme) {
     final c = widget.client;
-    final visibleAdapters = c.adapters.where((a) => a.available).toList();
+    final visibleAdapters = c.orderedAdapters
+        .where((a) => a.available)
+        .toList();
     if (visibleAdapters.isEmpty) {
       return Text(
         'No installed AI tools found on workstation.',
@@ -2454,7 +2466,9 @@ class _PromptTabState extends State<_PromptTab> {
 
   void _pickAdapter() {
     final c = widget.client;
-    final visibleAdapters = c.adapters.where((a) => a.available).toList();
+    final visibleAdapters = c.orderedAdapters
+        .where((a) => a.available)
+        .toList();
     if (visibleAdapters.isEmpty) return;
     showModalBottomSheet(
       context: context,

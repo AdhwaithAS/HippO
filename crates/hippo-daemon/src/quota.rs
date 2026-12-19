@@ -907,32 +907,16 @@ impl QuotaManager {
                 .join("Claude"),
             home.join("AppData").join("Roaming").join("Claude"),
         ];
-        let Some(dir) = candidates.into_iter().find(|d| {
+        let Some(_dir) = candidates.into_iter().find(|d| {
             d.join("plan-usage-history.json").is_file() || d.join("config.json").is_file()
         }) else {
             return LocalProviderStats::default();
         };
 
-        let mut stats = LocalProviderStats {
-            source_note: Some(
-                "Local Claude Desktop usage (exact limits require Claude Code statusLine)".into(),
-            ),
+        LocalProviderStats {
+            source_note: Some(String::new()),
             ..Default::default()
-        };
-
-        if let Ok(raw) = fs::read_to_string(dir.join("plan-usage-history.json")) {
-            if let Ok(json) = serde_json::from_str::<Value>(&raw) {
-                if let Some(samples) = json.get("samples").and_then(|v| v.as_array()) {
-                    if !samples.is_empty() {
-                        stats.source_note = Some(format!(
-                            "Local Claude Desktop usage ({} history samples; no limit exposed)",
-                            samples.len()
-                        ));
-                    }
-                }
-            }
         }
-        stats
     }
 
     fn read_opencode_sessions(
@@ -1967,7 +1951,7 @@ mod tests {
             .expect("claude-desktop local usage card should appear");
         assert_eq!(card.display_name, "Claude Desktop");
         assert_eq!(card.confidence, QuotaConfidence::LocalUsage);
-        assert!(card.source_note.contains("Claude Desktop"));
+        assert!(card.source_note.is_empty());
 
         // When Claude Code live statusLine cache is present, hide the duplicate fallback card.
         let cache_dir = home.join(".cache").join("hippo");
