@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:local_auth/local_auth.dart';
+import 'package:speech_to_text/speech_to_text.dart';
 import 'package:timezone/data/latest.dart' as tz;
 import 'package:timezone/timezone.dart' as tz;
 
@@ -472,6 +473,65 @@ class PromptFileAttachment {
         dataB64: map['data_b64'] as String? ?? '',
         sizeBytes: map['size_bytes'] as int? ?? 0,
       );
+}
+
+abstract class VoiceInput {
+  Future<bool> initialize({
+    required void Function(String status) onStatus,
+    required void Function(String error, bool permanent) onError,
+  });
+  Future<void> start({
+    required void Function(String text, bool isFinal) onResult,
+  });
+  Future<void> stop();
+  Future<void> cancel();
+}
+
+class LocalVoiceInput implements VoiceInput {
+  final SpeechToText _speech = SpeechToText();
+
+  static bool get isSupported =>
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.android ||
+          defaultTargetPlatform == TargetPlatform.iOS ||
+          defaultTargetPlatform == TargetPlatform.macOS ||
+          defaultTargetPlatform == TargetPlatform.windows);
+
+  @override
+  Future<bool> initialize({
+    required void Function(String status) onStatus,
+    required void Function(String error, bool permanent) onError,
+  }) {
+    return _speech.initialize(
+      onStatus: onStatus,
+      onError: (error) => onError(error.errorMsg, error.permanent),
+      finalTimeout: const Duration(seconds: 1),
+    );
+  }
+
+  @override
+  Future<void> start({
+    required void Function(String text, bool isFinal) onResult,
+  }) {
+    return _speech.listen(
+      onResult: (result) =>
+          onResult(result.recognizedWords, result.finalResult),
+      listenOptions: SpeechListenOptions(
+        partialResults: true,
+        cancelOnError: true,
+        listenMode: ListenMode.dictation,
+        pauseFor: const Duration(seconds: 4),
+        listenFor: const Duration(minutes: 2),
+        autoPunctuation: true,
+      ),
+    );
+  }
+
+  @override
+  Future<void> stop() => _speech.stop();
+
+  @override
+  Future<void> cancel() => _speech.cancel();
 }
 
 class LocalMediaPicker {

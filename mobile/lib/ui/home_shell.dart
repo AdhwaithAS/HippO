@@ -1461,10 +1461,15 @@ class _PromptTabState extends State<_PromptTab> {
 
   final _promptCtrl = TextEditingController();
   final _scrollCtrl = ScrollController();
+  final _voice = LocalVoiceInput();
   final bool _includeIde = true;
   final List<PromptImageAttachment> _attachedImages = [];
   final List<PromptFileAttachment> _attachedFiles = [];
   bool _pickingAttachment = false;
+  bool _voiceInitialized = false;
+  bool _voiceAvailable = true;
+  bool _listening = false;
+  String _voiceBaseText = '';
   int _lastTurnCount = 0;
   String? _lastConversationId;
   bool _showJumpToLatest = false;
@@ -1479,9 +1484,94 @@ class _PromptTabState extends State<_PromptTab> {
   @override
   void dispose() {
     _scrollCtrl.removeListener(_handleScroll);
+    if (_voiceInitialized) {
+      unawaited(_voice.cancel().catchError((_) {}));
+    }
     _promptCtrl.dispose();
     _scrollCtrl.dispose();
     super.dispose();
+  }
+
+  void _showVoiceMessage(String message) {
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (messenger == null) return;
+    messenger
+      ..clearSnackBars()
+      ..showSnackBar(
+        SnackBar(content: Text(message), behavior: SnackBarBehavior.floating),
+      );
+  }
+
+  String _voiceErrorMessage(String raw) {
+    final lower = raw.toLowerCase();
+    if (lower.contains('permission')) {
+      return 'Microphone permission is required for voice input.';
+    }
+    if (lower.contains('no_match') || lower.contains('speech_timeout')) {
+      return 'No speech detected. Tap the mic and try again.';
+    }
+    return 'Voice input error: $raw';
+  }
+
+  Future<void> _toggleVoiceInput() async {
+    if (_listening) {
+      try {
+        await _voice.stop();
+      } catch (_) {}
+      if (mounted) setState(() => _listening = false);
+      return;
+    }
+    if (_pickingAttachment) return;
+    if (!LocalVoiceInput.isSupported) {
+      _showVoiceMessage('Voice input is not supported on this platform.');
+      return;
+    }
+    try {
+      if (!_voiceInitialized) {
+        _voiceInitialized = true;
+        _voiceAvailable = await _voice.initialize(
+          onStatus: (status) {
+            if (!mounted) return;
+            if ((status == 'done' || status == 'notListening') && _listening) {
+              setState(() => _listening = false);
+            }
+          },
+          onError: (error, permanent) {
+            if (!mounted) return;
+            if (_listening) setState(() => _listening = false);
+            if (permanent) _voiceAvailable = false;
+            _showVoiceMessage(_voiceErrorMessage(error));
+          },
+        );
+      }
+      if (!_voiceAvailable) {
+        _showVoiceMessage('Voice input is not available on this device.');
+        return;
+      }
+      final base = _promptCtrl.text;
+      _voiceBaseText = base.isEmpty || base.endsWith(' ') ? base : '$base ';
+      await _voice.start(
+        onResult: (text, isFinal) {
+          if (!mounted) return;
+          final combined = '$_voiceBaseText$text';
+          _promptCtrl.value = TextEditingValue(
+            text: combined,
+            selection: TextSelection.collapsed(offset: combined.length),
+          );
+          if (isFinal && _listening) {
+            setState(() => _listening = false);
+          } else if (!isFinal && !_listening) {
+            setState(() => _listening = true);
+          }
+        },
+      );
+      if (mounted) setState(() => _listening = true);
+    } catch (e) {
+      if (!mounted) return;
+      _voiceAvailable = false;
+      if (_listening) setState(() => _listening = false);
+      _showVoiceMessage('Could not start voice input: $e');
+    }
   }
 
   void _handleScroll() {
@@ -1807,6 +1897,12 @@ class _PromptTabState extends State<_PromptTab> {
   }
 
   Future<void> _send() async {
+    if (_listening) {
+      try {
+        await _voice.stop();
+      } catch (_) {}
+      if (mounted) setState(() => _listening = false);
+    }
     final text = _promptCtrl.text.trim();
     if (text.isEmpty && _attachedImages.isEmpty && _attachedFiles.isEmpty) {
       return;
@@ -3231,6 +3327,31 @@ class _PromptTabState extends State<_PromptTab> {
                       ),
                       const SizedBox(height: HippoSpacing.s8),
                     ],
+                    if (_listening)
+                      Padding(
+                        padding: const EdgeInsets.only(
+                          bottom: HippoSpacing.s8,
+                          left: 4,
+                        ),
+                        child: Row(
+                          key: const ValueKey('composer_voice_listening'),
+                          children: [
+                            Icon(
+                              Icons.graphic_eq_rounded,
+                              size: 16,
+                              color: theme.colorScheme.error,
+                            ),
+                            const SizedBox(width: 6),
+                            Text(
+                              'Listening… speak your prompt',
+                              style: theme.textTheme.labelMedium?.copyWith(
+                                color: theme.colorScheme.error,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     Container(
                       padding: const EdgeInsets.symmetric(
                         horizontal: HippoSpacing.s8,
@@ -3260,6 +3381,36 @@ class _PromptTabState extends State<_PromptTab> {
                                 ? _showAttachmentPickerSheet
                                 : null,
                           ),
+                          if (LocalVoiceInput.isSupported)
+                            IconButton(
+                              key: const ValueKey('composer_voice_button'),
+                              icon: _listening
+                                  ? Container(
+                                      width: 30,
+                                      height: 30,
+                                      decoration: BoxDecoration(
+                                        color: theme.colorScheme.error,
+                                        shape: BoxShape.circle,
+                                      ),
+                                      child: const Icon(
+                                        Icons.stop_rounded,
+                                        size: 18,
+                                        color: Colors.white,
+                                      ),
+                                    )
+                                  : Icon(
+                                      Icons.mic_none_rounded,
+                                      size: 22,
+                                      color: theme.colorScheme.primary,
+                                    ),
+                              tooltip: _listening
+                                  ? 'Stop voice input'
+                                  : 'Voice input',
+                              onPressed:
+                                  selectedWs != null && !_pickingAttachment
+                                  ? _toggleVoiceInput
+                                  : null,
+                            ),
                           Expanded(
                             child: TextField(
                               controller: _promptCtrl,
