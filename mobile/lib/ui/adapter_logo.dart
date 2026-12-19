@@ -110,6 +110,10 @@ class AdapterLogo extends StatelessWidget {
       );
     }
 
+    if (baseId == 'claude-desktop') {
+      return _iconBadge(theme, Icons.chat, size);
+    }
+
     if (baseId == 'codex') {
       return _assetBadge(theme, 'assets/codex-logo.png', Icons.terminal, size);
     }

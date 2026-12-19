@@ -30,6 +30,8 @@ pub struct HostConfig {
     #[serde(default)]
     pub claude_bin: Option<String>,
     #[serde(default)]
+    pub claude_desktop_bin: Option<String>,
+    #[serde(default)]
     pub codex_bin: Option<String>,
     #[serde(default)]
     pub opencode_bin: Option<String>,
@@ -165,6 +167,7 @@ pub fn load_or_init_host_config(paths: &HippoPaths) -> Result<(HostConfig, bool)
         relay_url: None,
         agy_bin: None,
         claude_bin: None,
+        claude_desktop_bin: None,
         codex_bin: None,
         opencode_bin: None,
         alert_webhook_url: None,
@@ -333,6 +336,11 @@ pub fn resolve_claude_bin(configured: Option<&str>) -> String {
         "claude",
     );
     resolve_cli_with_where(local, "claude")
+}
+
+pub fn resolve_claude_desktop_bin(configured: Option<&str>) -> String {
+    let local = resolve_local_cli_bin(configured, &[], "claude-desktop");
+    resolve_cli_with_where(local, "claude-desktop")
 }
 
 pub fn resolve_codex_bin(configured: Option<&str>) -> String {

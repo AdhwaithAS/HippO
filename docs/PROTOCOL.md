@@ -2,7 +2,7 @@
 
 Defined in `crates/hippo-proto/src/messages.rs` and `mobile/lib/protocol/`.
 
-## 1. CLI Adapters (`agy`, `claude`, `codex`, `opencode`)
+## 1. CLI Adapters (`agy`, `claude`, `codex`, `opencode`, `claude-desktop`)
 
 - **Antigravity CLI (`agy`)**:
   - Streaming JSONL: `agy --print "<text>" --output-format stream-json`
@@ -16,6 +16,13 @@ Defined in `crates/hippo-proto/src/messages.rs` and `mobile/lib/protocol/`.
 - **OpenCode (`opencode`)**:
   - Streaming JSON: `opencode run --format json [--agent plan|build] [--auto] -- "<text>"`
   - Continuity: `--session <conversation_id>` resumes an existing OpenCode session; `opencode models` discovers `provider/model` identifiers.
+- **Claude Desktop (`claude-desktop`)**:
+  - Linux AT-SPI UI automation: opens Claude Desktop via deep links (`claude://claude.ai/new?surface=chat&source=hippo` and `claude://claude.ai/chat/<uuid>?source=hippo`), clears composer, pastes prompt via clipboard, clicks Send through AT-SPI action
+  - Streams assistant text from live Claude webview articles, detecting completion when `Stop response` disappears and the last article content stabilizes
+  - No local CLI/headless mode; experimental OS-specific UI automation starting on Linux
+  - Model selected directly in the Claude Desktop application UI (no local model list)
+  - Accessibility briefly enabled (`IsEnabled`/`ScreenReaderEnabled` via `gdbus`) for the duration of each prompt, then restored
+  - Quota tracking uses persisted snapshots from the workstation's Claude Code statusLine (if available), with catch-up notifications when a reset elapses while offline
 
 ---
 

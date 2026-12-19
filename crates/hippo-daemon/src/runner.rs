@@ -1,6 +1,8 @@
 use crate::{
+    claude_desktop::{self, UiEvent},
     config::{
-        resolve_agy_bin, resolve_claude_bin, resolve_codex_bin, resolve_opencode_bin, HostConfig,
+        resolve_agy_bin, resolve_claude_bin, resolve_claude_desktop_bin, resolve_codex_bin,
+        resolve_opencode_bin, HostConfig,
     },
     quota::QuotaManager,
     store::Store,
@@ -33,6 +35,7 @@ const CHUNK_FLUSH_BYTES: usize = 4096;
 pub enum AdapterKind {
     Antigravity,
     Claude,
+    ClaudeDesktop,
     Codex,
     OpenCode,
 }
@@ -42,6 +45,7 @@ impl AdapterKind {
         match id {
             "agy" | "antigravity" => Some(Self::Antigravity),
             "claude" => Some(Self::Claude),
+            "claude-desktop" | "claude_desktop" | "claude-desktop-app" => Some(Self::ClaudeDesktop),
             "codex" => Some(Self::Codex),
             "opencode" | "open-code" | "open_code" => Some(Self::OpenCode),
             _ => None,
@@ -52,6 +56,7 @@ impl AdapterKind {
         match self {
             Self::Antigravity => "agy",
             Self::Claude => "claude",
+            Self::ClaudeDesktop => claude_desktop::ADAPTER_ID,
             Self::Codex => "codex",
             Self::OpenCode => "opencode",
         }
@@ -61,6 +66,7 @@ impl AdapterKind {
         match self {
             Self::Antigravity => "Antigravity CLI",
             Self::Claude => "Claude Code",
+            Self::ClaudeDesktop => claude_desktop::ADAPTER_DISPLAY_NAME,
             Self::Codex => "OpenAI Codex",
             Self::OpenCode => "OpenCode",
         }
@@ -177,7 +183,7 @@ impl AdapterKind {
                 "build".into(),
                 "--auto".into(),
             ],
-            (Self::Antigravity, _) => unreachable!(),
+            (Self::Antigravity, _) | (Self::ClaudeDesktop, _) => unreachable!(),
         };
 
         if let Some(m) = sanitize_cli_arg_value(model) {
@@ -195,7 +201,7 @@ impl AdapterKind {
                     args.push("--session".into());
                     args.push(cid);
                 }
-                Self::Codex | Self::Antigravity => {}
+                Self::Codex | Self::Antigravity | Self::ClaudeDesktop => {}
             }
         }
 
@@ -208,7 +214,7 @@ impl AdapterKind {
                 args.push("--".into());
                 args.push(prompt.into());
             }
-            Self::Antigravity => unreachable!(),
+            Self::Antigravity | Self::ClaudeDesktop => unreachable!(),
         }
 
         args
@@ -330,6 +336,7 @@ pub struct JobRunner {
     active_cancels: Arc<Mutex<HashMap<Uuid, oneshot::Sender<()>>>>,
     pending_approvals: Arc<Mutex<HashMap<Uuid, oneshot::Sender<bool>>>>,
     agy_pool: Arc<Mutex<HashMap<AgyPoolKey, PersistentAgySession>>>,
+    claude_desktop_lock: Arc<Mutex<()>>,
     installed_cache: InstalledCache,
     agy_models_cache: ModelsCache,
     opencode_models_cache: ModelsCache,
@@ -347,6 +354,10 @@ impl JobRunner {
             "claude".into(),
             resolve_claude_bin(cfg.claude_bin.as_deref()),
         );
+        bins.insert(
+            claude_desktop::ADAPTER_ID.into(),
+            resolve_claude_desktop_bin(cfg.claude_desktop_bin.as_deref()),
+        );
         bins.insert("codex".into(), resolve_codex_bin(cfg.codex_bin.as_deref()));
         bins.insert(
             "opencode".into(),
@@ -359,6 +370,7 @@ impl JobRunner {
             active_cancels: Arc::new(Mutex::new(HashMap::new())),
             pending_approvals: Arc::new(Mutex::new(HashMap::new())),
             agy_pool: Arc::new(Mutex::new(HashMap::new())),
+            claude_desktop_lock: Arc::new(Mutex::new(())),
             installed_cache: Arc::new(Mutex::new(None)),
             agy_models_cache: Arc::new(Mutex::new(None)),
             opencode_models_cache: Arc::new(Mutex::new(None)),
@@ -425,6 +437,7 @@ impl JobRunner {
         [
             AdapterKind::Antigravity,
             AdapterKind::Claude,
+            AdapterKind::ClaudeDesktop,
             AdapterKind::Codex,
             AdapterKind::OpenCode,
         ]
@@ -518,6 +531,11 @@ impl JobRunner {
             .get("claude")
             .cloned()
             .unwrap_or_else(|| "claude".into());
+        let claude_desktop_bin = self
+            .bins
+            .get(claude_desktop::ADAPTER_ID)
+            .cloned()
+            .unwrap_or_else(|| "claude-desktop".into());
         let codex_bin = self
             .bins
             .get("codex")
@@ -529,16 +547,24 @@ impl JobRunner {
             .cloned()
             .unwrap_or_else(|| "opencode".into());
 
-        let (agy_ok, claude_ok, codex_ok, opencode_ok) = tokio::join!(
+        let (agy_ok, claude_ok, codex_ok, opencode_ok, claude_desktop_ok) = tokio::join!(
             probe_cli(&agy_bin, "--help"),
             probe_cli(&claude_bin, "--version"),
             probe_cli(&codex_bin, "--version"),
             probe_cli(&opencode_bin, "--version"),
+            async {
+                if claude_desktop::supported_platform() {
+                    probe_cli(&claude_desktop_bin, "--version").await
+                } else {
+                    false
+                }
+            }
         );
 
-        let mut map = HashMap::with_capacity(4);
+        let mut map = HashMap::with_capacity(5);
         map.insert("agy".into(), agy_ok);
         map.insert("claude".into(), claude_ok);
+        map.insert(claude_desktop::ADAPTER_ID.into(), claude_desktop_ok);
         map.insert("codex".into(), codex_ok);
         map.insert("opencode".into(), opencode_ok);
 
@@ -794,7 +820,24 @@ impl JobRunner {
             return;
         };
 
-        let final_outcome = if mode == ApprovalMode::AskBeforeWrite {
+        let final_outcome = if kind == AdapterKind::ClaudeDesktop {
+            // Claude Desktop is a cloud chat UI, not a local coding CLI with
+            // permission modes. Run the prompt once and let Claude handle tool
+            // access in the desktop app itself.
+            self.exec_turn(
+                job_id,
+                &workspace_id,
+                &hippo_conv_id,
+                kind,
+                &workspace_root,
+                &prompt,
+                ExecutionPhase::AutoSafe,
+                model.as_deref(),
+                conversation_id.as_deref(),
+                &mut cancel_rx,
+            )
+            .await
+        } else if mode == ApprovalMode::AskBeforeWrite {
             self.emit(
                 job_id,
                 JobEvent::OutputChunk {
@@ -975,6 +1018,19 @@ impl JobRunner {
         conversation_id: Option<&str>,
         cancel_rx: &mut oneshot::Receiver<()>,
     ) -> ExecOutcome {
+        if kind == AdapterKind::ClaudeDesktop {
+            return self
+                .exec_claude_desktop_turn(
+                    job_id,
+                    hippo_conv_id,
+                    workspace_root,
+                    prompt,
+                    model,
+                    conversation_id,
+                    cancel_rx,
+                )
+                .await;
+        }
         if kind == AdapterKind::Antigravity {
             return self
                 .exec_persistent_agy_turn(
@@ -1003,6 +1059,271 @@ impl JobRunner {
             cancel_rx,
         )
         .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn exec_claude_desktop_turn(
+        &self,
+        job_id: Uuid,
+        hippo_conv_id: &str,
+        workspace_root: &Path,
+        prompt: &str,
+        model: Option<&str>,
+        conversation_id: Option<&str>,
+        cancel_rx: &mut oneshot::Receiver<()>,
+    ) -> ExecOutcome {
+        if !claude_desktop::supported_platform() {
+            return self
+                .fail_job(
+                    job_id,
+                    "Claude Desktop UI automation is currently supported on Linux only".into(),
+                )
+                .await;
+        }
+
+        let normalized_conv = match conversation_id {
+            Some(raw) => match claude_desktop::normalize_chat_id(raw) {
+                Some(id) => Some(id),
+                None => {
+                    return self
+                        .fail_job(
+                            job_id,
+                            format!("invalid Claude Desktop conversation id '{raw}'"),
+                        )
+                        .await;
+                }
+            },
+            None => None,
+        };
+
+        // Claude Desktop exposes one shared GUI, so serialize automated turns.
+        let lock = self.claude_desktop_lock.clone();
+        let _desktop_guard = tokio::select! {
+            guard = lock.lock() => guard,
+            _ = &mut *cancel_rx => {
+                self.mark_cancelled(job_id).await;
+                return ExecOutcome { cancelled: true, ..Default::default() };
+            }
+        };
+
+        let bin = self
+            .bins
+            .get(claude_desktop::ADAPTER_ID)
+            .cloned()
+            .unwrap_or_else(|| "claude-desktop".into());
+        let payload = serde_json::json!({
+            "conversation_id": normalized_conv,
+            "prompt": prompt,
+            "bin": bin,
+        })
+        .to_string();
+
+        let mut cmd = Command::new("python3");
+        cmd.arg("-u")
+            .arg("-c")
+            .arg(claude_desktop::UI_SCRIPT)
+            .current_dir(workspace_root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+
+        let mut child = match cmd.spawn() {
+            Ok(child) => child,
+            Err(e) => {
+                return self
+                    .fail_job(
+                        job_id,
+                        format!("failed to launch Claude Desktop UI helper: {e}"),
+                    )
+                    .await;
+            }
+        };
+
+        if let Some(mut stdin) = child.stdin.take() {
+            if let Err(e) = stdin.write_all(payload.as_bytes()).await {
+                let _ = child.kill().await;
+                return self
+                    .fail_job(
+                        job_id,
+                        format!("failed to send prompt to Claude Desktop UI helper: {e}"),
+                    )
+                    .await;
+            }
+            let _ = stdin.flush().await;
+        }
+
+        let stdout = match child.stdout.take() {
+            Some(stdout) => stdout,
+            None => {
+                let _ = child.kill().await;
+                return self
+                    .fail_job(
+                        job_id,
+                        "Claude Desktop UI helper did not expose stdout".into(),
+                    )
+                    .await;
+            }
+        };
+        let stderr = child.stderr.take();
+        let stderr_task = tokio::spawn(async move {
+            let Some(stderr) = stderr else {
+                return String::new();
+            };
+            let mut lines = BufReader::new(stderr).lines();
+            let mut buf = String::new();
+            while let Ok(Some(line)) = lines.next_line().await {
+                if buf.len() < 4096 {
+                    buf.push_str(&line);
+                    buf.push('\n');
+                }
+            }
+            buf
+        });
+
+        let mut out_lines = BufReader::new(stdout).lines();
+        let mut tracker = TurnTracker {
+            discovered_conv_id: normalized_conv,
+            ..Default::default()
+        };
+        let mut coalescer = ChunkCoalescer::new(self.store.clone(), self.event_tx.clone(), job_id);
+        let mut flush_tick = tokio::time::interval(CHUNK_FLUSH_INTERVAL);
+        flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut emitted_error = false;
+
+        loop {
+            tokio::select! {
+                _ = &mut *cancel_rx => {
+                    coalescer.flush().await;
+                    terminate_claude_desktop_helper(&mut child).await;
+                    let _ = tokio::time::timeout(Duration::from_secs(2), stderr_task).await;
+                    self.mark_cancelled(job_id).await;
+                    return ExecOutcome { cancelled: true, ..Default::default() };
+                }
+                _ = flush_tick.tick() => {
+                    coalescer.flush().await;
+                }
+                line = out_lines.next_line() => {
+                    match line {
+                        Ok(Some(raw)) => {
+                            match claude_desktop::parse_ui_event(&raw) {
+                                UiEvent::ChatId(raw_id) => {
+                                    if let Some(chat_id) = claude_desktop::normalize_chat_id(&raw_id) {
+                                        tracker.discovered_conv_id = Some(chat_id.clone());
+                                        if let Err(e) = self
+                                            .store
+                                            .set_conversation_external_id(hippo_conv_id, &chat_id)
+                                        {
+                                            warn!("failed to persist Claude Desktop chat id: {}", e);
+                                        }
+                                    }
+                                }
+                                UiEvent::Text(text) => {
+                                    tracker.has_streamed_text = true;
+                                    coalescer
+                                        .emit_event(JobEvent::OutputChunk {
+                                            text,
+                                            is_stderr: false,
+                                        })
+                                        .await;
+                                }
+                                UiEvent::Error(message) => {
+                                    tracker.turn_error = true;
+                                    emitted_error = true;
+                                    tracker.observe_rate_limit(
+                                        self,
+                                        AdapterKind::ClaudeDesktop,
+                                        model,
+                                        &message,
+                                    );
+                                    coalescer
+                                        .emit_event(JobEvent::Error { message })
+                                        .await;
+                                }
+                                UiEvent::Done | UiEvent::Ignore => {}
+                            }
+                        }
+                        Ok(None) | Err(_) => break,
+                    }
+                }
+            }
+        }
+        coalescer.flush().await;
+
+        let status = match tokio::time::timeout(Duration::from_secs(15), child.wait()).await {
+            Ok(Ok(status)) => status,
+            Ok(Err(e)) => {
+                warn!("failed waiting for Claude Desktop UI helper: {}", e);
+                tracker.turn_error = true;
+                coalescer
+                    .emit_event(JobEvent::Error {
+                        message: format!("failed waiting for Claude Desktop UI helper: {e}"),
+                    })
+                    .await;
+                coalescer.flush().await;
+                return tracker
+                    .finalize(
+                        self,
+                        job_id,
+                        AdapterKind::ClaudeDesktop,
+                        ExecutionPhase::AutoSafe,
+                        model,
+                        1,
+                    )
+                    .await;
+            }
+            Err(_) => {
+                terminate_claude_desktop_helper(&mut child).await;
+                tracker.turn_error = true;
+                coalescer
+                    .emit_event(JobEvent::Error {
+                        message: "Claude Desktop UI helper did not exit after finishing".into(),
+                    })
+                    .await;
+                coalescer.flush().await;
+                return tracker
+                    .finalize(
+                        self,
+                        job_id,
+                        AdapterKind::ClaudeDesktop,
+                        ExecutionPhase::AutoSafe,
+                        model,
+                        1,
+                    )
+                    .await;
+            }
+        };
+        let code = status.code().unwrap_or(1);
+        let stderr_text = tokio::time::timeout(Duration::from_secs(1), stderr_task)
+            .await
+            .ok()
+            .and_then(|res| res.ok())
+            .unwrap_or_default();
+        if code != 0 && !emitted_error {
+            tracker.turn_error = true;
+            let message = if stderr_text.trim().is_empty() {
+                format!("Claude Desktop UI automation exited with code {code}")
+            } else {
+                format!(
+                    "Claude Desktop UI automation failed: {}",
+                    stderr_text.trim().chars().take(500).collect::<String>()
+                )
+            };
+            tracker.observe_rate_limit(self, AdapterKind::ClaudeDesktop, model, &message);
+            coalescer.emit_event(JobEvent::Error { message }).await;
+            coalescer.flush().await;
+        }
+
+        tracker
+            .finalize(
+                self,
+                job_id,
+                AdapterKind::ClaudeDesktop,
+                ExecutionPhase::AutoSafe,
+                model,
+                code,
+            )
+            .await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1709,6 +2030,9 @@ fn default_models(kind: AdapterKind) -> Vec<ModelOption> {
                 label: "Opus Plan + Sonnet Execute".into(),
             },
         ],
+        // Claude Desktop chooses its own model in the app UI; there is no
+        // reliable local model list to offer from the adapter.
+        AdapterKind::ClaudeDesktop => Vec::new(),
         AdapterKind::Codex => vec![
             ModelOption {
                 id: "gpt-5-codex".into(),
@@ -1758,6 +2082,22 @@ fn is_permission_denial_msg(msg: &str) -> bool {
         || lower.contains("auto-denied")
         || lower.contains("headless cannot prompt")
         || lower.contains("command permission")
+}
+
+async fn terminate_claude_desktop_helper(child: &mut Child) {
+    #[cfg(unix)]
+    if let Some(pid) = child.id() {
+        unsafe {
+            libc::kill(pid as libc::pid_t, libc::SIGTERM);
+        }
+    }
+    if tokio::time::timeout(Duration::from_secs(6), child.wait())
+        .await
+        .is_err()
+    {
+        let _ = child.start_kill();
+        let _ = child.wait().await;
+    }
 }
 
 pub(crate) fn kill_process_tree(pid: Option<u32>) {
@@ -2017,6 +2357,7 @@ pub fn parse_adapter_stream_line(kind: AdapterKind, line: &str) -> ParsedLine {
     match kind {
         AdapterKind::Antigravity => parse_agy_json(&val),
         AdapterKind::Claude => parse_claude_json(&val),
+        AdapterKind::ClaudeDesktop => ParsedLine::default(),
         AdapterKind::Codex => parse_codex_json(&val),
         AdapterKind::OpenCode => parse_opencode_json(&val),
     }

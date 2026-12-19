@@ -1,4 +1,5 @@
 mod agy_history;
+mod claude_desktop;
 mod claude_history;
 mod config;
 mod desktop_watcher;
