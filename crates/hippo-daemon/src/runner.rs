@@ -461,7 +461,7 @@ impl JobRunner {
             "agy",
             "agy",
             AdapterKind::Antigravity,
-            Duration::from_secs(5),
+            Duration::from_secs(15),
             parse_agy_models_output,
         )
         .await
@@ -502,13 +502,17 @@ impl JobRunner {
             .cloned()
             .unwrap_or_else(|| fallback_bin.into());
         let discovered = probe_cli_models(&bin, timeout, parser).await;
-        let resolved = if discovered.is_empty() {
-            default_models(kind)
-        } else {
-            discovered
-        };
-        *cache.lock().await = Some((Instant::now(), resolved.clone()));
-        resolved
+        if discovered.is_empty() {
+            let guard = cache.lock().await;
+            if let Some((_, ref prev)) = *guard {
+                if !prev.is_empty() {
+                    return prev.clone();
+                }
+            }
+            return default_models(kind);
+        }
+        *cache.lock().await = Some((Instant::now(), discovered.clone()));
+        discovered
     }
 
     pub async fn installed_map(&self) -> HashMap<String, bool> {
@@ -2010,6 +2014,22 @@ fn default_models(kind: AdapterKind) -> Vec<ModelOption> {
             ModelOption {
                 id: "gemini-4-hydrogen-low".into(),
                 label: "Gemini 4 Hydrogen (Low)".into(),
+            },
+            ModelOption {
+                id: "gemini-helium-high".into(),
+                label: "Gemini Helium (High)".into(),
+            },
+            ModelOption {
+                id: "gemini-helium-xhigh".into(),
+                label: "Gemini Helium (XHigh)".into(),
+            },
+            ModelOption {
+                id: "gemini-helium-medium".into(),
+                label: "Gemini Helium (Medium)".into(),
+            },
+            ModelOption {
+                id: "gemini-helium-low".into(),
+                label: "Gemini Helium (Low)".into(),
             },
         ],
         AdapterKind::Claude => vec![
