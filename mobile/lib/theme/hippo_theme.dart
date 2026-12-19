@@ -32,6 +32,8 @@ enum HippoAccentTheme {
 }
 
 class HippoTheme {
+  static const String fontFamily = 'Manrope';
+
   static ThemeData build({
     required Brightness brightness,
     required HippoAccentTheme accent,
@@ -60,9 +62,15 @@ class HippoTheme {
       outline: border,
     );
 
+    final baseTextTheme = ThemeData(
+      brightness: brightness,
+      fontFamily: fontFamily,
+    ).textTheme;
+
     return ThemeData(
       useMaterial3: true,
       brightness: brightness,
+      fontFamily: fontFamily,
       colorScheme: scheme,
       scaffoldBackgroundColor: bg,
       dividerColor: border,
@@ -115,9 +123,16 @@ class HippoTheme {
           return IconThemeData(color: muted, size: 22);
         }),
       ),
-      textTheme: ThemeData(
-        brightness: brightness,
-      ).textTheme.apply(bodyColor: onBg, displayColor: onBg),
+      textTheme: baseTextTheme.apply(
+        fontFamily: fontFamily,
+        bodyColor: onBg,
+        displayColor: onBg,
+      ),
+      primaryTextTheme: baseTextTheme.apply(
+        fontFamily: fontFamily,
+        bodyColor: onBg,
+        displayColor: onBg,
+      ),
     );
   }
 }
