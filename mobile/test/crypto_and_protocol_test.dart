@@ -2253,4 +2253,69 @@ void main() {
       expect(await kv.read('hippo_last_workspace_id'), isNull);
     },
   );
+
+  test(
+    'shows desktop running status even when conversation has completed turns',
+    () async {
+      final sent = <Map<String, dynamic>>[];
+      final client = HippoClient(
+        store: InMemoryKvStore(),
+        alerts: NoopAlerts(),
+        biometrics: AllowBiometrics(),
+      );
+      await client.init();
+      client.debugOnSendRpc = sent.add;
+      client.selectedWorkspaceId = 'ws_1';
+
+      await client.handleServerMessageForTest({
+        'type': 'conversations_list',
+        'workspace_id': 'ws_1',
+        'conversations': [
+          {
+            'id': 'agy-ide:desk_1',
+            'workspace_id': 'ws_1',
+            'adapter': 'agy',
+            'title': 'Desktop run',
+            'updated_at': '2026-12-19T12:00:00Z',
+            'message_count': 2,
+            'active_status': 'running',
+          },
+        ],
+      });
+      await client.handleServerMessageForTest({
+        'type': 'conversation_loaded',
+        'conversation_id': 'agy-ide:desk_1',
+        'adapter': 'agy',
+        'turns': [
+          {
+            'job_id': 'j1',
+            'adapter': 'agy',
+            'prompt': 'Run task',
+            'status': 'completed',
+            'output': 'Previous turn output',
+            'tools': const <String>[],
+          },
+        ],
+      });
+
+      expect(client.conversationRunningStatus('agy-ide:desk_1'), 'running');
+      expect(client.isConversationRunning('agy-ide:desk_1'), isTrue);
+
+      sent.clear();
+      await client.handleServerMessageForTest({
+        'type': 'desktop_task_finished',
+        'adapter': 'agy',
+        'conversation_id': 'agy-ide:desk_1',
+        'title': 'Desktop run',
+        'outcome': 'completed',
+      });
+      expect(
+        sent.any(
+          (m) =>
+              m['type'] == 'list_conversations' && m['workspace_id'] == 'ws_1',
+        ),
+        isTrue,
+      );
+    },
+  );
 }

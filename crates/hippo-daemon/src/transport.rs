@@ -822,18 +822,20 @@ async fn merge_ide_conversations(
     state: &DaemonState,
     workspace_id: &str,
     mut list: Vec<hippo_proto::ConversationSummary>,
-    known_external_ids: std::collections::HashSet<String>,
+    external_id_map: std::collections::HashMap<String, String>,
 ) -> Vec<hippo_proto::ConversationSummary> {
     let Some(ws) = state.find_workspace(workspace_id).await else {
         return list;
     };
+    let known_external_ids: std::collections::HashSet<String> =
+        external_id_map.values().cloned().collect();
     let ws_id = workspace_id.to_string();
     let root = ws.root_path.clone();
     let root_oc = ws.root_path.clone();
     let root_claude = ws.root_path.clone();
     let known_oc = known_external_ids.clone();
     let known_claude = known_external_ids.clone();
-    let (ide_items, oc_items, claude_items) = tokio::join!(
+    let (ide_items, oc_items, claude_items, running_agy, running_oc) = tokio::join!(
         tokio::task::spawn_blocking(move || {
             crate::agy_history::list_workspace_ide_conversations(&root, &known_external_ids)
         }),
@@ -842,8 +844,28 @@ async fn merge_ide_conversations(
         }),
         tokio::task::spawn_blocking(move || {
             crate::claude_history::list_workspace_claude_sessions(&root_claude, &known_claude)
-        })
+        }),
+        tokio::task::spawn_blocking(crate::agy_history::running_ide_conversation_ids),
+        tokio::task::spawn_blocking(crate::opencode_history::running_opencode_session_ids)
     );
+
+    let running_agy = running_agy.unwrap_or_default();
+    let running_oc = running_oc.unwrap_or_default();
+    for conv in &mut list {
+        if conv.active_status.is_some() {
+            continue;
+        }
+        if let Some(ext_id) = external_id_map.get(&conv.id) {
+            let is_running = match conv.adapter.as_str() {
+                "agy" => running_agy.contains(ext_id),
+                "opencode" => running_oc.contains(ext_id),
+                _ => false,
+            };
+            if is_running {
+                conv.active_status = Some("running".to_string());
+            }
+        }
+    }
 
     for item in ide_items.unwrap_or_default() {
         list.push(hippo_proto::ConversationSummary {
@@ -857,7 +879,7 @@ async fn merge_ide_conversations(
             title: item.title,
             updated_at: item.updated_at,
             message_count: item.message_count,
-            active_status: None,
+            active_status: item.active_status,
         });
     }
     for item in oc_items.unwrap_or_default() {
@@ -872,7 +894,7 @@ async fn merge_ide_conversations(
             title: item.title,
             updated_at: item.updated_at,
             message_count: item.message_count,
-            active_status: None,
+            active_status: item.active_status,
         });
     }
     for item in claude_items.unwrap_or_default() {
@@ -905,14 +927,13 @@ where
             return Ok(None);
         };
         let list = store.list_conversations(&ws_id)?;
-        let known_ext = store.list_external_session_ids(&ws_id)?;
-        Ok(Some((ws_id, list, known_ext)))
+        let ext_map = store.list_external_session_id_map(&ws_id)?;
+        Ok(Some((ws_id, list, ext_map)))
     })
     .await
     {
-        Ok(Some((workspace_id, list, known_ext))) => {
-            let conversations =
-                merge_ide_conversations(state, &workspace_id, list, known_ext).await;
+        Ok(Some((workspace_id, list, ext_map))) => {
+            let conversations = merge_ide_conversations(state, &workspace_id, list, ext_map).await;
             vec![HostMessage::ConversationsList {
                 workspace_id,
                 conversations,
@@ -1217,14 +1238,14 @@ async fn handle_rpc(state: &DaemonState, msg: ClientMessage) -> Vec<HostMessage>
             let ws_clone = workspace_id.clone();
             match run_blocking_store(move || {
                 let list = store.list_conversations(&ws_clone)?;
-                let known_ext = store.list_external_session_ids(&ws_clone)?;
-                Ok((list, known_ext))
+                let ext_map = store.list_external_session_id_map(&ws_clone)?;
+                Ok((list, ext_map))
             })
             .await
             {
-                Ok((list, known_ext)) => {
+                Ok((list, ext_map)) => {
                     let conversations =
-                        merge_ide_conversations(state, &workspace_id, list, known_ext).await;
+                        merge_ide_conversations(state, &workspace_id, list, ext_map).await;
                     vec![HostMessage::ConversationsList {
                         workspace_id,
                         conversations,

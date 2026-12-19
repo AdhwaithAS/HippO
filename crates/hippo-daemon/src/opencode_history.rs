@@ -17,6 +17,7 @@ pub struct OpenCodeSessionSummary {
     pub title: String,
     pub updated_at: DateTime<Utc>,
     pub message_count: u64,
+    pub active_status: Option<String>,
 }
 
 pub fn default_opencode_db_path() -> Option<PathBuf> {
@@ -67,6 +68,32 @@ pub fn load_opencode_session_turns(
     load_opencode_session_turns_at(&db_path, workspace_root, session_id)
 }
 
+pub fn running_opencode_session_ids() -> HashSet<String> {
+    let Some(db_path) = default_opencode_db_path() else {
+        return HashSet::new();
+    };
+    running_opencode_session_ids_at(&db_path)
+}
+
+pub fn running_opencode_session_ids_at(db_path: &Path) -> HashSet<String> {
+    let Some(conn) = open_readonly_db(db_path) else {
+        return HashSet::new();
+    };
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT id
+         FROM session_v2
+         WHERE COALESCE(time_busy, 0) > COALESCE(time_idle, 0)
+         ORDER BY time_busy DESC
+         LIMIT 60",
+    ) else {
+        return HashSet::new();
+    };
+    let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) else {
+        return HashSet::new();
+    };
+    rows.flatten().collect()
+}
+
 pub fn list_workspace_opencode_sessions_at(
     db_path: &Path,
     workspace_root: &Path,
@@ -80,13 +107,19 @@ pub fn list_workspace_opencode_sessions_at(
     let mut out = Vec::new();
 
     for table in ["session_v2", "session"] {
-        let sql = format!(
-            "SELECT id, COALESCE(title, ''), directory, time_updated, time_archived
-             FROM {table}
+        let sql = if table == "session_v2" {
+            "SELECT id, COALESCE(title, ''), directory, time_updated, time_archived,
+                    COALESCE(time_busy, 0), COALESCE(time_idle, 0)
+             FROM session_v2
              ORDER BY time_updated DESC
              LIMIT 120"
-        );
-        let Ok(mut stmt) = conn.prepare(&sql) else {
+        } else {
+            "SELECT id, COALESCE(title, ''), directory, time_updated, time_archived, 0, 0
+             FROM session
+             ORDER BY time_updated DESC
+             LIMIT 120"
+        };
+        let Ok(mut stmt) = conn.prepare(sql) else {
             continue;
         };
         let Ok(rows) = stmt.query_map([], |r| {
@@ -96,13 +129,15 @@ pub fn list_workspace_opencode_sessions_at(
                 r.get::<_, String>(2)?,
                 r.get::<_, i64>(3)?,
                 r.get::<_, Option<i64>>(4)?,
+                r.get::<_, i64>(5).unwrap_or(0),
+                r.get::<_, i64>(6).unwrap_or(0),
             ))
         }) else {
             continue;
         };
 
         for row in rows.flatten() {
-            let (id, raw_title, directory, updated_ms, archived) = row;
+            let (id, raw_title, directory, updated_ms, archived, time_busy, time_idle) = row;
             if archived.unwrap_or(0) != 0
                 || known_external_ids.contains(&id)
                 || !seen_ids.insert(id.clone())
@@ -117,6 +152,7 @@ pub fn list_workspace_opencode_sessions_at(
                 continue;
             }
             let title = raw_title.trim();
+            let active_status = (time_busy > time_idle).then(|| "running".to_string());
             out.push(OpenCodeSessionSummary {
                 session_id: id,
                 title: if title.is_empty() {
@@ -126,6 +162,7 @@ pub fn list_workspace_opencode_sessions_at(
                 },
                 updated_at: DateTime::from_timestamp_millis(updated_ms).unwrap_or_else(Utc::now),
                 message_count: msg_count,
+                active_status,
             });
             if out.len() >= 30 {
                 return out;
@@ -144,26 +181,36 @@ pub fn find_workspace_opencode_session_at(
     let target_canon = std::fs::canonicalize(workspace_root).ok();
 
     for table in ["session_v2", "session"] {
-        let sql = format!(
-            "SELECT COALESCE(title, ''), directory, time_updated
-             FROM {table}
+        let sql = if table == "session_v2" {
+            "SELECT COALESCE(title, ''), directory, time_updated,
+                    COALESCE(time_busy, 0), COALESCE(time_idle, 0)
+             FROM session_v2
              WHERE id = ?1"
-        );
-        let Ok(mut stmt) = conn.prepare(&sql) else {
+        } else {
+            "SELECT COALESCE(title, ''), directory, time_updated, 0, 0
+             FROM session
+             WHERE id = ?1"
+        };
+        let Ok(mut stmt) = conn.prepare(sql) else {
             continue;
         };
-        if let Ok((raw_title, directory, updated_ms)) = stmt.query_row([session_id], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, i64>(2)?,
-            ))
-        }) {
+        if let Ok((raw_title, directory, updated_ms, time_busy, time_idle)) =
+            stmt.query_row([session_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3).unwrap_or(0),
+                    r.get::<_, i64>(4).unwrap_or(0),
+                ))
+            })
+        {
             if !dir_matches(&directory, workspace_root, target_canon.as_deref()) {
                 return None;
             }
             let msg_count = count_session_user_turns(&conn, session_id).max(1);
             let title = raw_title.trim();
+            let active_status = (time_busy > time_idle).then(|| "running".to_string());
             return Some(OpenCodeSessionSummary {
                 session_id: session_id.to_string(),
                 title: if title.is_empty() {
@@ -173,6 +220,7 @@ pub fn find_workspace_opencode_session_at(
                 },
                 updated_at: DateTime::from_timestamp_millis(updated_ms).unwrap_or_else(Utc::now),
                 message_count: msg_count,
+                active_status,
             });
         }
     }
@@ -469,7 +517,9 @@ mod tests {
                 title TEXT,
                 directory TEXT NOT NULL,
                 time_updated INTEGER NOT NULL,
-                time_archived INTEGER
+                time_archived INTEGER,
+                time_busy INTEGER,
+                time_idle INTEGER
             );
             CREATE TABLE session_message (
                 id TEXT PRIMARY KEY,
@@ -491,17 +541,17 @@ mod tests {
 
         let ws_str = ws_root.to_string_lossy().to_string();
         conn.execute(
-            "INSERT INTO session_v2 VALUES ('ses_1', 'Fix login', ?1, 1796114871449, NULL)",
+            "INSERT INTO session_v2 VALUES ('ses_1', 'Fix login', ?1, 1796114871449, NULL, 1796114871500, 1796114871000)",
             [&ws_str],
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO session_v2 VALUES ('ses_known', 'Already in Hippo', ?1, 1796114871500, NULL)",
+            "INSERT INTO session_v2 VALUES ('ses_known', 'Already in Hippo', ?1, 1796114871500, NULL, 1796114871600, 1796114871000)",
             [&ws_str],
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO session_v2 VALUES ('ses_other', 'Other repo', '/tmp/other', 1796114871600, NULL)",
+            "INSERT INTO session_v2 VALUES ('ses_other', 'Other repo', '/tmp/other', 1796114871600, NULL, 1796114871000, 1796114871500)",
             [],
         )
         .unwrap();
@@ -534,6 +584,12 @@ mod tests {
         assert_eq!(listed[0].session_id, "ses_1");
         assert_eq!(listed[0].title, "Fix login");
         assert_eq!(listed[0].message_count, 1);
+        assert_eq!(listed[0].active_status.as_deref(), Some("running"));
+
+        let running_ids = running_opencode_session_ids_at(&db_path);
+        assert!(running_ids.contains("ses_1"));
+        assert!(running_ids.contains("ses_known"));
+        assert!(!running_ids.contains("ses_other"));
 
         let turns = load_opencode_session_turns_at(&db_path, &ws_root, "ses_1").unwrap();
         assert_eq!(turns.len(), 1);

@@ -16,6 +16,7 @@ pub struct AgyIdeConversationSummary {
     pub title: String,
     pub updated_at: DateTime<Utc>,
     pub message_count: u64,
+    pub active_status: Option<String>,
 }
 
 pub fn default_summaries_db_path() -> Option<PathBuf> {
@@ -53,6 +54,32 @@ pub fn load_ide_conversation_turns(
     load_ide_conversation_turns_at(&db_path, workspace_root, agy_conv_id)
 }
 
+pub fn running_ide_conversation_ids() -> HashSet<String> {
+    let Some(db_path) = default_summaries_db_path() else {
+        return HashSet::new();
+    };
+    running_ide_conversation_ids_at(&db_path)
+}
+
+pub fn running_ide_conversation_ids_at(db_path: &Path) -> HashSet<String> {
+    let Some(conn) = open_readonly_db(db_path) else {
+        return HashSet::new();
+    };
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT conversation_id
+         FROM conversation_summaries
+         WHERE not_fully_idle != 0 OR status = 'CASCADE_RUN_STATUS_RUNNING'
+         ORDER BY last_modified_time DESC
+         LIMIT 60",
+    ) else {
+        return HashSet::new();
+    };
+    let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) else {
+        return HashSet::new();
+    };
+    rows.flatten().collect()
+}
+
 pub fn list_workspace_ide_conversations_at(
     db_path: &Path,
     workspace_root: &Path,
@@ -62,7 +89,8 @@ pub fn list_workspace_ide_conversations_at(
         return Vec::new();
     };
     let Ok(mut stmt) = conn.prepare(
-        "SELECT conversation_id, title, preview, step_count, last_modified_time, workspace_uris
+        "SELECT conversation_id, title, preview, step_count, last_modified_time, workspace_uris,
+                status, not_fully_idle
          FROM conversation_summaries
          ORDER BY last_modified_time DESC
          LIMIT 120",
@@ -77,6 +105,8 @@ pub fn list_workspace_ide_conversations_at(
             r.get::<_, i64>(3)?,
             r.get::<_, String>(4)?,
             r.get::<_, String>(5)?,
+            r.get::<_, String>(6).unwrap_or_default(),
+            r.get::<_, i64>(7).unwrap_or(0),
         ))
     }) else {
         return Vec::new();
@@ -85,7 +115,7 @@ pub fn list_workspace_ide_conversations_at(
     let target_canon = std::fs::canonicalize(workspace_root).ok();
     let mut out = Vec::new();
     for row in rows.flatten() {
-        let (conv_id, raw_title, preview, step_count, ts_raw, uris_json) = row;
+        let (conv_id, raw_title, preview, step_count, ts_raw, uris_json, status, not_idle) = row;
         if known_external_ids.contains(&conv_id) {
             continue;
         }
@@ -97,11 +127,14 @@ pub fn list_workspace_ide_conversations_at(
             continue;
         }
         let updated_at = parse_sqlite_timestamp(&ts_raw).unwrap_or_else(Utc::now);
+        let active_status = (not_idle != 0 || status == "CASCADE_RUN_STATUS_RUNNING")
+            .then(|| "running".to_string());
         out.push(AgyIdeConversationSummary {
             conversation_id: conv_id,
             title,
             updated_at,
             message_count: (step_count.max(1) as u64).min(9999),
+            active_status,
         });
         if out.len() >= 30 {
             break;
@@ -118,7 +151,8 @@ pub fn find_workspace_ide_conversation_at(
     let conn = open_readonly_db(db_path)?;
     let mut stmt = conn
         .prepare(
-            "SELECT title, preview, step_count, last_modified_time, workspace_uris
+            "SELECT title, preview, step_count, last_modified_time, workspace_uris,
+                    status, not_fully_idle
              FROM conversation_summaries
              WHERE conversation_id = ?1",
         )
@@ -131,6 +165,8 @@ pub fn find_workspace_ide_conversation_at(
                 r.get::<_, i64>(2)?,
                 r.get::<_, String>(3)?,
                 r.get::<_, String>(4)?,
+                r.get::<_, String>(5).unwrap_or_default(),
+                r.get::<_, i64>(6).unwrap_or(0),
             ))
         })
         .ok()?;
@@ -141,6 +177,8 @@ pub fn find_workspace_ide_conversation_at(
     }
     let title = pick_title(&row.0, &row.1);
     let updated_at = parse_sqlite_timestamp(&row.3).unwrap_or_else(Utc::now);
+    let active_status =
+        (row.6 != 0 || row.5 == "CASCADE_RUN_STATUS_RUNNING").then(|| "running".to_string());
     Some(AgyIdeConversationSummary {
         conversation_id: agy_conv_id.to_string(),
         title: if title.is_empty() {
@@ -150,6 +188,7 @@ pub fn find_workspace_ide_conversation_at(
         },
         updated_at,
         message_count: row.2.max(0) as u64,
+        active_status,
     })
 }
 
@@ -329,7 +368,9 @@ mod tests {
                 preview TEXT NOT NULL DEFAULT '',
                 step_count INTEGER NOT NULL DEFAULT 0,
                 last_modified_time DATETIME NOT NULL,
-                workspace_uris TEXT NOT NULL
+                workspace_uris TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'CASCADE_RUN_STATUS_IDLE',
+                not_fully_idle INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE conversations_fts (
                 conversation_id TEXT,
@@ -351,38 +392,44 @@ mod tests {
         )])
         .unwrap();
         conn.execute(
-            "INSERT INTO conversation_summaries VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO conversation_summaries VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             rusqlite::params![
                 "conv-ide-1",
                 "Refactor UI",
                 "Refactor UI",
                 12,
                 "2026-12-01 08:00:00",
-                encoded_uri
+                encoded_uri,
+                "CASCADE_RUN_STATUS_RUNNING",
+                1
             ],
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO conversation_summaries VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO conversation_summaries VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             rusqlite::params![
                 "conv-already-in-hippo",
                 "Mobile Chat",
                 "Mobile Chat",
                 4,
                 "2026-12-01 09:00:00",
-                encoded_uri
+                encoded_uri,
+                "CASCADE_RUN_STATUS_RUNNING",
+                1
             ],
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO conversation_summaries VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO conversation_summaries VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             rusqlite::params![
                 "conv-other-ws",
                 "Other Repo",
                 "Other Repo",
                 5,
                 "2026-12-01 10:00:00",
-                "[\"file:///tmp/other-repo\"]"
+                "[\"file:///tmp/other-repo\"]",
+                "CASCADE_RUN_STATUS_IDLE",
+                0
             ],
         )
         .unwrap();
@@ -399,6 +446,12 @@ mod tests {
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].conversation_id, "conv-ide-1");
         assert_eq!(listed[0].title, "Refactor UI");
+        assert_eq!(listed[0].active_status.as_deref(), Some("running"));
+
+        let running_ids = running_ide_conversation_ids_at(&db_path);
+        assert!(running_ids.contains("conv-ide-1"));
+        assert!(running_ids.contains("conv-already-in-hippo"));
+        assert!(!running_ids.contains("conv-other-ws"));
 
         let turns = load_ide_conversation_turns_at(&db_path, &ws_root, "conv-ide-1").unwrap();
         assert_eq!(turns.len(), 1);

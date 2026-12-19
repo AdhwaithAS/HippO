@@ -141,20 +141,22 @@ impl Store {
         (Utc::now() - dt.with_timezone(&Utc)).num_seconds().abs() <= within_secs
     }
 
-    pub fn list_external_session_ids(
+    pub fn list_external_session_id_map(
         &self,
         workspace_id: &str,
-    ) -> Result<std::collections::HashSet<String>> {
+    ) -> Result<std::collections::HashMap<String, String>> {
         let conn = self.lock_conn()?;
         let mut stmt = conn.prepare_cached(
-            "SELECT external_session_id FROM conversations
+            "SELECT id, external_session_id FROM conversations
              WHERE workspace_id = ?1 AND external_session_id IS NOT NULL",
         )?;
-        let rows = stmt.query_map(params![workspace_id], |r| r.get::<_, String>(0))?;
-        let mut out = std::collections::HashSet::new();
-        for id in rows.flatten() {
-            if !id.trim().is_empty() {
-                out.insert(id);
+        let rows = stmt.query_map(params![workspace_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        let mut out = std::collections::HashMap::new();
+        for (conv_id, ext_id) in rows.flatten() {
+            if !ext_id.trim().is_empty() {
+                out.insert(conv_id, ext_id);
             }
         }
         Ok(out)

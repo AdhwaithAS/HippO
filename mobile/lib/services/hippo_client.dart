@@ -304,11 +304,6 @@ class HippoClient extends ChangeNotifier {
           activeJobStatus == 'waiting_approval') {
         return activeJobStatus;
       }
-      if (activeJobStatus == 'completed' ||
-          activeJobStatus == 'cancelled' ||
-          activeJobStatus == 'failed') {
-        return null;
-      }
     }
     for (final c in conversations) {
       if (c.id == conversationId &&
@@ -1841,6 +1836,9 @@ class HippoClient extends ChangeNotifier {
                 ? title
                 : '$title ($outcome)',
           );
+        }
+        if (selectedWorkspaceId != null) {
+          unawaited(loadConversations());
         }
         break;
       case 'workspaces_list':
