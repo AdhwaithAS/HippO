@@ -688,7 +688,7 @@ impl QuotaManager {
                 ));
             } else if total_reqs > 0
                 || total_tokens > 0
-                || (meta.id == "opencode" && local.source_note.is_some())
+                || ((meta.id == "opencode" || meta.id == "codex") && local.source_note.is_some())
             {
                 emitted_keys.insert(meta.id.into());
                 let note = local.source_note.unwrap_or_else(|| {
@@ -748,7 +748,7 @@ impl QuotaManager {
                     out.push(build_budget_status(
                         &key, &display, mb, m_reqs, m_tokens, now,
                     ));
-                } else if !(meta.id == "agy" && has_live_agy) {
+                } else if !(meta.id == "agy" && has_live_agy) && meta.id != "claude-desktop" {
                     emitted_keys.insert(key.clone());
                     let note = if meta.id == "agy" && agy_refreshing {
                         format!(
@@ -806,37 +806,54 @@ impl QuotaManager {
         now: DateTime<Utc>,
     ) -> LocalProviderStats {
         let root = home.join(".codex").join("sessions");
-        if !root.exists() {
-            return LocalProviderStats::default();
-        }
-        let min_date = (since - Duration::days(1)).date_naive();
-        let mut files = Vec::new();
-        collect_codex_jsonl_files(&root, min_date, &mut files);
-        if files.is_empty() {
-            return LocalProviderStats::default();
-        }
-        files.sort();
-
         let mut stats = LocalProviderStats::default();
-        let mut cache = self.session_cache.lock().unwrap_or_else(|e| e.into_inner());
+        if root.exists() {
+            let min_date = (since - Duration::days(1)).date_naive();
+            let mut files = Vec::new();
+            collect_codex_jsonl_files(&root, min_date, &mut files);
+            if !files.is_empty() {
+                files.sort();
+                let mut cache = self.session_cache.lock().unwrap_or_else(|e| e.into_inner());
 
-        for path in files.iter().rev().take(5) {
-            let Ok(meta) = fs::metadata(path) else {
-                continue;
-            };
-            let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-            let len = meta.len();
+                for path in files.iter().rev().take(5) {
+                    let Ok(meta) = fs::metadata(path) else {
+                        continue;
+                    };
+                    let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+                    let len = meta.len();
 
-            let parsed = parse_codex_file_incremental(path, modified, len, now, &mut cache);
-            if parsed.latest_ts.map(|ts| ts >= since).unwrap_or(false) {
-                stats.requests_in_window += 1;
-                stats.tokens_in_window += parsed.max_tokens;
+                    let parsed = parse_codex_file_incremental(path, modified, len, now, &mut cache);
+                    if parsed.latest_ts.map(|ts| ts >= since).unwrap_or(false) {
+                        stats.requests_in_window += 1;
+                        stats.tokens_in_window += parsed.max_tokens;
+                    }
+                    if let (Some(u), Some(r)) = (parsed.exact_used_pct, parsed.exact_reset_at) {
+                        if r > now && stats.exact_reset_at.is_none() {
+                            stats.exact_used_pct = Some(u);
+                            stats.exact_reset_at = Some(r);
+                            stats.source_note = Some("Live limit from ~/.codex/sessions".into());
+                        }
+                    }
+                }
             }
-            if let (Some(u), Some(r)) = (parsed.exact_used_pct, parsed.exact_reset_at) {
-                if r > now && stats.exact_reset_at.is_none() {
-                    stats.exact_used_pct = Some(u);
-                    stats.exact_reset_at = Some(r);
-                    stats.source_note = Some("Live limit from ~/.codex/sessions".into());
+        }
+
+        let codex_db = home.join(".codex").join("sqlite").join("codex.db");
+        if codex_db.is_file() {
+            if let Ok(conn) = rusqlite::Connection::open_with_flags(
+                &codex_db,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            ) {
+                let since_secs = since.timestamp() as f64;
+                if let Ok(cnt) = conn.query_row(
+                    "SELECT COUNT(*) FROM local_thread_catalog WHERE source_updated_at >= ?1",
+                    [since_secs],
+                    |r| r.get::<_, i64>(0),
+                ) {
+                    stats.requests_in_window = stats.requests_in_window.max(cnt.max(0) as u64);
+                    if stats.source_note.is_none() {
+                        stats.source_note = Some("Read from local ~/.codex/sqlite/codex.db".into());
+                    }
                 }
             }
         }
@@ -1918,8 +1935,57 @@ mod tests {
         )
         .unwrap();
 
-        let mgr = QuotaManager::with_home(store, home);
+        let mgr = QuotaManager::with_home(store.clone(), home.clone());
         let snap = mgr.snapshot(&cfg);
         assert!(!snap.iter().any(|q| q.provider == "claude-desktop"));
+
+        // Recording a claude-desktop run with model "Default" must only emit one card.
+        store
+            .record_quota_usage("claude-desktop", Some("Default"), 1, 0)
+            .unwrap();
+        let snap_after = mgr.snapshot(&cfg);
+        let cd_cards: Vec<_> = snap_after
+            .iter()
+            .filter(|q| q.provider == "claude-desktop" || q.provider.starts_with("claude-desktop:"))
+            .collect();
+        assert_eq!(cd_cards.len(), 1);
+        assert_eq!(cd_cards[0].provider, "claude-desktop");
+    }
+
+    #[test]
+    fn reads_codex_local_thread_catalog_sqlite_usage() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = HippoPaths::resolve(Some(dir.path().join("state"))).unwrap();
+        let (cfg, _) = load_or_init_host_config(&paths).unwrap();
+        let store = Store::open(&paths.db_file()).unwrap();
+
+        let home = dir.path().join("home");
+        let sqlite_dir = home.join(".codex").join("sqlite");
+        fs::create_dir_all(&sqlite_dir).unwrap();
+        let conn = rusqlite::Connection::open(sqlite_dir.join("codex.db")).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE local_thread_catalog (
+                thread_id TEXT PRIMARY KEY,
+                source_updated_at REAL NOT NULL
+            );",
+        )
+        .unwrap();
+        let recent_ts = (Utc::now() - Duration::minutes(10)).timestamp() as f64;
+        let old_ts = (Utc::now() - Duration::days(3)).timestamp() as f64;
+        conn.execute(
+            "INSERT INTO local_thread_catalog VALUES ('t1', ?1), ('t2', ?2)",
+            rusqlite::params![recent_ts, old_ts],
+        )
+        .unwrap();
+
+        let mgr = QuotaManager::with_home(store, home);
+        let snap = mgr.snapshot(&cfg);
+        let card = snap
+            .iter()
+            .find(|q| q.provider == "codex")
+            .expect("codex local usage card should appear");
+        assert_eq!(card.display_name, "OpenAI Codex");
+        assert_eq!(card.confidence, QuotaConfidence::LocalUsage);
+        assert_eq!(card.used_requests_window, 1);
     }
 }
