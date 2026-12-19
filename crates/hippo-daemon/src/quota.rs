@@ -623,7 +623,6 @@ impl QuotaManager {
             let local = match (meta.id, home.as_deref()) {
                 ("codex", Some(h)) => self.read_codex_sessions(h, since, now),
                 ("claude", Some(h)) => self.read_claude_sessions(h, since),
-                ("claude-desktop", Some(h)) => self.read_claude_desktop_usage(h, has_live_claude),
                 ("opencode", Some(h)) => self.read_opencode_sessions(h, workspace_root),
                 _ => LocalProviderStats::default(),
             };
@@ -689,8 +688,7 @@ impl QuotaManager {
                 ));
             } else if total_reqs > 0
                 || total_tokens > 0
-                || ((meta.id == "opencode" || meta.id == "claude-desktop")
-                    && local.source_note.is_some())
+                || (meta.id == "opencode" && local.source_note.is_some())
             {
                 emitted_keys.insert(meta.id.into());
                 let note = local.source_note.unwrap_or_else(|| {
@@ -894,29 +892,6 @@ impl QuotaManager {
                 Some("Read from local ~/.claude/projects logs (no limit configured)".into());
         }
         stats
-    }
-
-    fn read_claude_desktop_usage(&self, home: &Path, has_live_claude: bool) -> LocalProviderStats {
-        if has_live_claude {
-            return LocalProviderStats::default();
-        }
-        let candidates = [
-            home.join(".config").join("Claude"),
-            home.join("Library")
-                .join("Application Support")
-                .join("Claude"),
-            home.join("AppData").join("Roaming").join("Claude"),
-        ];
-        let Some(_dir) = candidates.into_iter().find(|d| {
-            d.join("plan-usage-history.json").is_file() || d.join("config.json").is_file()
-        }) else {
-            return LocalProviderStats::default();
-        };
-
-        LocalProviderStats {
-            source_note: Some(String::new()),
-            ..Default::default()
-        }
     }
 
     fn read_opencode_sessions(
@@ -1928,7 +1903,7 @@ mod tests {
     }
 
     #[test]
-    fn shows_claude_desktop_local_usage_when_claude_code_statusline_absent() {
+    fn hides_claude_desktop_from_quotas_by_default() {
         let dir = tempfile::tempdir().unwrap();
         let paths = HippoPaths::resolve(Some(dir.path().join("state"))).unwrap();
         let (cfg, _) = load_or_init_host_config(&paths).unwrap();
@@ -1943,35 +1918,8 @@ mod tests {
         )
         .unwrap();
 
-        let mgr = QuotaManager::with_home(store, home.clone());
+        let mgr = QuotaManager::with_home(store, home);
         let snap = mgr.snapshot(&cfg);
-        let card = snap
-            .iter()
-            .find(|q| q.provider == "claude-desktop")
-            .expect("claude-desktop local usage card should appear");
-        assert_eq!(card.display_name, "Claude Desktop");
-        assert_eq!(card.confidence, QuotaConfidence::LocalUsage);
-        assert!(card.source_note.is_empty());
-
-        // When Claude Code live statusLine cache is present, hide the duplicate fallback card.
-        let cache_dir = home.join(".cache").join("hippo");
-        fs::create_dir_all(&cache_dir).unwrap();
-        let reset_ts = (Utc::now() + Duration::hours(3)).timestamp();
-        fs::write(
-            cache_dir.join("claude_rate_limits.json"),
-            serde_json::json!({
-                "rate_limits": {
-                    "five_hour": { "used_percentage": 20.0, "resets_at": reset_ts }
-                }
-            })
-            .to_string(),
-        )
-        .unwrap();
-
-        let snap_with_live = mgr.snapshot(&cfg);
-        assert!(snap_with_live.iter().any(|q| q.provider == "claude:5h"));
-        assert!(!snap_with_live
-            .iter()
-            .any(|q| q.provider == "claude-desktop"));
+        assert!(!snap.iter().any(|q| q.provider == "claude-desktop"));
     }
 }
