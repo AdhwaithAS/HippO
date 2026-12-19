@@ -5,6 +5,20 @@ REPO="adhwaithAS/hippo"
 INSTALL_DIR="${HIPPO_INSTALL_DIR:-$HOME/.local/bin}"
 BIN_PATH="$INSTALL_DIR/hippo"
 
+if [[ ${EUID:-$(id -u)} -ne 0 ]]; then
+  echo "Note: Please run this installer in administrator mode (sudo) so firewall and system setup can complete automatically."
+  if [[ -t 1 && -r /dev/tty ]]; then
+    read -r -p "Continue without administrator privileges? [y/N] " _ans </dev/tty || _ans=""
+    case "${_ans}" in
+      [yY] | [yY][eE][sS]) ;;
+      *)
+        echo "Re-run with administrator privileges (e.g. using sudo)."
+        exit 1
+        ;;
+    esac
+  fi
+fi
+
 mkdir -p "$INSTALL_DIR"
 
 if [[ -f "Cargo.toml" && -d "crates/hippo-daemon" ]]; then

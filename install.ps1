@@ -1,5 +1,19 @@
 $ErrorActionPreference = "Stop"
 
+$IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+    [Security.Principal.WindowsBuiltInRole]::Administrator
+)
+if (-not $IsAdmin) {
+    Write-Warning "Please run PowerShell in Administrator mode (right-click PowerShell -> Run as administrator) so Windows Firewall and background service setup can complete."
+    if ([Environment]::UserInteractive) {
+        $Reply = Read-Host "Continue without Administrator privileges? [y/N]"
+        if ($Reply -notmatch "^[yY](es)?$") {
+            Write-Host "Please re-run this installer in an Administrator PowerShell window."
+            exit 1
+        }
+    }
+}
+
 $Repo = "adhwaithAS/hippo"
 $InstallDir = Join-Path $env:LOCALAPPDATA "Hippo\bin"
 $BinPath = Join-Path $InstallDir "hippo.exe"
@@ -61,18 +75,18 @@ if (-not ($PathEntries -contains $InstallDir)) {
 & $BinPath service install
 
 try {
-    $IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
-        [Security.Principal.WindowsBuiltInRole]::Administrator
-    )
     $ExistingRule = Get-NetFirewallRule -DisplayName "HippO Daemon" -ErrorAction SilentlyContinue
-    if (-not $ExistingRule) {
-        if ($IsAdmin) {
-            New-NetFirewallRule -DisplayName "HippO Daemon" -Direction Inbound -Protocol TCP -LocalPort 7749 -Action Allow | Out-Null
-            Write-Host "Added Windows Firewall rule for TCP port 7749 (HippO Daemon)."
+    if ($IsAdmin) {
+        if ($ExistingRule) {
+            Set-NetFirewallRule -DisplayName "HippO Daemon" -Profile Any -Enabled True -Action Allow | Out-Null
+            Write-Host "Updated Windows Firewall rule for TCP port 7749 (HippO Daemon, Profile: Any)."
         } else {
-            Write-Host "Tip: If LAN/Wi-Fi connections are blocked by Windows Firewall, allow hippo.exe when prompted or run as Administrator:"
-            Write-Host "  New-NetFirewallRule -DisplayName 'HippO Daemon' -Direction Inbound -Protocol TCP -LocalPort 7749 -Action Allow"
+            New-NetFirewallRule -DisplayName "HippO Daemon" -Direction Inbound -Protocol TCP -LocalPort 7749 -Action Allow -Profile Any | Out-Null
+            Write-Host "Added Windows Firewall rule for TCP port 7749 (HippO Daemon, Profile: Any)."
         }
+    } elseif (-not $ExistingRule) {
+        Write-Host "Tip: If LAN/Wi-Fi connections are blocked by Windows Firewall, run in an Administrator PowerShell:"
+        Write-Host "  New-NetFirewallRule -DisplayName 'HippO Daemon' -Direction Inbound -Protocol TCP -LocalPort 7749 -Action Allow -Profile Any"
     }
 } catch {
     Write-Warning "Optional: could not configure Windows Firewall automatically ($_)."
