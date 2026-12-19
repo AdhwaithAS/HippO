@@ -900,14 +900,52 @@ class _QuotaTabState extends State<_QuotaTab> {
     );
   }
 
+  String _quotaGroupKey(QuotaStatus q) =>
+      q.provider == 'opencode' || q.provider.startsWith('opencode:')
+      ? 'opencode_group'
+      : _isWindowQuota(q)
+      ? 'window:${_quotaTitle(q)}'
+      : 'single:${q.provider}';
+
+  String _baseToolId(String provider) =>
+      provider.split(':').first.trim().toLowerCase();
+
+  void _reorderQuotaGroups(
+    List<List<QuotaStatus>> groups,
+    int oldIndex,
+    int newIndex,
+  ) {
+    if (oldIndex < 0 || oldIndex >= groups.length) return;
+    if (newIndex > oldIndex) newIndex -= 1;
+    if (newIndex == oldIndex || newIndex < 0 || newIndex >= groups.length) {
+      return;
+    }
+    final reorderedGroups = List<List<QuotaStatus>>.of(groups);
+    final moved = reorderedGroups.removeAt(oldIndex);
+    reorderedGroups.insert(newIndex, moved);
+
+    // Derive new tool order from the visible reordered groups while preserving
+    // relative order of any hidden/unlisted tools.
+    final nextOrder = <String>[];
+    final seen = <String>{};
+    for (final g in reorderedGroups) {
+      final base = _baseToolId(g.first.provider);
+      if (base.isNotEmpty && seen.add(base)) {
+        nextOrder.add(base);
+      }
+    }
+    for (final id in widget.client.toolOrder) {
+      if (seen.add(id)) {
+        nextOrder.add(id);
+      }
+    }
+    unawaited(widget.client.setToolOrder(nextOrder));
+  }
+
   List<List<QuotaStatus>> _groupQuotas(List<QuotaStatus> quotas) {
     final groups = <String, List<QuotaStatus>>{};
     for (final q in quotas) {
-      final key = q.provider == 'opencode' || q.provider.startsWith('opencode:')
-          ? 'opencode_group'
-          : _isWindowQuota(q)
-          ? 'window:${_quotaTitle(q)}'
-          : 'single:${q.provider}';
+      final key = _quotaGroupKey(q);
       groups.putIfAbsent(key, () => <QuotaStatus>[]).add(q);
     }
     final indexed = groups.values.toList().indexed.toList();
@@ -1438,10 +1476,43 @@ class _QuotaTabState extends State<_QuotaTab> {
                   ),
                 )
               else
-                for (final group in _groupQuotas(quotas)) ...[
-                  _buildQuotaCard(theme, group),
-                  const SizedBox(height: HippoSpacing.s16),
-                ],
+                Builder(
+                  builder: (context) {
+                    final groups = _groupQuotas(quotas);
+                    return ReorderableListView.builder(
+                      key: const ValueKey('quota_reorderable_list'),
+                      shrinkWrap: true,
+                      physics: const NeverScrollableScrollPhysics(),
+                      buildDefaultDragHandles: false,
+                      itemCount: groups.length,
+                      onReorder: (oldIndex, newIndex) =>
+                          _reorderQuotaGroups(groups, oldIndex, newIndex),
+                      proxyDecorator: (child, index, animation) => Material(
+                        color: Colors.transparent,
+                        elevation: 6,
+                        shadowColor: theme.colorScheme.shadow.withValues(
+                          alpha: 0.25,
+                        ),
+                        borderRadius: BorderRadius.circular(16),
+                        child: child,
+                      ),
+                      itemBuilder: (context, index) {
+                        final group = groups[index];
+                        final groupKey = _quotaGroupKey(group.first);
+                        return ReorderableDelayedDragStartListener(
+                          key: ValueKey('quota_group_$groupKey'),
+                          index: index,
+                          child: Padding(
+                            padding: const EdgeInsets.only(
+                              bottom: HippoSpacing.s16,
+                            ),
+                            child: _buildQuotaCard(theme, group),
+                          ),
+                        );
+                      },
+                    );
+                  },
+                ),
             ],
           ),
         );

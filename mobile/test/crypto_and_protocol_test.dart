@@ -2436,6 +2436,32 @@ void main() {
       final cdY = tester.getTopLeft(find.text('Claude Desktop')).dy;
       final agyY = tester.getTopLeft(find.text('Antigravity CLI')).dy;
       expect(cdY, lessThan(agyY));
+
+      // Reorder directly inside Quotas tab (drag/reorder callback) and verify persistence.
+      final list = tester.widget<ReorderableListView>(
+        find.byKey(const ValueKey('quota_reorderable_list')),
+      );
+      list.onReorder(0, 2);
+      await tester.pumpAndSettle();
+      expect(client.toolOrder.first, 'agy');
+      expect(client.orderedAdapters.map((a) => a.id).toList(), [
+        'agy',
+        'claude-desktop',
+        'opencode',
+      ]);
+
+      // Settings sheet should no longer show TOOLS ORDER.
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: SettingsSheet(client: client)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('TOOLS ORDER'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('settings_tool_order_card')),
+        findsNothing,
+      );
     },
   );
 }
