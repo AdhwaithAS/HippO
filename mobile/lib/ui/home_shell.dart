@@ -3381,36 +3381,6 @@ class _PromptTabState extends State<_PromptTab> {
                                 ? _showAttachmentPickerSheet
                                 : null,
                           ),
-                          if (LocalVoiceInput.isSupported)
-                            IconButton(
-                              key: const ValueKey('composer_voice_button'),
-                              icon: _listening
-                                  ? Container(
-                                      width: 30,
-                                      height: 30,
-                                      decoration: BoxDecoration(
-                                        color: theme.colorScheme.error,
-                                        shape: BoxShape.circle,
-                                      ),
-                                      child: const Icon(
-                                        Icons.stop_rounded,
-                                        size: 18,
-                                        color: Colors.white,
-                                      ),
-                                    )
-                                  : Icon(
-                                      Icons.mic_none_rounded,
-                                      size: 22,
-                                      color: theme.colorScheme.primary,
-                                    ),
-                              tooltip: _listening
-                                  ? 'Stop voice input'
-                                  : 'Voice input',
-                              onPressed:
-                                  selectedWs != null && !_pickingAttachment
-                                  ? _toggleVoiceInput
-                                  : null,
-                            ),
                           Expanded(
                             child: TextField(
                               controller: _promptCtrl,
@@ -3444,11 +3414,36 @@ class _PromptTabState extends State<_PromptTab> {
                           ValueListenableBuilder<TextEditingValue>(
                             valueListenable: _promptCtrl,
                             builder: (context, val, _) {
-                              final canSend =
-                                  selectedWs != null &&
-                                  (val.text.trim().isNotEmpty ||
-                                      _attachedImages.isNotEmpty ||
-                                      _attachedFiles.isNotEmpty);
+                              final hasContent =
+                                  val.text.trim().isNotEmpty ||
+                                  _attachedImages.isNotEmpty ||
+                                  _attachedFiles.isNotEmpty;
+                              if (!hasContent && LocalVoiceInput.isSupported) {
+                                return IconButton.filled(
+                                  key: const ValueKey('composer_voice_button'),
+                                  icon: _listening
+                                      ? const Icon(Icons.stop_rounded, size: 20)
+                                      : const Icon(
+                                          Icons.mic_none_rounded,
+                                          size: 20,
+                                        ),
+                                  style: _listening
+                                      ? IconButton.styleFrom(
+                                          backgroundColor:
+                                              theme.colorScheme.error,
+                                          foregroundColor: Colors.white,
+                                        )
+                                      : null,
+                                  tooltip: _listening
+                                      ? 'Stop voice input'
+                                      : 'Voice input',
+                                  onPressed:
+                                      selectedWs != null && !_pickingAttachment
+                                      ? _toggleVoiceInput
+                                      : null,
+                                );
+                              }
+                              final canSend = selectedWs != null && hasContent;
                               return IconButton.filled(
                                 key: const ValueKey('composer_send_button'),
                                 icon: Icon(

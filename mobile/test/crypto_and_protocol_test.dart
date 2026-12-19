@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:cryptography/cryptography.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hippo_app/main.dart';
@@ -434,6 +435,79 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Fix pairing bug'), findsOneWidget);
   });
+
+  testWidgets(
+    'composer action switches between voice and send based on input',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+
+      final kv = InMemoryKvStore();
+      await kv.write(
+        'hippo_paired_host',
+        jsonEncode({
+          'version': 1,
+          'host_id': '11111111-1111-1111-1111-111111111111',
+          'host_name': 'dev-box',
+          'host_ed25519_pk': base64Encode(List<int>.filled(32, 7)),
+          'direct_urls': ['ws://127.0.0.1:7749/ws'],
+          'relay_url': null,
+          'pairing_secret': 'sec',
+          'expires_at_unix': 2000000000,
+        }),
+      );
+      final client = HippoClient(
+        store: kv,
+        alerts: NoopAlerts(),
+        biometrics: AllowBiometrics(),
+      );
+      await client.init();
+      client.status = ConnectionStatus.connected;
+      client.workspaces = [
+        WorkspaceInfo(
+          id: 'ws1',
+          name: 'hippo',
+          rootPath: '/tmp/hippo',
+          ideConnected: false,
+        ),
+      ];
+      client.selectedWorkspaceId = 'ws1';
+      client.adapters = [
+        AdapterInfo(id: 'agy', displayName: 'Antigravity', available: true),
+      ];
+      client.selectedAdapterId = 'agy';
+
+      await tester.pumpWidget(
+        HippoApp(client: client, enableAutoUpdateCheck: false),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Prompt'));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('composer_voice_button')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('composer_send_button')), findsNothing);
+
+      await tester.enterText(find.byType(TextField).first, 'Hello there');
+      await tester.pump();
+      expect(find.byKey(const ValueKey('composer_voice_button')), findsNothing);
+      expect(
+        find.byKey(const ValueKey('composer_send_button')),
+        findsOneWidget,
+      );
+
+      await tester.enterText(find.byType(TextField).first, '   ');
+      await tester.pump();
+      expect(
+        find.byKey(const ValueKey('composer_voice_button')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('composer_send_button')), findsNothing);
+
+      debugDefaultTargetPlatformOverride = null;
+    },
+  );
 
   test(
     'syncFiveHourNotification pins 5h limits and ignores weekly limits',
