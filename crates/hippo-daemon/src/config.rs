@@ -350,6 +350,9 @@ pub fn resolve_codex_bin(configured: Option<&str>) -> String {
             &[".local", "bin", "codex"],
             #[cfg(windows)]
             &[".local", "bin", "codex.exe"],
+            &[".codex", "plugins", ".plugin-appserver", "codex"],
+            #[cfg(windows)]
+            &[".codex", "plugins", ".plugin-appserver", "codex.exe"],
         ],
         "codex",
     );
