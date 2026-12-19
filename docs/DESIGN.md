@@ -13,7 +13,7 @@
 
 **HippO** is an open-source mobile-to-desktop AI coding companion consisting of:
 
-- **`hippo-daemon` (Rust)**: Cross-platform host daemon + CLI running alongside your local repositories and AI CLI tools (`agy`, `claude`, `codex`, `opencode`). Also includes an E2EE loopback-only HTTP preview proxy for local dev servers.
+- **`hippo-daemon` (Rust)**: Cross-platform host daemon + CLI running alongside your local repositories and AI tools (`agy`, `claude`, `claude-desktop`, `codex`, `opencode`). Also includes an E2EE loopback-only HTTP preview proxy for local dev servers.
 - **`hippo-relay` (Rust, optional)**: Stateless end-to-end encrypted WebSocket forwarder for off-LAN connections without a VPN.
 - **`hippo-ext` (TypeScript)**: Lightweight VS Code / Antigravity extension bridging active editor context, dirty buffers, and diagnostics over localhost.
 - **`hippo-app` (Flutter)**: Android mobile client for prompting, streaming output, reviewing git history/diffs, quick file edits, approving actions, and tracking AI tool quotas.

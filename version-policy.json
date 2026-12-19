@@ -1,7 +1,7 @@
 {
-  "latest_version": "2.1.1",
-  "min_supported_app": "2.1.1",
-  "min_supported_daemon": "2.1.1",
+  "latest_version": "2.1.2",
+  "min_supported_app": "2.1.2",
+  "min_supported_daemon": "2.1.2",
   "force_versions": ["1.0.0"],
-  "notes": "HippO v2.1.1: connectivity & rustls tunnel stability fixes, configurable file read limit (16 MB default), YOLO safety default, persistent default workspace, navbar chip truncation, and auto-resume on quota reset."
+  "notes": "HippO v2.1.2: Claude Desktop adapter, voice dictation composer, Manrope typography, live desktop session running status, drag-to-reorder Quotas, Codex SQLite usage & discovery, Gemini Helium model discovery fix, and Windows Firewall Profile Any."
 }
