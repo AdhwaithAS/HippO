@@ -11,6 +11,7 @@ import 'package:hippo_app/protocol/hippo_messages.dart';
 import 'package:hippo_app/services/device_services.dart';
 import 'package:hippo_app/services/hippo_client.dart';
 import 'package:hippo_app/theme/hippo_theme.dart';
+import 'package:hippo_app/ui/adapter_logo.dart';
 import 'package:hippo_app/ui/settings_sheet.dart';
 
 class InMemoryKvStore implements KeyValueStore {
@@ -2318,4 +2319,21 @@ void main() {
       );
     },
   );
+
+  testWidgets('claude-desktop renders Claude logo asset with desktop badge', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: AdapterLogo(adapterId: 'claude-desktop', size: 28),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final image = tester.widget<Image>(find.byType(Image));
+    expect((image.image as AssetImage).assetName, 'assets/claude-logo.png');
+    expect(find.byIcon(Icons.desktop_windows_rounded), findsOneWidget);
+  });
 }

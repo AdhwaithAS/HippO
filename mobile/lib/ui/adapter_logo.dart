@@ -111,7 +111,7 @@ class AdapterLogo extends StatelessWidget {
     }
 
     if (baseId == 'claude-desktop') {
-      return _iconBadge(theme, Icons.chat, size);
+      return _claudeDesktopBadge(theme, size);
     }
 
     if (baseId == 'codex') {
@@ -144,6 +144,46 @@ class AdapterLogo extends StatelessWidget {
             painter: _OpenCodeLogoPainter(color: theme.colorScheme.primary),
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _claudeDesktopBadge(ThemeData theme, double size) {
+    final badgeSize = (size * 0.44).clamp(10.0, 20.0);
+    return SizedBox(
+      width: size,
+      height: size,
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          _assetBadge(
+            theme,
+            'assets/claude-logo.png',
+            Icons.auto_awesome,
+            size,
+          ),
+          Positioned(
+            right: -1.5,
+            bottom: -1.5,
+            child: Container(
+              width: badgeSize,
+              height: badgeSize,
+              decoration: BoxDecoration(
+                color: theme.colorScheme.surface,
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: theme.colorScheme.outlineVariant,
+                  width: 1,
+                ),
+              ),
+              child: Icon(
+                Icons.desktop_windows_rounded,
+                size: badgeSize * 0.65,
+                color: theme.colorScheme.onSurface,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
